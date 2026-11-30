@@ -961,7 +961,11 @@ static RPCMethod setnetworkactive()
     NodeContext& node = EnsureAnyNodeContext(request.context);
     CConnman& connman = EnsureConnman(node);
 
-    connman.SetNetworkActive(request.params[0].get_bool());
+    const bool active{request.params[0].get_bool()};
+    if (active && Params().GetChainType() == ChainType::REGTEST && Params().GetConsensus().maza_subsidy_reduction_height) {
+        throw JSONRPCError(RPC_MISC_ERROR, "Networking is disabled in experimental Maza regtest");
+    }
+    connman.SetNetworkActive(active);
 
     return connman.GetNetworkActive();
 },

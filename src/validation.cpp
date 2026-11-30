@@ -1832,6 +1832,12 @@ PackageMempoolAcceptResult ProcessNewPackage(Chainstate& active_chainstate, CTxM
 
 CAmount GetBlockSubsidy(int nHeight, const Consensus::Params& consensusParams)
 {
+    if (const auto reduction = consensusParams.maza_subsidy_reduction_height) {
+        if (nHeight < *reduction) return 5000 * COIN;
+        const int halvings = (nHeight - *reduction) / consensusParams.nSubsidyHalvingInterval;
+        if (halvings >= 64) return COIN;
+        return std::max(COIN, (1000 * COIN) >> halvings);
+    }
     int halvings = nHeight / consensusParams.nSubsidyHalvingInterval;
     // Force block reward to zero when right shift is undefined.
     if (halvings >= 64)

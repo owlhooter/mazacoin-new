@@ -15,6 +15,7 @@
 #include <common/netif.h>
 #include <compat/compat.h>
 #include <consensus/consensus.h>
+#include <consensus/params.h>
 #include <crypto/sha256.h>
 #include <i2p.h>
 #include <key.h>
@@ -3467,6 +3468,9 @@ void Discover()
 
 void CConnman::SetNetworkActive(bool active)
 {
+    if (m_params.GetConsensus().maza_subsidy_reduction_height) {
+        active = false;
+    }
     LogInfo("%s: %s\n", __func__, active);
 
     if (fNetworkActive == active) {

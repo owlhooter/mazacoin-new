@@ -793,6 +793,13 @@ static bool AppInitServers(NodeContext& node)
 // Parameter interaction based on rules
 void InitParameterInteraction(ArgsManager& args)
 {
+    if (args.GetChainType() == ChainType::REGTEST && args.GetBoolArg("-mazaregtest", false)) {
+        // These services are configured independently of -networkactive.
+        for (const char* option : {"-listen", "-listenonion", "-natpmp", "-discover", "-dnsseed",
+                                  "-forcednsseed", "-i2pacceptincoming", "-privatebroadcast"}) {
+            args.ForceSetArg(option, "0");
+        }
+    }
     // when specifying an explicit binding address, you want to listen on it
     // even when -connect or -proxy is specified
     if (!args.GetArgs("-bind").empty()) {
@@ -949,6 +956,12 @@ bool AppInitBasicSetup(const ArgsManager& args, std::atomic<int>& exit_status)
 bool AppInitParameterInteraction(const ArgsManager& args)
 {
     const CChainParams& chainparams = Params();
+    if (chainparams.GetChainType() != ChainType::REGTEST) {
+        return InitError(_("Public chains are disabled in this Maza port. Use -regtest for development."));
+    }
+    if (args.GetBoolArg("-mazaregtest", false) && args.GetBoolArg("-networkactive", true)) {
+        return InitError(_("Experimental Maza regtest requires -networkactive=0."));
+    }
     // ********************************************************* Step 2: parameter interactions
 
     // also see: InitParameterInteraction()

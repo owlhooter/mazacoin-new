@@ -100,3 +100,10 @@ function(create_test_directory_links)
 endfunction()
 
 create_test_directory_links()
+
+if(BUILD_TESTS AND BUILD_DAEMON AND BUILD_CLI AND Python3_Interpreter_FOUND)
+  add_test(NAME maza_regtest_smoke
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/maza_regtest_smoke.py"
+      $<TARGET_FILE:bitcoind> $<TARGET_FILE:bitcoin-cli>
+  )
+endif()

@@ -3550,6 +3550,9 @@ static RPCMethod loadtxoutset()
 {
     NodeContext& node = EnsureAnyNodeContext(request.context);
     ChainstateManager& chainman = EnsureChainman(node);
+    if (chainman.GetParams().GetConsensus().maza_subsidy_reduction_height) {
+        throw JSONRPCError(RPC_MISC_ERROR, "Snapshot loading is disabled in experimental Maza regtest");
+    }
     const fs::path path{AbsPathForConfigVal(EnsureArgsman(node), fs::u8path(self.Arg<std::string_view>("path")))};
 
     FILE* file{fsbridge::fopen(path, "rb")};

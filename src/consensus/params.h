@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <optional>
 #include <vector>
 
 namespace Consensus {
@@ -88,6 +89,8 @@ struct BIP9Deployment {
 struct Params {
     uint256 hashGenesisBlock;
     int nSubsidyHalvingInterval;
+    /** Maza's initial 5000-to-1000 subsidy reduction; unset for Bitcoin rules. */
+    std::optional<int> maza_subsidy_reduction_height;
     /**
      * Hashes of blocks that
      * - are known to be consensus valid, and

@@ -677,6 +677,26 @@ public:
 
         bech32_hrp = "bcrt";
 
+        if (opts.maza) {
+            constexpr char maza_timestamp[]{"February 5, 2014: The Black Hills are not for sale - 1868 Is The LAW!"};
+            const CScript maza_genesis_script = CScript() << "04678afdb0fe5548271967f1a67130b7105cd6a828e03909a67962e0ea1f61deb649f6bc3f4cef38c4f35504e51ec112de5c384df7ba0b8d578a4c702b6bf11d5f"_hex << OP_CHECKSIG;
+            genesis = CreateGenesisBlock(maza_timestamp, maza_genesis_script, 1390748221, 4, 0x207fffff, 1, 5000 * COIN);
+            consensus.hashGenesisBlock = genesis.GetHash();
+            assert(consensus.hashGenesisBlock == uint256{"57939ce0a96bf42965fee5956528a456d0edfb879b8bd699bcbb4786d27b979d"});
+            assert(genesis.hashMerkleRoot == uint256{"62d496378e5834989dd9594cfc168dbb76f84a39bbda18286cddc7d1d1589f4f"});
+
+            consensus.maza_subsidy_reduction_height = 10;
+            consensus.nPowTargetTimespan = 8 * 60;
+            consensus.nPowTargetSpacing = 2 * 60;
+            pchMessageStart = {0xfa, 0x0f, 0xa5, 0x5a};
+            nDefaultPort = 11444;
+            base58Prefixes[PUBKEY_ADDRESS] = {140};
+            base58Prefixes[SCRIPT_ADDRESS] = {19};
+            bech32_hrp = "rmaza";
+            vSeeds.clear();
+            m_assumeutxo_data.clear();
+        }
+
         // Copied from Testnet4.
         m_headers_sync_params = HeadersSyncParams{
             .commitment_period = 275,
