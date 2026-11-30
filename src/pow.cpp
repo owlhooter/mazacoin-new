@@ -12,6 +12,7 @@
 #include <util/check.h>
 
 #include <algorithm>
+#include <array>
 
 unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHeader *pblock, const Consensus::Params& params)
 {
@@ -248,5 +249,51 @@ uint32_t GetNextWorkRequiredSHA256(const CBlockIndex* last, int64_t candidate_ti
         return DarkGravityWave(last, params);
     }
     return GetNextWorkRequiredPreDGW(last, candidate_time, params);
+}
+
+// Modified LWMA-3 by Zawy (from Tom Harding's WT-144), as used in Maza 0.16.4.
+// Copyright (c) 2017-2021 The Bitcoin Gold developers, Zawy, iamstenman
+// (Microbitcoin), and The Litecoin Cash developers. MIT License.
+uint32_t GetNextWorkRequiredLWMA(const CBlockIndex* last, int64_t candidate_time, LWMAAlgorithm algorithm, bool testnet)
+{
+    constexpr int64_t N{90};
+    constexpr int64_t T{2 * 120}; // Twice the legacy block spacing on both networks.
+    constexpr int64_t K{N * (N + 1) * T / 2};
+    constexpr uint32_t HIVE_NONCE{192};
+    constexpr uint256 SHA_LIMIT{"00000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
+    constexpr uint256 MX_LIMIT{"000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
+    const auto pow_limit{UintToArith256(algorithm == LWMAAlgorithm::SHA256D ? SHA_LIMIT : MX_LIMIT)};
+
+    if (!last) return pow_limit.GetCompact();
+    if (testnet && candidate_time > last->GetBlockTime() + 10 * T) return pow_limit.GetCompact();
+    if (last->nHeight < N) return pow_limit.GetCompact();
+
+    std::array<const CBlockIndex*, N> wanted;
+    auto out{wanted.rbegin()}; // Walk backward but store oldest first.
+    for (auto* block{last}; out != wanted.rend(); block = block->pprev) {
+        // The legacy signed version cutoff takes precedence over Hive/algorithm filtering.
+        if (!block || block->nVersion >= 0x20000000) return pow_limit.GetCompact();
+        const auto type{(static_cast<uint32_t>(block->nVersion) >> 16) & 0xff};
+        if (block->nNonce == HIVE_NONCE || type != static_cast<uint8_t>(algorithm)) continue;
+        *out++ = block;
+    }
+
+    int64_t previous_time{wanted.front()->GetBlockTime()};
+    int64_t weighted_solvetimes{0};
+    int64_t weight{0};
+    arith_uint256 average_target;
+    for (const auto* block : wanted) {
+        // The oldest sample contributes a one-second solve. Carry the corrected
+        // timestamp forward, not the raw timestamp or the capped solve time.
+        const int64_t time{std::max(block->GetBlockTime(), previous_time + 1)};
+        weighted_solvetimes += std::min(6 * T, time - previous_time) * ++weight;
+        previous_time = time;
+
+        const arith_uint256 target{arith_uint256{}.SetCompact(block->nBits)};
+        average_target += target / N / K; // Preserve truncation before accumulation.
+    }
+
+    const arith_uint256 next_target{average_target * static_cast<uint32_t>(weighted_solvetimes)};
+    return std::min(next_target, pow_limit).GetCompact();
 }
 } // namespace maza

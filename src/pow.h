@@ -67,6 +67,13 @@ uint32_t DarkGravityWave(const CBlockIndex* last, const SHA256DifficultyParams& 
 
 /** Select the historical SHA-256 rule by candidate height. Not for post-fork blocks. */
 uint32_t GetNextWorkRequiredSHA256(const CBlockIndex* last, int64_t candidate_time, const SHA256DifficultyParams& params);
+
+enum class LWMAAlgorithm : uint8_t { SHA256D = 0, MINOTAURX = 1 };
+
+/** Post-fork Maza PoW retarget for offline mainnet/testnet history, not Hive.
+ * The caller selects the algorithm and fork era. Missing history returns the algorithm's limit.
+ */
+uint32_t GetNextWorkRequiredLWMA(const CBlockIndex* last, int64_t candidate_time, LWMAAlgorithm algorithm, bool testnet);
 } // namespace maza
 
 #endif // BITCOIN_POW_H

@@ -6,8 +6,8 @@ This branch starts from Bitcoin Core `v32.1` (`f0de87f040621468b956f01f526a43a01
 
 ```sh
 cmake -S . -B build -DBUILD_TESTS=ON -DBUILD_GUI=OFF -DENABLE_WALLET=OFF -DENABLE_IPC=OFF -DWITH_ZMQ=OFF
-cmake --build build --target bitcoind bitcoin-cli test_maza_chainparams test_maza_sha256_pow test_maza_minotaur
-ctest --test-dir build -R '^maza_(chainparams|sha256_pow|minotaur|regtest_smoke|product_branding)$' --output-on-failure --no-tests=error
+cmake --build build --target bitcoind bitcoin-cli test_maza_chainparams test_maza_sha256_pow test_maza_minotaur test_maza_lwma
+ctest --test-dir build -R '^maza_(chainparams|sha256_pow|minotaur|lwma|regtest_smoke|product_branding)$' --output-on-failure --no-tests=error
 ```
 
 Use a disposable data directory. The Maza mode requires `-networkactive=0` at startup and keeps peer services disabled, including Tor, I2P and port mapping. The executables are `mazad` and `maza-cli`; the CMake build targets retain their inherited names for build-script compatibility.
@@ -33,12 +33,14 @@ Run `cmake --build build --target test_maza_chainparams` and `ctest --test-dir b
 
 `maza_minotaur` is an offline compatibility library implementing classical Minotaur and MinotaurX. Its SPHlib and yespower sources are byte-for-byte copies of the needed files from Maza 0.16.4, with notices in `COPYING`. `maza_minotaur` tests use separate hashes obtained from the legacy implementation and check the exact fork timestamp, canonical 80-byte header serialization, and the distinction between block identity and proof-of-work hash. This library is not called by the running daemon yet; the fork timestamp alone does not replace contextual deployment and Hive validation.
 
+`maza::GetNextWorkRequiredLWMA` reproduces the post-fork per-algorithm retarget for offline history tests. The `maza_lwma` CTest covers mixed SHA-256d and MinotaurX history, Hive filtering, testnet timeout, and the exact ordering of arithmetic and timestamp corrections. Like the historical rules, this helper is not used by the daemon's live validation or mining yet.
+
 ## Before any public-network use
 
 Treat the following as release blockers, not optional enhancements:
 
 - Integrate the tested mainnet/testnet definitions into node selection only after completing consensus. Port RPC ports, fixed seeds, chain identifiers, Maza's money range and any remaining historical subsidy rules. Preserve full Maza activation history and audit upstream script exceptions; do not activate additional deployments as part of a codebase port.
-- Wire the tested historical SHA-256 difficulty rules and MinotaurX hash into validation and mining with the correct fork context. Port per-algorithm LWMA, Hive proofs, fee/reward accounting and weighted chainwork. Preserve the distinction between block identity and PoW hash, and audit headers presync, block validation, disk reads, index loading and reorgs for upstream assumptions.
+- Wire the tested historical SHA-256 difficulty rules, MinotaurX hash and per-algorithm LWMA into validation and mining with the correct fork context. Port Hive proofs, fee/reward accounting and weighted chainwork. Preserve the distinction between block identity and PoW hash, and audit headers presync, block validation, disk reads, index loading and reorgs for upstream assumptions.
 - Preserve branch-local bee-creation lookup, Hive maturity and expiration, and the canonical BCT transaction-ID boundary at Maza mainnet height 4,520,000. Keep pruning and snapshots disabled until validation covers those modes.
 - Replay an independently sourced archival Maza history from genesis, without assume-valid, and compare block hashes, cumulative chainwork, deployment states and canonical UTXO digests to legacy Maza. Test restarts, reindex, mixed Hive/PoW reorganizations and old/new peers before enabling production networking.
 - Verify pool templates, Hive and exchange RPCs. Document a new-directory migration, and test legacy wallets on copies (including encryption, watch-only data and Hive signing) before adding and enabling wallet support.
