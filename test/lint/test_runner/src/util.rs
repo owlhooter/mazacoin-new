@@ -78,6 +78,7 @@ pub fn get_pathspecs_default_excludes() -> Vec<String> {
         .iter()
         .chain(&[
             "doc/release-notes/release-notes-*", // archived notes
+            "src/crypto/minotaurx", // unmodified legacy SPHlib and yespower sources
         ])
         .map(|s| format!(":(exclude){s}"))
         .collect()

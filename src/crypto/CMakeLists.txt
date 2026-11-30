@@ -59,3 +59,30 @@ if(HAVE_ARM_SHANI)
     COMPILE_OPTIONS ${ARM_SHANI_CXXFLAGS}
   )
 endif()
+
+# Isolate vendored C sources and toolchain options from upstream crypto.
+add_library(maza_minotaur_vendor STATIC EXCLUDE_FROM_ALL
+  minotaurx/blake.c
+  minotaurx/bmw.c
+  minotaurx/cubehash.c
+  minotaurx/echo.c
+  minotaurx/fugue.c
+  minotaurx/groestl.c
+  minotaurx/hamsi.c
+  minotaurx/jh.c
+  minotaurx/keccak.c
+  minotaurx/luffa.c
+  minotaurx/shabal.c
+  minotaurx/shavite.c
+  minotaurx/simd.c
+  minotaurx/skein.c
+  minotaurx/sph_sha2big.c
+  minotaurx/whirlpool.c
+  minotaurx/yespower/crypto/sha256.c
+  minotaurx/yespower/yespower.c
+)
+set_target_properties(maza_minotaur_vendor PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+
+add_library(maza_minotaur STATIC EXCLUDE_FROM_ALL maza_minotaur.cpp)
+target_include_directories(maza_minotaur SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/minotaurx)
+target_link_libraries(maza_minotaur PRIVATE core_interface bitcoin_consensus maza_minotaur_vendor)

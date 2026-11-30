@@ -10,4 +10,5 @@ SHARED_EXCLUDED_SUBTREES = ["src/leveldb/",
                  "src/minisketch/",
                  "src/ipc/libmultiprocess/",
                  "src/crypto/ctaes/",
+                 "src/crypto/minotaurx/",  # Unmodified legacy SPHlib and yespower sources.
                 ]

@@ -10,6 +10,10 @@ add_executable(test_maza_sha256_pow maza_sha256_pow_main.cpp maza_sha256_pow_tes
 target_link_libraries(test_maza_sha256_pow PRIVATE core_interface bitcoin_node Boost::headers)
 add_test(NAME maza_sha256_pow COMMAND test_maza_sha256_pow --report_level=detailed)
 
+add_executable(test_maza_minotaur maza_minotaur_tests.cpp)
+target_link_libraries(test_maza_minotaur PRIVATE core_interface bitcoin_common maza_minotaur)
+add_test(NAME maza_minotaur COMMAND test_maza_minotaur)
+
 # Do not use generator expressions in test sources because the
 # SOURCES property is processed to gather test suite macros.
 add_executable(test_bitcoin
