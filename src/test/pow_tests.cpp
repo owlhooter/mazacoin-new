@@ -4,6 +4,7 @@
 
 #include <chain.h>
 #include <chainparams.h>
+#include <consensus/merkle.h>
 #include <pow.h>
 #include <random.h>
 #include <util.h>
@@ -11,28 +12,45 @@
 
 #include <boost/test/unit_test.hpp>
 
+BOOST_AUTO_TEST_CASE(regtest_genesis)
+{
+    const auto params = CreateChainParams(CBaseChainParams::REGTEST);
+    const CBlock& genesis = params->GenesisBlock();
+    const auto expectedHash = uint256S("57939ce0a96bf42965fee5956528a456d0edfb879b8bd699bcbb4786d27b979d");
+    const auto expectedMerkleRoot = uint256S("62d496378e5834989dd9594cfc168dbb76f84a39bbda18286cddc7d1d1589f4f");
+
+    BOOST_CHECK(genesis.GetHash() == expectedHash);
+    BOOST_CHECK(params->GetConsensus().hashGenesisBlock == expectedHash);
+    BOOST_CHECK(genesis.hashMerkleRoot == expectedMerkleRoot);
+    BOOST_CHECK(BlockMerkleRoot(genesis) == expectedMerkleRoot);
+    BOOST_CHECK(params->Checkpoints().mapCheckpoints.at(0) == expectedHash);
+
+    const arith_uint256 target = arith_uint256().SetCompact(genesis.nBits);
+    BOOST_CHECK(target > 0 && target <= UintToArith256(params->GetConsensus().powLimitSHA));
+    BOOST_CHECK(UintToArith256(genesis.GetHash()) <= target);
+}
+
 BOOST_FIXTURE_TEST_SUITE(pow_tests, BasicTestingSetup)
 
-/* Test calculation of next difficulty target with no constraints applying */
+// Legacy Maza retargets over 80 two-minute blocks (9600 seconds),
+// clamping the measured span to [8160, 11520] seconds.
 BOOST_AUTO_TEST_CASE(get_next_work)
 {
     const auto chainParams = CreateChainParams(CBaseChainParams::MAIN);
-    int64_t nLastRetargetTime = 1358118740; // Block #278207
+    const int64_t nLastRetargetTime = 100000;
     CBlockIndex pindexLast;
-    pindexLast.nHeight = 280223;
-    pindexLast.nTime = 1358378777;  // Block #280223
-    pindexLast.nBits =  0x1c0ac141;
-    BOOST_CHECK_EQUAL(CalculateNextWorkRequired(&pindexLast, nLastRetargetTime, chainParams->GetConsensus()), 0x1c093f8d);
+    pindexLast.nTime = nLastRetargetTime + 9000; // Inside both time bounds.
+    pindexLast.nBits = 0x1c0ac141;
+    BOOST_CHECK_EQUAL(CalculateNextWorkRequired(&pindexLast, nLastRetargetTime, chainParams->GetConsensus()), 0x1c0a152c);
 }
 
 /* Test the constraint on the upper bound for next work */
 BOOST_AUTO_TEST_CASE(get_next_work_pow_limit)
 {
     const auto chainParams = CreateChainParams(CBaseChainParams::MAIN);
-    int64_t nLastRetargetTime = 1317972665; // Block #0
+    const int64_t nLastRetargetTime = 100000;
     CBlockIndex pindexLast;
-    pindexLast.nHeight = 2015;
-    pindexLast.nTime = 1318480354;  // Block #2015
+    pindexLast.nTime = nLastRetargetTime + 11000; // Only the PoW limit applies.
     pindexLast.nBits = 0x1e0ffff0;
     BOOST_CHECK_EQUAL(CalculateNextWorkRequired(&pindexLast, nLastRetargetTime, chainParams->GetConsensus()), 0x1e0fffff);
 }
@@ -41,24 +59,22 @@ BOOST_AUTO_TEST_CASE(get_next_work_pow_limit)
 BOOST_AUTO_TEST_CASE(get_next_work_lower_limit_actual)
 {
     const auto chainParams = CreateChainParams(CBaseChainParams::MAIN);
-    int64_t nLastRetargetTime = 1401682934; // NOTE: Not an actual block time
+    const int64_t nLastRetargetTime = 100000;
     CBlockIndex pindexLast;
-    pindexLast.nHeight = 578591;
-    pindexLast.nTime = 1401757934;  // Block #578591
+    pindexLast.nTime = nLastRetargetTime + 6000;
     pindexLast.nBits = 0x1b075cf1;
-    BOOST_CHECK_EQUAL(CalculateNextWorkRequired(&pindexLast, nLastRetargetTime, chainParams->GetConsensus()), 0x1b01d73c);
+    BOOST_CHECK_EQUAL(CalculateNextWorkRequired(&pindexLast, nLastRetargetTime, chainParams->GetConsensus()), 0x1b064233);
 }
 
 /* Test the constraint on the upper bound for actual time taken */
 BOOST_AUTO_TEST_CASE(get_next_work_upper_limit_actual)
 {
     const auto chainParams = CreateChainParams(CBaseChainParams::MAIN);
-    int64_t nLastRetargetTime = 1463690315; // NOTE: Not an actual block time
+    const int64_t nLastRetargetTime = 100000;
     CBlockIndex pindexLast;
-    pindexLast.nHeight = 1001951;
-    pindexLast.nTime = 1464900315;  // Block #46367
+    pindexLast.nTime = nLastRetargetTime + 15000;
     pindexLast.nBits = 0x1b015318;
-    BOOST_CHECK_EQUAL(CalculateNextWorkRequired(&pindexLast, nLastRetargetTime, chainParams->GetConsensus()), 0x1b054c60);
+    BOOST_CHECK_EQUAL(CalculateNextWorkRequired(&pindexLast, nLastRetargetTime, chainParams->GetConsensus()), 0x1b0196e9);
 }
 
 BOOST_AUTO_TEST_CASE(GetBlockProofEquivalentTime_test)
