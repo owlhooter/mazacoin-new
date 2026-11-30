@@ -61,6 +61,16 @@ int main()
                   std::vector<std::string>{"node.mazacoin.org", "seed.mazanode.com"}, "Maza 0.16.4 mainnet seeds");
         Check(CChainParams::MazaPublic(ChainType::TESTNET)->DNSSeeds() ==
                   std::vector<std::string>{"mazatest.cryptoadhd.com", "testnet.seed.mazanode.com"}, "Maza 0.16.4 testnet seeds");
+        constexpr int64_t start{1827532800}; // 2027-11-30 00:00:00 UTC
+        for (const ChainType chain : {ChainType::MAIN, ChainType::TESTNET}) {
+            Check(CChainParams::MazaPublic(chain)->MazaTaprootSignallingStart() == start,
+                  "Maza Taproot/Tapscript signalling starts one year from 2026-11-30");
+        }
+        Check(!CChainParams::Main()->MazaTaprootSignallingStart(), "upstream main parameters have no Maza deployment schedule");
+        Check(!CChainParams::TestNet()->MazaTaprootSignallingStart(), "upstream test parameters have no Maza deployment schedule");
+        Check(!CChainParams::RegTest()->MazaTaprootSignallingStart(), "upstream regtest has no Maza deployment schedule");
+        Check(!CChainParams::RegTest(CChainParams::RegTestOptions{.maza = true})->MazaTaprootSignallingStart(),
+              "experimental Maza regtest remains independent of public signalling");
         Check(CChainParams::Main()->GetDefaultPort() == 8333, "upstream main parameters unchanged");
         Check(CChainParams::TestNet()->GetDefaultPort() == 18333, "upstream test parameters unchanged");
         bool unsupported_chain_rejected{false};

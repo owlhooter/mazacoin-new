@@ -18,6 +18,14 @@ add_executable(test_maza_lwma maza_lwma_tests.cpp)
 target_link_libraries(test_maza_lwma PRIVATE core_interface bitcoin_node)
 add_test(NAME maza_lwma COMMAND test_maza_lwma)
 
+add_executable(test_maza_pow_validation maza_pow_validation_tests.cpp ../maza_pow_validation.cpp)
+target_link_libraries(test_maza_pow_validation PRIVATE core_interface bitcoin_node maza_minotaur)
+add_test(NAME maza_pow_validation COMMAND test_maza_pow_validation)
+
+add_executable(test_maza_hive_sma maza_hive_sma_tests.cpp ../consensus/maza_hive_sma.cpp)
+target_link_libraries(test_maza_hive_sma PRIVATE core_interface bitcoin_node)
+add_test(NAME maza_hive_sma COMMAND test_maza_hive_sma)
+
 # Do not use generator expressions in test sources because the
 # SOURCES property is processed to gather test suite macros.
 add_executable(test_bitcoin

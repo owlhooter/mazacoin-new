@@ -123,6 +123,7 @@ public:
         }
         const bool mainnet{chain == ChainType::MAIN};
         m_chain_type = chain;
+        m_maza_taproot_signalling_start = 1827532800; // 2027-11-30 00:00:00 UTC
         consensus = {};
         consensus.nSubsidyHalvingInterval = 950000;
         consensus.maza_subsidy_reduction_height = mainnet ? 100000 : 10;
@@ -182,6 +183,11 @@ public:
 std::unique_ptr<const CChainParams> CChainParams::MazaPublic(ChainType chain)
 {
     return std::make_unique<const CMazaPublicParams>(chain);
+}
+
+std::optional<int64_t> CChainParams::MazaTaprootSignallingStart() const
+{
+    return m_maza_taproot_signalling_start;
 }
 
 /** Main network on which people trade goods and services. */

@@ -180,6 +180,8 @@ public:
     static std::unique_ptr<const CChainParams> TestNet4() { const TestNetOptions opts{}; return TestNet4(opts); }
     /** Legacy Maza network definitions for offline compatibility tests. Not selectable by the node yet. */
     static std::unique_ptr<const CChainParams> MazaPublic(ChainType chain);
+    /** Planned BIP341/342 signalling start (MTP) for public Maza, not an activation time. */
+    std::optional<int64_t> MazaTaprootSignallingStart() const;
 
 protected:
     CChainParams() = default;
@@ -201,6 +203,7 @@ protected:
     std::vector<AssumeutxoData> m_assumeutxo_data;
     ChainTxData chainTxData;
     HeadersSyncParams m_headers_sync_params;
+    std::optional<int64_t> m_maza_taproot_signalling_start;
 
     void ApplyDeploymentOptions(const DeploymentOptions& opts);
 };

@@ -6,8 +6,8 @@ This branch starts from Bitcoin Core `v32.1` (`f0de87f040621468b956f01f526a43a01
 
 ```sh
 cmake -S . -B build -DBUILD_TESTS=ON -DBUILD_GUI=OFF -DENABLE_WALLET=OFF -DENABLE_IPC=OFF -DWITH_ZMQ=OFF
-cmake --build build --target bitcoind bitcoin-cli test_maza_chainparams test_maza_sha256_pow test_maza_minotaur test_maza_lwma
-ctest --test-dir build -R '^maza_(chainparams|sha256_pow|minotaur|lwma|regtest_smoke|product_branding)$' --output-on-failure --no-tests=error
+cmake --build build --target bitcoind bitcoin-cli test_maza_chainparams test_maza_sha256_pow test_maza_minotaur test_maza_lwma test_maza_pow_validation test_maza_hive_sma
+ctest --test-dir build -R '^maza_' --output-on-failure --no-tests=error
 ```
 
 Use a disposable data directory. The Maza mode requires `-networkactive=0` at startup and keeps peer services disabled, including Tor, I2P and port mapping. The executables are `mazad` and `maza-cli`; the CMake build targets retain their inherited names for build-script compatibility.
@@ -34,6 +34,16 @@ Run `cmake --build build --target test_maza_chainparams` and `ctest --test-dir b
 `maza_minotaur` is an offline compatibility library implementing classical Minotaur and MinotaurX. Its SPHlib and yespower sources are byte-for-byte copies of the needed files from Maza 0.16.4, with notices in `COPYING`. `maza_minotaur` tests use separate hashes obtained from the legacy implementation and check the exact fork timestamp, canonical 80-byte header serialization, and the distinction between block identity and proof-of-work hash. This library is not called by the running daemon yet; the fork timestamp alone does not replace contextual deployment and Hive validation.
 
 `maza::GetNextWorkRequiredLWMA` reproduces the post-fork per-algorithm retarget for offline history tests. The `maza_lwma` CTest covers mixed SHA-256d and MinotaurX history, Hive filtering, testnet timeout, and the exact ordering of arithmetic and timestamp corrections. Like the historical rules, this helper is not used by the daemon's live validation or mining yet.
+
+`maza::CheckArchivedHeaderPoW` combines the retarget and hash helpers for offline, non-Hive header checks. It requires the caller to supply validated ancestry and the mining era derived from branch history. The tests accept a valid proof for both algorithms and reject wrong difficulty, a wrong predecessor, unknown algorithm tags and unverified Hive proofs. It is not a full header validator or a block replay tool.
+
+`maza::GetNextHiveWorkRequiredSMA` ports the historical Hive difficulty calculation for offline testing. It takes the activation boundary from the caller's branch history. It does not validate Hive proofs or calculate chainwork.
+
+## Deployment schedule
+
+The public Maza parameter sets record **2027-11-30 00:00:00 UTC** (`1827532800`) as the proposed median-time-past start for Taproot/Tapscript (BIPs 341/342, using BIP340 Schnorr signatures). Maza 0.16.4 does not implement Taproot. This is a signalling start, not automatic activation or a change to the deployed network. The signalling bit, threshold, window and timeout must be finalized for Maza before live use. In particular the upstream unconditional Taproot flag must be replaced by a Maza deployment gate, and the existing Maza block-version layout must be respected.
+
+CSV (BIPs 68/112/113) and SegWit/NULLDUMMY (BIPs 141/143/147) are implemented in the 0.16.4 node. Their historical activation state must be replayed before assigning a new date to any group that did not activate. Already-active Maza rules keep their history; testnet-only and non-consensus Bitcoin BIPs are not mainnet deployments.
 
 ## Before any public-network use
 
