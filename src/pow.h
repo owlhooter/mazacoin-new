@@ -47,4 +47,26 @@ bool CheckProofOfWorkImpl(uint256 hash, unsigned int nBits, const Consensus::Par
  */
 bool PermittedDifficultyTransition(const Consensus::Params& params, int64_t height, uint32_t old_nbits, uint32_t new_nbits);
 
+namespace maza {
+/** Parameters for the historical Maza SHA-256 rules, independent of upstream PoW parameters. */
+struct SHA256DifficultyParams {
+    uint256 pow_limit;
+    uint256 starting_target;
+    int64_t target_spacing;
+    int64_t target_timespan;
+    int dgw_height;
+    bool allow_min_difficulty;
+    bool no_retargeting;
+};
+
+/** Pre-DGW rules. The parameters must describe a valid interval and last must have its ancestral history. */
+uint32_t GetNextWorkRequiredPreDGW(const CBlockIndex* last, int64_t candidate_time, const SHA256DifficultyParams& params);
+
+/** Legacy DarkGravityWave v3 for SHA256, before the Hive/MinotaurX fork. */
+uint32_t DarkGravityWave(const CBlockIndex* last, const SHA256DifficultyParams& params);
+
+/** Select the historical SHA-256 rule by candidate height. Not for post-fork blocks. */
+uint32_t GetNextWorkRequiredSHA256(const CBlockIndex* last, int64_t candidate_time, const SHA256DifficultyParams& params);
+} // namespace maza
+
 #endif // BITCOIN_POW_H

@@ -2,6 +2,14 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or https://opensource.org/license/mit/.
 
+add_executable(test_maza_chainparams maza_chainparams_tests.cpp)
+target_link_libraries(test_maza_chainparams PRIVATE core_interface bitcoin_common)
+add_test(NAME maza_chainparams COMMAND test_maza_chainparams)
+
+add_executable(test_maza_sha256_pow maza_sha256_pow_main.cpp maza_sha256_pow_tests.cpp)
+target_link_libraries(test_maza_sha256_pow PRIVATE core_interface bitcoin_node Boost::headers)
+add_test(NAME maza_sha256_pow COMMAND test_maza_sha256_pow --report_level=detailed)
+
 # Do not use generator expressions in test sources because the
 # SOURCES property is processed to gather test suite macros.
 add_executable(test_bitcoin

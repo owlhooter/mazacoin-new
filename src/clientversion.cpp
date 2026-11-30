@@ -16,8 +16,8 @@ using util::Join;
 
 /**
  * Name of client reported in the 'version' message. Report the same name
- * for both bitcoind and bitcoin-qt, to make it harder for attackers to
- * target servers or GUI users specifically.
+ * across front ends, so the name does not distinguish servers and GUI users.
+ * Keep the upstream identifier for protocol and functional test compatibility.
  */
 const std::string UA_NAME("Satoshi");
 

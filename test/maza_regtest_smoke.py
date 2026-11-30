@@ -3,7 +3,7 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the Maza port against a fresh, isolated data directory (no wallet required).
 
-Usage: python3 test/maza_regtest_smoke.py <bitcoind> <bitcoin-cli>
+Usage: python3 test/maza_regtest_smoke.py <mazad> <maza-cli>
 """
 
 import json
@@ -76,6 +76,11 @@ class MazaRegtestSmoke(unittest.TestCase):
                     self.assertTrue((Path(directory) / "mazaregtest" / "blocks").is_dir())
                     self.assertFalse((Path(directory) / "regtest" / "blocks").exists())
                     self.assertFalse(rpc("getnetworkinfo")["networkactive"])
+                    help_text = subprocess.run([CLI, *args, "help", "getblock"], capture_output=True, text=True, check=True, timeout=30).stdout
+                    self.assertIn("> maza-cli getblock ", help_text)
+                    self.assertNotIn("> bitcoin-cli ", help_text)
+                    wait_help = subprocess.run([CLI, *args, "help", "waitforblock"], capture_output=True, text=True, check=True, timeout=30).stdout
+                    self.assertIn("(maza-cli -rpcclienttimeout=0)", wait_help)
                     with self.assertRaises(subprocess.CalledProcessError) as rejected:
                         rpc("setnetworkactive", "true")
                     self.assertIn("Networking is disabled in experimental Maza regtest", rejected.exception.stderr)

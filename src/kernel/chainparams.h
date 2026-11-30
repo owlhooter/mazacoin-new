@@ -178,6 +178,8 @@ public:
     static std::unique_ptr<const CChainParams> TestNet() { const TestNetOptions opts{}; return TestNet(opts); }
     static std::unique_ptr<const CChainParams> TestNet4(const TestNetOptions& options);
     static std::unique_ptr<const CChainParams> TestNet4() { const TestNetOptions opts{}; return TestNet4(opts); }
+    /** Legacy Maza network definitions for offline compatibility tests. Not selectable by the node yet. */
+    static std::unique_ptr<const CChainParams> MazaPublic(ChainType chain);
 
 protected:
     CChainParams() = default;

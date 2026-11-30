@@ -28,8 +28,10 @@
 #include <cstdint>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <span>
+#include <stdexcept>
 #include <utility>
 
 using namespace util::hex_literals;
@@ -73,6 +75,15 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
     return CreateGenesisBlock(pszTimestamp, genesisOutputScript, nTime, nNonce, nBits, nVersion, genesisReward);
 }
 
+static CBlock CreateMazaGenesisBlock(uint32_t time, uint32_t nonce, uint32_t bits)
+{
+    constexpr char timestamp[]{"February 5, 2014: The Black Hills are not for sale - 1868 Is The LAW!"};
+    const CScript genesis_script = CScript() << "04678afdb0fe5548271967f1a67130b7105cd6a828e03909a67962e0ea1f61deb649f6bc3f4cef38c4f35504e51ec112de5c384df7ba0b8d578a4c702b6bf11d5f"_hex << OP_CHECKSIG;
+    CBlock block = CreateGenesisBlock(timestamp, genesis_script, time, nonce, bits, 1, 5000 * COIN);
+    assert(block.hashMerkleRoot == uint256{"62d496378e5834989dd9594cfc168dbb76f84a39bbda18286cddc7d1d1589f4f"});
+    return block;
+}
+
 void CChainParams::ApplyDeploymentOptions(const DeploymentOptions& opts)
 {
     for (const auto& [dep, height] : opts.activation_heights) {
@@ -102,9 +113,78 @@ void CChainParams::ApplyDeploymentOptions(const DeploymentOptions& opts)
     }
 }
 
-/**
- * Main network on which people trade goods and services.
- */
+/** Offline definitions transcribed from the legacy Maza node. Do not use for live consensus. */
+class CMazaPublicParams : public CChainParams {
+public:
+    explicit CMazaPublicParams(ChainType chain)
+    {
+        if (chain != ChainType::MAIN && chain != ChainType::TESTNET) {
+            throw std::invalid_argument{"Expected Maza mainnet or testnet"};
+        }
+        const bool mainnet{chain == ChainType::MAIN};
+        m_chain_type = chain;
+        consensus = {};
+        consensus.nSubsidyHalvingInterval = 950000;
+        consensus.maza_subsidy_reduction_height = mainnet ? 100000 : 10;
+        consensus.BIP34Height = mainnet ? 1 : 100;
+        consensus.BIP34Hash = mainnet
+            ? uint256{"000000003302fe58f139f1d45f3a0a67601d39e63b82bc4918f48b8cd5df6ab0"}
+            : uint256{"000000095bbba46901bc8b723224e93b127319bb28e163a3d00857c7aef528be"};
+        consensus.BIP65Height = mainnet ? 2105603 : 628001;
+        consensus.BIP66Height = mainnet ? 800000 : 100000;
+        // The legacy deployments use versionbits. Do not guess buried activation heights.
+        consensus.CSVHeight = std::numeric_limits<int>::max();
+        consensus.SegwitHeight = std::numeric_limits<int>::max();
+        consensus.MinBIP9WarningHeight = std::numeric_limits<int>::max();
+        consensus.powLimit = uint256{"00000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
+        consensus.nPowTargetSpacing = 120;
+        consensus.nPowTargetTimespan = 480;
+        consensus.fPowAllowMinDifficultyBlocks = !mainnet;
+
+        if (mainnet) {
+            genesis = CreateMazaGenesisBlock(1390747675, 2091390249, 0x1e0ffff0);
+            pchMessageStart = {0xf8, 0xb5, 0x03, 0xdf};
+            nDefaultPort = 12835;
+            nPruneAfterHeight = 100000;
+            vSeeds.emplace_back("node.mazacoin.org");
+            vSeeds.emplace_back("seed.mazanode.com");
+            base58Prefixes[PUBKEY_ADDRESS] = {50};
+            base58Prefixes[SCRIPT_ADDRESS] = {9};
+            base58Prefixes[SECRET_KEY] = {224};
+            base58Prefixes[EXT_PUBLIC_KEY] = {0x04, 0x88, 0xB2, 0x1E};
+            base58Prefixes[EXT_SECRET_KEY] = {0x04, 0x88, 0xAD, 0xE4};
+            bech32_hrp = "maza";
+        } else {
+            genesis = CreateMazaGenesisBlock(1411587941, 2091634749, 0x1e0ffff0);
+            pchMessageStart = {0x05, 0xfe, 0xa9, 0x01};
+            nDefaultPort = 11835;
+            nPruneAfterHeight = 1000;
+            vSeeds.emplace_back("mazatest.cryptoadhd.com");
+            vSeeds.emplace_back("testnet.seed.mazanode.com");
+            base58Prefixes[PUBKEY_ADDRESS] = {88};
+            base58Prefixes[SCRIPT_ADDRESS] = {188};
+            base58Prefixes[SECRET_KEY] = {239};
+            base58Prefixes[EXT_PUBLIC_KEY] = {0x04, 0x35, 0x87, 0xCF};
+            base58Prefixes[EXT_SECRET_KEY] = {0x04, 0x35, 0x83, 0x94};
+            bech32_hrp = "tmaza";
+        }
+        consensus.hashGenesisBlock = genesis.GetHash();
+        // Do not copy upstream or legacy shortcuts without independently replaying Maza history.
+        m_assumed_blockchain_size = 0;
+        m_assumed_chain_state_size = 0;
+        fDefaultConsistencyChecks = false;
+        m_is_mockable_chain = false;
+        chainTxData = {};
+        m_headers_sync_params = {};
+    }
+};
+
+std::unique_ptr<const CChainParams> CChainParams::MazaPublic(ChainType chain)
+{
+    return std::make_unique<const CMazaPublicParams>(chain);
+}
+
+/** Main network on which people trade goods and services. */
 class CMainParams : public CChainParams {
 public:
     CMainParams(const MainNetOptions& opts) {
@@ -678,12 +758,9 @@ public:
         bech32_hrp = "bcrt";
 
         if (opts.maza) {
-            constexpr char maza_timestamp[]{"February 5, 2014: The Black Hills are not for sale - 1868 Is The LAW!"};
-            const CScript maza_genesis_script = CScript() << "04678afdb0fe5548271967f1a67130b7105cd6a828e03909a67962e0ea1f61deb649f6bc3f4cef38c4f35504e51ec112de5c384df7ba0b8d578a4c702b6bf11d5f"_hex << OP_CHECKSIG;
-            genesis = CreateGenesisBlock(maza_timestamp, maza_genesis_script, 1390748221, 4, 0x207fffff, 1, 5000 * COIN);
+            genesis = CreateMazaGenesisBlock(1390748221, 4, 0x207fffff);
             consensus.hashGenesisBlock = genesis.GetHash();
             assert(consensus.hashGenesisBlock == uint256{"57939ce0a96bf42965fee5956528a456d0edfb879b8bd699bcbb4786d27b979d"});
-            assert(genesis.hashMerkleRoot == uint256{"62d496378e5834989dd9594cfc168dbb76f84a39bbda18286cddc7d1d1589f4f"});
 
             consensus.maza_subsidy_reduction_height = 10;
             consensus.nPowTargetTimespan = 8 * 60;

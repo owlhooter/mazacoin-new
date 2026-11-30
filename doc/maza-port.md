@@ -6,29 +6,37 @@ This branch starts from Bitcoin Core `v32.1` (`f0de87f040621468b956f01f526a43a01
 
 ```sh
 cmake -S . -B build -DBUILD_TESTS=ON -DBUILD_GUI=OFF -DENABLE_WALLET=OFF -DENABLE_IPC=OFF -DWITH_ZMQ=OFF
-cmake --build build --target bitcoind bitcoin-cli
+cmake --build build --target bitcoind bitcoin-cli test_maza_chainparams test_maza_sha256_pow
 ctest --test-dir build -R '^maza_regtest_smoke$' --output-on-failure --no-tests=error
 ```
 
-Use a disposable data directory. The Maza mode requires `-networkactive=0` at startup and keeps peer services disabled, including Tor, I2P and port mapping. The executable names have not yet been changed from upstream.
+Use a disposable data directory. The Maza mode requires `-networkactive=0` at startup and keeps peer services disabled, including Tor, I2P and port mapping. The executables are `mazad` and `maza-cli`; the CMake build targets retain their inherited names for build-script compatibility.
 
 ```sh
 mkdir -p "$PWD/build/maza-example"
-build/bin/bitcoind -regtest -mazaregtest -networkactive=0 -listen=0 -datadir="$PWD/build/maza-example" -daemonwait
-build/bin/bitcoin-cli -regtest -mazaregtest -datadir="$PWD/build/maza-example" getblockheader 57939ce0a96bf42965fee5956528a456d0edfb879b8bd699bcbb4786d27b979d
-build/bin/bitcoin-cli -regtest -mazaregtest -datadir="$PWD/build/maza-example" stop
+build/bin/mazad -regtest -mazaregtest -networkactive=0 -datadir="$PWD/build/maza-example" -daemonwait
+build/bin/maza-cli -regtest -mazaregtest -datadir="$PWD/build/maza-example" getblockheader 57939ce0a96bf42965fee5956528a456d0edfb879b8bd699bcbb4786d27b979d
+build/bin/maza-cli -regtest -mazaregtest -datadir="$PWD/build/maza-example" stop
 ```
 
 The experimental chain uses the legacy Maza regtest genesis, message magic, address encodings, ports, target spacing and base subsidy schedule. The coinbase Merkle root is `62d496378e5834989dd9594cfc168dbb76f84a39bbda18286cddc7d1d1589f4f`, not the stale assertion in Maza 0.16.4. Snapshot loading is disabled in Maza regtest; Bitcoin regtest snapshot fixtures are not valid for this chain. Other consensus and policy still use upstream defaults: this is not a compatible replacement for the legacy Maza regtest node.
 
 The separate legacy fix (`dca0ef429f99fcdb01da8de4a586a03209c1832f`) updates the stale genesis assertion and checkpoint without changing the serialized genesis block. It also replaces Bitcoin-era difficulty test vectors with ones for the legacy Maza retarget rules. This is a startup fix, not a full repair of legacy regtest mining: legacy regtest still lacks initialized starting difficulty and per-algorithm PoW limits.
 
+## Public-chain port status
+
+The offline `CChainParams::MazaPublic` factory defines Maza mainnet and testnet genesis, peer magic and ports, historical DNS seed names, Base58/Bech32 prefixes, BIP34/65/66 heights, subsidy parameters and SHA-256 target limits from [Maza 0.16.4](https://github.com/MazaCoin/maza/tree/03e8f72746757b603d9855d3130cbffcd5100430). The node does not select these definitions yet. The definitions do not import trusted chainwork, assumed-valid blocks or UTXO snapshots. CSV and SegWit activation still need a history-based port rather than guessed heights.
+
+Run `cmake --build build --target test_maza_chainparams` and `ctest --test-dir build -R '^maza_chainparams$' --output-on-failure --no-tests=error` to verify the network identities without starting a node or contacting any peers.
+
+`maza::GetNextWorkRequiredSHA256` implements the pre-DarkGravityWave retarget and the legacy DarkGravityWave v3 calculation, selecting by candidate height. The `maza_sha256_pow` CTest covers both rule switches, compact targets, clamps and integer behavior. This code is not routed into block acceptance or mining yet and does not implement the later MinotaurX/LWMA or Hive rules.
+
 ## Before any public-network use
 
 Treat the following as release blockers, not optional enhancements:
 
-- Port mainnet/testnet genesis, network magic, ports, seeds, address encodings, chain identifiers, Maza's money range and all historical subsidy rules. Preserve full Maza activation history and audit Bitcoin-specific script exceptions; do not activate additional deployments as part of a codebase port.
-- Port SHA-256/DarkGravityWave, MinotaurX, per-algorithm LWMA, Hive proofs, fee/reward accounting and weighted chainwork. Preserve the distinction between block identity and PoW hash, and audit headers presync, block validation, disk reads, index loading and reorgs for Bitcoin-only assumptions.
+- Integrate the tested mainnet/testnet definitions into node selection only after completing consensus. Port RPC ports, fixed seeds, chain identifiers, Maza's money range and any remaining historical subsidy rules. Preserve full Maza activation history and audit upstream script exceptions; do not activate additional deployments as part of a codebase port.
+- Wire the tested historical SHA-256 difficulty rules into validation and mining. Port MinotaurX, per-algorithm LWMA, Hive proofs, fee/reward accounting and weighted chainwork. Preserve the distinction between block identity and PoW hash, and audit headers presync, block validation, disk reads, index loading and reorgs for upstream assumptions.
 - Preserve branch-local bee-creation lookup, Hive maturity and expiration, and the canonical BCT transaction-ID boundary at Maza mainnet height 4,520,000. Keep pruning and snapshots disabled until validation covers those modes.
 - Replay an independently sourced archival Maza history from genesis, without assume-valid, and compare block hashes, cumulative chainwork, deployment states and canonical UTXO digests to legacy Maza. Test restarts, reindex, mixed Hive/PoW reorganizations and old/new peers before enabling production networking.
 - Verify pool templates, Hive and exchange RPCs. Document a new-directory migration, and test legacy wallets on copies (including encryption, watch-only data and Hive signing) before adding and enabling wallet support.

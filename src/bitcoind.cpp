@@ -111,6 +111,15 @@ int fork_daemon(bool nochdir, bool noclose, TokenPipeEnd& endpoint)
 
 #endif
 
+static const char* DaemonName(interfaces::Init& init)
+{
+#ifdef MAZA_DAEMON_NAME
+    return MAZA_DAEMON_NAME;
+#else
+    return init.exeName(); // Multiprocess front end retains its upstream name.
+#endif
+}
+
 static bool ParseArgs(NodeContext& node, int argc, char* argv[])
 {
     ArgsManager& args{*Assert(node.args)};
@@ -128,7 +137,7 @@ static bool ParseArgs(NodeContext& node, int argc, char* argv[])
     // Error out when loose non-argument tokens are encountered on command line
     for (int i = 1; i < argc; i++) {
         if (!IsSwitchChar(argv[i][0])) {
-            return InitError(Untranslated(strprintf("Command line contains unexpected token '%s', see bitcoind -h for a list of options.", argv[i])));
+            return InitError(Untranslated(strprintf("Command line contains unexpected token '%s', see %s -h for a list of options.", argv[i], DaemonName(*node.init))));
         }
     }
     return true;
@@ -138,24 +147,20 @@ static bool ProcessInitCommands(interfaces::Init& init, ArgsManager& args)
 {
     // Process help and version before taking care about datadir
     if (HelpRequested(args) || args.GetBoolArg("-version", false)) {
-        std::string strUsage = CLIENT_NAME " daemon version " + FormatFullVersion();
-        if (const char* exe_name{init.exeName()}) {
-            strUsage += " ";
-            strUsage += exe_name;
-        }
-        strUsage += "\n";
+        const char* const exe_name{DaemonName(init)};
+        std::string strUsage = strprintf(CLIENT_NAME " daemon version %s %s\n", FormatFullVersion(), exe_name);
 
         if (args.GetBoolArg("-version", false)) {
             strUsage += FormatParagraph(LicenseInfo());
         } else {
-            strUsage += "\n"
-                "The " CLIENT_NAME " daemon (bitcoind) is a headless program that connects to the Bitcoin network to validate and relay transactions and blocks, as well as relaying addresses.\n\n"
-                "It provides the backbone of the Bitcoin network and its RPC, REST and ZMQ services can provide various transaction, block and address-related services.\n\n"
+            strUsage += strprintf("\n"
+                "The " CLIENT_NAME " daemon (%s) is a headless program that validates transactions and blocks and can relay them to peers on supported networks.\n\n"
+                "Its RPC, REST and ZMQ services provide access to transactions, blocks and network information.\n\n"
                 "There is an optional wallet component which provides transaction services.\n\n"
                 "It can be used in a headless environment or as part of a server setup.\n"
                 "\n"
-                "Usage: bitcoind [options]\n"
-                "\n";
+                "Usage: %s [options]\n"
+                "\n", exe_name, exe_name);
             strUsage += args.GetHelpMessage();
         }
 
@@ -182,7 +187,7 @@ static bool AppInit(NodeContext& node)
     std::any context{&node};
     try
     {
-        // -server defaults to true for bitcoind but not for the GUI so do this here
+        // -server defaults to true for the daemon but not for the GUI so do this here
         args.SoftSetBoolArg("-server", true);
         // Set this early so that parameter interactions go to console
         InitLogging(args);
@@ -271,7 +276,7 @@ MAIN_FUNCTION
 
     SetupEnvironment();
 
-    // Connect bitcoind signal handlers
+    // Connect daemon signal handlers
     noui_connect();
 
     util::ThreadSetInternalName("init");

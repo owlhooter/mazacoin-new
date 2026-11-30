@@ -11,6 +11,8 @@
 #include <uint256.h>
 #include <util/check.h>
 
+#include <algorithm>
+
 unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHeader *pblock, const Consensus::Params& params)
 {
     assert(pindexLast != nullptr);
@@ -169,3 +171,82 @@ bool CheckProofOfWorkImpl(uint256 hash, unsigned int nBits, const Consensus::Par
 
     return true;
 }
+
+namespace maza {
+uint32_t GetNextWorkRequiredPreDGW(const CBlockIndex* last, int64_t candidate_time, const SHA256DifficultyParams& params)
+{
+    const arith_uint256 pow_limit{UintToArith256(params.pow_limit)};
+    const uint32_t limit_bits{pow_limit.GetCompact()};
+    if (!last) return limit_bits;
+
+    assert(params.target_spacing > 0);
+    const int64_t interval{params.target_timespan / params.target_spacing};
+    assert(interval > 0);
+    const int64_t averaging_interval{20 * interval}; // 80 blocks with historical parameters.
+    const int64_t next_height{int64_t{last->nHeight} + 1};
+    if (next_height < averaging_interval) return UintToArith256(params.starting_target).GetCompact();
+
+    if (next_height % interval != 0) {
+        if (!params.allow_min_difficulty) return last->nBits;
+        if (candidate_time > last->GetBlockTime() + 2 * params.target_spacing) return limit_bits;
+
+        const CBlockIndex* block{last};
+        while (block->pprev && block->nHeight % interval != 0 && block->nBits == limit_bits) {
+            block = block->pprev;
+        }
+        return block->nBits;
+    }
+
+    const CBlockIndex* first{last};
+    for (int64_t i = 1; i < averaging_interval; ++i) {
+        assert(first->pprev);
+        first = first->pprev;
+    }
+    if (params.no_retargeting) return last->nBits;
+
+    // Legacy uses a fixed 120 seconds per block here, not target_spacing.
+    const int64_t target_timespan{averaging_interval * 120};
+    const int64_t elapsed{std::clamp(last->GetBlockTime() - first->GetBlockTime(),
+                                     target_timespan * 85 / 100, target_timespan * 120 / 100)};
+    arith_uint256 target{arith_uint256{}.SetCompact(last->nBits)};
+    target *= static_cast<uint32_t>(elapsed);
+    target /= target_timespan;
+    return std::min(target, pow_limit).GetCompact();
+}
+
+// DarkGravityWave v3 by Evan Duffield, as used by Maza before Hive/MinotaurX.
+uint32_t DarkGravityWave(const CBlockIndex* last, const SHA256DifficultyParams& params)
+{
+    constexpr uint32_t WINDOW{24};
+    const arith_uint256 pow_limit{UintToArith256(params.pow_limit)};
+    if (!last || last->nHeight < int64_t{WINDOW}) return pow_limit.GetCompact();
+
+    const CBlockIndex* block{last};
+    arith_uint256 average;
+    average.SetCompact(block->nBits);
+    for (uint32_t count = 2; count <= WINDOW; ++count) {
+        assert(block->pprev);
+        block = block->pprev;
+        const arith_uint256 target{arith_uint256{}.SetCompact(block->nBits)};
+        // Preserve the legacy recurrence and its truncation at each step.
+        average = (average * count + target) / (count + 1);
+    }
+
+    // Measure 23 gaps but scale against 24 spacings, as in the legacy code.
+    assert(params.target_spacing > 0);
+    const int64_t target_timespan{WINDOW * params.target_spacing};
+    const int64_t elapsed{std::clamp(last->GetBlockTime() - block->GetBlockTime(),
+                                     target_timespan / 3, target_timespan * 3)};
+    average *= static_cast<uint32_t>(elapsed);
+    average /= target_timespan;
+    return std::min(average, pow_limit).GetCompact();
+}
+
+uint32_t GetNextWorkRequiredSHA256(const CBlockIndex* last, int64_t candidate_time, const SHA256DifficultyParams& params)
+{
+    if (last && int64_t{last->nHeight} + 1 >= params.dgw_height) {
+        return DarkGravityWave(last, params);
+    }
+    return GetNextWorkRequiredPreDGW(last, candidate_time, params);
+}
+} // namespace maza

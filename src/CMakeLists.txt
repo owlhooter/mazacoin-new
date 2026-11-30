@@ -302,7 +302,8 @@ if(WITH_EMBEDDED_ASMAP)
   )
 endif()
 
-# Bitcoin wrapper executable that can call other executables.
+# Build-tree wrapper for inherited tests. Its dispatch still uses the upstream
+# executable names, so don't install it until it knows the Maza names.
 if(BUILD_BITCOIN_BIN)
   add_executable(bitcoin
     bitcoin.cpp
@@ -310,10 +311,26 @@ if(BUILD_BITCOIN_BIN)
   )
   add_windows_application_manifest(bitcoin)
   target_link_libraries(bitcoin core_interface bitcoin_common bitcoin_util)
-  install_binary_component(bitcoin HAS_MANPAGE)
 endif()
 
-# Bitcoin Core bitcoind.
+# Keep the old build-tree names for the inherited functional harness, which
+# also uses these names when running binaries from previous upstream releases.
+# They are not installed. Retain CMake target/component names for build scripts.
+function(add_legacy_test_executable_name target)
+  if(CMAKE_HOST_WIN32)
+    set(alias_command copy_if_different)
+  else()
+    set(alias_command create_symlink)
+  endif()
+  add_custom_command(TARGET ${target} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E ${alias_command}
+      "$<TARGET_FILE_NAME:${target}>" "${target}${CMAKE_EXECUTABLE_SUFFIX}"
+    WORKING_DIRECTORY "$<TARGET_FILE_DIR:${target}>"
+    VERBATIM
+  )
+endfunction()
+
+# Maza daemon.
 if(BUILD_DAEMON)
   add_executable(bitcoind
     bitcoind.cpp
@@ -326,7 +343,12 @@ if(BUILD_DAEMON)
     bitcoin_node
     $<TARGET_NAME_IF_EXISTS:bitcoin_wallet>
   )
-  install_binary_component(bitcoind HAS_MANPAGE)
+  set_target_properties(bitcoind PROPERTIES OUTPUT_NAME "${MAZA_DAEMON_NAME}")
+  target_compile_definitions(bitcoind PRIVATE MAZA_DAEMON_NAME="${MAZA_DAEMON_NAME}")
+  if(BUILD_TESTS OR BUILD_BITCOIN_BIN)
+    add_legacy_test_executable_name(bitcoind)
+  endif()
+  install_binary_component(bitcoind) # The upstream man page describes bitcoind.
 endif()
 if(ENABLE_IPC AND BUILD_DAEMON)
   add_executable(bitcoin-node
@@ -354,7 +376,7 @@ target_link_libraries(bitcoin_cli
 )
 
 
-# Bitcoin Core RPC client
+# Maza RPC client.
 if(BUILD_CLI)
   add_executable(bitcoin-cli
     bitcoin-cli.cpp
@@ -369,7 +391,11 @@ if(BUILD_CLI)
     bitcoin_ipc
     bitcoin_util
   )
-  install_binary_component(bitcoin-cli HAS_MANPAGE)
+  set_target_properties(bitcoin-cli PROPERTIES OUTPUT_NAME "${MAZA_CLI_NAME}")
+  if(BUILD_TESTS OR BUILD_BITCOIN_BIN)
+    add_legacy_test_executable_name(bitcoin-cli)
+  endif()
+  install_binary_component(bitcoin-cli) # The upstream man page describes bitcoin-cli.
 endif()
 
 

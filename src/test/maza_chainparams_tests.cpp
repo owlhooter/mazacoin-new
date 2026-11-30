@@ -1,0 +1,78 @@
+// Copyright (c) 2026 The Maza developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include <arith_uint256.h>
+#include <consensus/amount.h>
+#include <consensus/merkle.h>
+#include <consensus/params.h>
+#include <kernel/chainparams.h>
+#include <util/chaintype.h>
+
+#include <cstdlib>
+#include <iostream>
+#include <stdexcept>
+#include <string_view>
+#include <vector>
+
+namespace {
+void Check(bool condition, std::string_view description)
+{
+    if (!condition) throw std::runtime_error{std::string{description}};
+}
+
+void CheckMazaChain(ChainType type, const uint256& expected_hash, const MessageStartChars& magic,
+                    uint16_t p2p_port, const std::string& bech32, uint8_t p2pkh, uint8_t p2sh, uint8_t secret,
+                    int subsidy_reduction, int bip34_height, int bip65_height, int bip66_height)
+{
+    const auto params = CChainParams::MazaPublic(type);
+    const auto& genesis = params->GenesisBlock();
+    const auto& consensus = params->GetConsensus();
+    Check(params->GetChainType() == type, "chain type");
+    Check(genesis.GetHash() == expected_hash, "legacy genesis hash");
+    Check(consensus.hashGenesisBlock == expected_hash, "consensus genesis hash");
+    constexpr uint256 merkle{"62d496378e5834989dd9594cfc168dbb76f84a39bbda18286cddc7d1d1589f4f"};
+    Check(genesis.hashMerkleRoot == merkle && BlockMerkleRoot(genesis) == merkle, "legacy genesis Merkle root");
+    Check(genesis.vtx.at(0)->vout.at(0).nValue == 5000 * COIN, "genesis subsidy");
+    const auto target = arith_uint256{}.SetCompact(genesis.nBits);
+    Check(target > 0 && target <= UintToArith256(consensus.powLimit), "genesis target");
+    Check(UintToArith256(genesis.GetHash()) <= target, "genesis proof of work");
+    Check(params->MessageStart() == magic && params->GetDefaultPort() == p2p_port, "peer network identity");
+    Check(params->Bech32HRP() == bech32, "Bech32 prefix");
+    Check(params->Base58Prefix(CChainParams::PUBKEY_ADDRESS) == std::vector<uint8_t>{p2pkh}, "Base58 public key prefix");
+    Check(params->Base58Prefix(CChainParams::SCRIPT_ADDRESS) == std::vector<uint8_t>{p2sh}, "Base58 script prefix");
+    Check(params->Base58Prefix(CChainParams::SECRET_KEY) == std::vector<uint8_t>{secret}, "Base58 secret prefix");
+    Check(consensus.nSubsidyHalvingInterval == 950000 && consensus.maza_subsidy_reduction_height == subsidy_reduction, "legacy subsidy parameters");
+    Check(consensus.BIP34Height == bip34_height && consensus.BIP65Height == bip65_height && consensus.BIP66Height == bip66_height, "legacy buried deployment heights");
+    Check(consensus.nPowTargetSpacing == 120 && consensus.nPowTargetTimespan == 480, "legacy difficulty timing");
+    Check(consensus.defaultAssumeValid.IsNull() && consensus.nMinimumChainWork.IsNull(), "no trusted history until replay");
+    Check(params->GetAvailableSnapshotHeights().empty(), "no AssumeUTXO snapshots until replay");
+}
+} // namespace
+
+int main()
+{
+    try {
+        CheckMazaChain(ChainType::MAIN, uint256{"00000c7c73d8ce604178dae13f0fc6ec0be3275614366d44b1b4b5c6e238c60c"},
+                       {0xf8, 0xb5, 0x03, 0xdf}, 12835, "maza", 50, 9, 224, 100000, 1, 2105603, 800000);
+        CheckMazaChain(ChainType::TESTNET, uint256{"000003ae7f631de18a457fa4fa078e6fa8aff38e258458f8189810de5d62cede"},
+                       {0x05, 0xfe, 0xa9, 0x01}, 11835, "tmaza", 88, 188, 239, 10, 100, 628001, 100000);
+        Check(CChainParams::MazaPublic(ChainType::MAIN)->DNSSeeds() ==
+                  std::vector<std::string>{"node.mazacoin.org", "seed.mazanode.com"}, "Maza 0.16.4 mainnet seeds");
+        Check(CChainParams::MazaPublic(ChainType::TESTNET)->DNSSeeds() ==
+                  std::vector<std::string>{"mazatest.cryptoadhd.com", "testnet.seed.mazanode.com"}, "Maza 0.16.4 testnet seeds");
+        Check(CChainParams::Main()->GetDefaultPort() == 8333, "upstream main parameters unchanged");
+        Check(CChainParams::TestNet()->GetDefaultPort() == 18333, "upstream test parameters unchanged");
+        bool unsupported_chain_rejected{false};
+        try {
+            (void)CChainParams::MazaPublic(ChainType::REGTEST);
+        } catch (const std::invalid_argument&) {
+            unsupported_chain_rejected = true;
+        }
+        Check(unsupported_chain_rejected, "only public Maza chains accepted");
+    } catch (const std::exception& error) {
+        std::cerr << "Maza chain parameters: " << error.what() << '\n';
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}

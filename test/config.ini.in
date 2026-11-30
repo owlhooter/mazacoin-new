@@ -2,8 +2,8 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-# These environment variables are set by the build process and read by
-# test/*/test_runner.py
+# These fields are set by the build process and read by test/*/test_runner.py.
+# Keep the inherited component keys and build-tree lookup names compatible.
 
 [environment]
 CLIENT_NAME=@CLIENT_NAME@
