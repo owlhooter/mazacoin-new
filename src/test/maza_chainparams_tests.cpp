@@ -7,7 +7,9 @@
 #include <consensus/merkle.h>
 #include <consensus/params.h>
 #include <kernel/chainparams.h>
+#include <key_io.h>
 #include <util/chaintype.h>
+#include <util/strencodings.h>
 
 #include <cstdlib>
 #include <iostream>
@@ -48,11 +50,27 @@ void CheckMazaChain(ChainType type, const uint256& expected_hash, const MessageS
     Check(consensus.defaultAssumeValid.IsNull() && consensus.nMinimumChainWork.IsNull(), "no trusted history until replay");
     Check(params->GetAvailableSnapshotHeights().empty(), "no AssumeUTXO snapshots until replay");
 }
+
+void CheckHiveAddresses()
+{
+    const auto main = CChainParams::MazaPublic(ChainType::MAIN);
+    const auto test = CChainParams::MazaPublic(ChainType::TESTNET);
+    const auto check = [&](const char* address, const char* script, bool mainnet) {
+        const auto dest = DecodeDestination(address, mainnet ? *main : *test);
+        Check(IsValidDestination(dest) && HexStr(GetScriptForDestination(dest)) == script, "legacy Hive destination script");
+        Check(!IsValidDestination(DecodeDestination(address, mainnet ? *test : *main)), "reject other Maza network's Hive address");
+    };
+    check("MCreateBeeMainXXXXXXXXXXXXXXVQWqkH", "76a914365f0c7a256dfaa12a5db732587a67c6c2f010f488ac", true);
+    check("4xscpVDbThrWVk4GD177JqniTvZ8RPa6qo", "a914d98780a6ea5c0ae59b2bda0d028c981cca53481587", true);
+    check("ccReateBeetestnetXXXXXXXXXXXVPRtyV", "76a914802519b33de6c341c7c1ed549213d9b70f853b7d88ac", false);
+    check("cUr9QKe9f7vk6174C45yyW6CLJ8Qq1MKLL", "76a9142d06221104ae184ef1027c013add7f314f63d32788ac", false);
+}
 } // namespace
 
 int main()
 {
     try {
+        CheckHiveAddresses();
         CheckMazaChain(ChainType::MAIN, uint256{"00000c7c73d8ce604178dae13f0fc6ec0be3275614366d44b1b4b5c6e238c60c"},
                        {0xf8, 0xb5, 0x03, 0xdf}, 12835, "maza", 50, 9, 224, 100000, 1, 2105603, 800000);
         CheckMazaChain(ChainType::TESTNET, uint256{"000003ae7f631de18a457fa4fa078e6fa8aff38e258458f8189810de5d62cede"},
