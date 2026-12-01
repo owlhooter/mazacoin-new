@@ -201,6 +201,7 @@ int main()
     assert(fail_nonce > accept_nonce && count_nonce > fail_nonce);
 
     bool disk_good_selected{true};
+    bool disk_pruned{false};
     int drills{0};
     std::map<COutPoint, ActiveCoin> pool;
     const auto reset_pool = [&] {
@@ -214,6 +215,11 @@ int main()
     };
     const auto read_disk = [&](const BranchBlock& selected, const uint256& txid) -> DiskBlock {
         ++drills;
+        if (disk_pruned) {
+            DiskBlock pruned;
+            pruned.status = DiskStatus::PRUNED;
+            return pruned;
+        }
         const bool good_block{selected.height == CREATION_HEIGHT && disk_good_selected};
         const CBlock& block{good_block ? disk_good : disk_mismatch};
         DiskBlock block_record;
@@ -251,6 +257,25 @@ int main()
     result = gated(make_block(make_coinbase(digest, true, CREATION_HEIGHT, accept_nonce, false), bits, parent));
     check("reindex-like disk fallback accepts after one creation drill",
           result.status == HiveGateStatus::ACCEPT && result.deep_drill && drills == 1);
+    reset_pool();
+
+    // Wrong SMA target, follower BCT and a pruned disk view fail closed.
+    result = gated(make_block(make_coinbase(digest, true, CREATION_HEIGHT, accept_nonce, false), bits ^ 0x00070000, parent));
+    check("modified compact target fails the SMA equality", result.status == HiveGateStatus::WRONG_DIFFICULTY);
+
+    auto follower_block{make_block(make_coinbase(digest, true, CREATION_HEIGHT, accept_nonce, false), bits, parent)};
+    follower_block.vtx.push_back(MakeTransactionRef(mutable_bct));
+    follower_block.hashMerkleRoot = BlockMerkleRoot(follower_block);
+    result = gated(follower_block);
+    check("follower bee-creation transaction fails the block-aware gate",
+          result.status == HiveGateStatus::FOLLOWER_BCT);
+
+    pool.clear();
+    disk_pruned = true;
+    drills = 0;
+    result = gated(make_block(make_coinbase(digest, true, CREATION_HEIGHT, accept_nonce, false), bits, parent));
+    disk_pruned = false;
+    check("pruned creation data fails", result.status == HiveGateStatus::PRUNED);
     reset_pool();
 
     // Negative controls, one per gate decision, in review order.

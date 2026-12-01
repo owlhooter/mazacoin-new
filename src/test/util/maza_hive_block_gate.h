@@ -13,8 +13,9 @@
 // The compact payout-binding probe lives in the signature fixture, which is
 // single-file so the pinned-legacy oracle can compile it against the reference
 // tree; include it once per translation unit with main() renamed. Do not
-// include <test/maza_hive_signature_tests.cpp> separately in a TU that also
-// includes this header.
+// include <test/maza_hive_signature_tests.cpp> separately in any TU of an
+// executable that includes this header (the renamed main collides at link
+// time otherwise).
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
 #define main maza_hive_signature_fixture_main
@@ -32,6 +33,8 @@
 #include <test/util/maza_hive_challenge.h>
 #include <test/util/maza_hive_lottery.h>
 #include <test/util/maza_hive_streak.h>
+
+#include <attributes.h>
 
 #include <cstdint>
 #include <optional>
@@ -59,6 +62,7 @@ enum class HiveGateStatus {
     WRONG_PREVIOUS_BLOCK,
     NO_PROOF,
     STREAK_REJECTED,
+    FOLLOWER_BCT,
     NO_CHALLENGE,
     WRONG_DIFFICULTY,
     LOTTERY_FAILED,
@@ -75,6 +79,11 @@ enum class HiveGateStatus {
     BAD_BEE_COUNT,
 };
 
+// Trusted fixture inputs: hive_active, first_active_parent_height and the
+// whole sma block come from the caller's independently replayed deployment
+// state, network/cost facts and scripts are pinned network parameters, and the
+// two readers own the active/disk views per LookupBct's contract. The gate
+// derives nothing; a fixture that lies in any of these defeats it.
 struct HiveGateResult {
     HiveGateStatus status;
     bool deep_drill{false}; // At least one disk transaction lookup succeeded.
@@ -96,7 +105,7 @@ inline HiveGateResult CheckArchivedHiveGate(const CBlock& block, const CBlockInd
                                             const HiveGateParams& params,
                                             const auto& read_active, const auto& read_disk)
 {
-    assert(!block.vtx.empty());
+    Assert(!block.vtx.empty());
     assert(parent.nHeight == lookup_parent.height);
     const int height{parent.nHeight + 1};
     if (block.hashPrevBlock != parent.GetBlockHash()) return {HiveGateStatus::WRONG_PREVIOUS_BLOCK};
@@ -105,6 +114,13 @@ inline HiveGateResult CheckArchivedHiveGate(const CBlock& block, const CBlockInd
     const auto proof{DecodeHiveCoinbase(coinbase, static_cast<uint32_t>(height), params.network)};
     if (!proof) return {HiveGateStatus::NO_PROOF};
     if (!HiveStreakAllowsChild(parent, params.hive_active)) return {HiveGateStatus::STREAK_REJECTED};
+    // Legacy rejects Hivemined blocks that contain follower bee-creation
+    // transactions: it classifies each follower's first output against the
+    // creation script (pinned pow.cpp "Hivemined block contains BCTs").
+    for (auto it = block.vtx.begin() + 1; it != block.vtx.end(); ++it) {
+        if ((*it)->vout.empty()) continue;
+        if (BctHoneyScript((*it)->vout.front().scriptPubKey, params.creation)) return {HiveGateStatus::FOLLOWER_BCT};
+    }
 
     if (block.nBits != maza::GetNextHiveWorkRequiredSMA(&parent, params.sma, params.first_active_parent_height)) {
         return {HiveGateStatus::WRONG_DIFFICULTY};
