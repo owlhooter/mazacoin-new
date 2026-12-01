@@ -23,12 +23,18 @@ int main()
         history[i] = {start + i, 0x20000004U | (i >= 20 && i < 34 ? 0x83U : 0U)};
     }
     int failures{0};
+    ReplayVersionBitsCursor fork{testnet};
+    for (const auto& block : std::span{history}.first(34)) fork.Append(block);
     for (uint32_t vote : {0U, 0x01U, 0x02U, 0x80U, 0x83U}) {
         history[34].version = 0x20000004U | vote;
+        auto cursor = fork;
         for (int n : {59, 60}) {
             const auto parent = std::span{history}.first(n);
+            while (cursor.NextHeight() < parent.size()) cursor.Append(parent[cursor.NextHeight()]);
             const auto active = [&](ReplayDeployment dep) {
-                return ReplayVersionBits(parent, testnet, dep).state == ReplayState::ACTIVE;
+                const auto state = cursor.Next(dep);
+                if (state != ReplayVersionBits(parent, testnet, dep)) ++failures;
+                return state.state == ReplayState::ACTIVE;
             };
             const bool csv{active(ReplayDeployment::CSV)}, wit{active(ReplayDeployment::SEGWIT)}, mx{active(ReplayDeployment::MINOTAURX)};
             const auto flags = LegacyBlockScriptFlags(n, {0, consensus.BIP66Height, consensus.BIP65Height}, csv, wit);

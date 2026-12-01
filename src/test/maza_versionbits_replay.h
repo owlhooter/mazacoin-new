@@ -4,6 +4,7 @@
 #ifndef BITCOIN_TEST_MAZA_VERSIONBITS_REPLAY_H
 #define BITCOIN_TEST_MAZA_VERSIONBITS_REPLAY_H
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -29,6 +30,31 @@ struct ReplayResult {
  * Empty history asks for genesis's state. Does not validate headers or the chain.
  */
 ReplayResult ReplayVersionBits(std::span<const ReplayHeader> history, ReplayNetwork network, ReplayDeployment deployment);
+
+/** Incremental counterpart for an already validated, contiguous branch.
+ * Append genesis first, then append only children of the current tip. Copy
+ * at a common parent before appending either fork's suffix. No validation,
+ * shared cache, or history ownership. Storage is independent of branch length.
+ */
+class ReplayVersionBitsCursor
+{
+public:
+    explicit ReplayVersionBitsCursor(ReplayNetwork network) : m_network{network} {}
+
+    /** The appended header is at NextHeight() before this call. */
+    void Append(ReplayHeader header);
+
+    /** State and since-height for the next candidate, not the appended tip. */
+    ReplayResult Next(ReplayDeployment deployment) const;
+    std::size_t NextHeight() const { return m_height; }
+
+private:
+    ReplayNetwork m_network;
+    std::size_t m_height{0};
+    std::array<uint32_t, 11> m_times{};
+    std::array<std::size_t, 3> m_votes{};
+    std::array<ReplayResult, 3> m_results{}; // zero-initialized to DEFINED at genesis
+};
 } // namespace maza::test
 
 #endif // BITCOIN_TEST_MAZA_VERSIONBITS_REPLAY_H
