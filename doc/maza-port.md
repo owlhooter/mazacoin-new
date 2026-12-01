@@ -65,6 +65,8 @@ For intake of a single ordered legacy export, run `python3 contrib/devtools/maza
 
 For offline header analysis, add `--headers-out NEW_FILE`. The checker publishes consecutive 80-byte headers from the same pass only after the expected terminal identity and full export checksum match. It refuses to replace an existing output. This does not establish that any header satisfies consensus.
 
+Two offline diagnostics can consume that header file. The [deployment reporter](maza-deployment-report.md) reports transitions without checking proof. `build/bin/maza-archive-pow --network mainnet < checked-headers.bin` (or `testnet`) anchors the pinned genesis, derives the retarget era from earlier headers, and checks parent links, required difficulty and proof on each subsequent PoW header. It exits nonzero on the first Hive header: never delete that header to continue. It retains one index entry per header, and checks neither transaction bodies nor timestamp/version validity. A passing prefix does not establish a valid chain.
+
 Do not compare the legacy `gettxoutsetinfo.hash_serialized_2` string directly with 32.1's `hash_serialized_3`. The former hashes the best block and grouped transaction outputs; the latter hashes each full outpoint, packed height/coinbase flag and serialized output. Compare the same canonical records at the same block using a common encoding. The isolated `maza_regtest_reindex` test reconstructs the 32.1 digest from coinbase-only blocks on two synthetic branches. It is not a legacy chainstate comparison.
 
 Treat the following as release blockers, not optional enhancements:

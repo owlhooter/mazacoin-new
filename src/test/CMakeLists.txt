@@ -79,10 +79,18 @@ target_link_libraries(test_maza_versionbits_replay PRIVATE core_interface)
 add_test(NAME maza_versionbits_replay COMMAND test_maza_versionbits_replay)
 
 if(UNIX)
+  add_executable(maza-archive-pow maza_archive_pow.cpp maza_versionbits_replay.cpp ../maza_pow_validation.cpp)
+  target_link_libraries(maza-archive-pow PRIVATE core_interface bitcoin_node maza_minotaur)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME maza_archive_pow COMMAND "${Python3_EXECUTABLE}" -B
+      "${PROJECT_SOURCE_DIR}/test/maza_archive_pow_tests.py" $<TARGET_FILE:maza-archive-pow>)
+  endif()
   add_executable(maza-deployment-report maza_deployment_report.cpp maza_versionbits_replay.cpp)
   target_link_libraries(maza-deployment-report PRIVATE core_interface)
-  add_test(NAME maza_deployment_report COMMAND "${Python3_EXECUTABLE}"
-    "${CMAKE_CURRENT_SOURCE_DIR}/maza_deployment_report_test.py" $<TARGET_FILE:maza-deployment-report>)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME maza_deployment_report COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/maza_deployment_report_test.py" $<TARGET_FILE:maza-deployment-report>)
+  endif()
 endif()
 
 add_executable(test_maza_legacy_script_flags maza_legacy_script_flags_tests.cpp)
