@@ -39,6 +39,8 @@ Run `cmake --build build --target test_maza_chainparams` and `ctest --test-dir b
 
 `maza::CheckArchivedHeaderPoW` combines the retarget and hash helpers for offline, non-Hive header checks. It requires the caller to supply validated ancestry and the mining era derived from branch history. The tests accept a valid proof for both algorithms and reject wrong difficulty, a wrong predecessor, unknown algorithm tags and unverified Hive proofs. It is not a full header validator or a block replay tool.
 
+`maza_header_context` checks the separate legacy timestamp and version rules. At MinotaurX activation, the future-time allowance changes from 7,200 to 1,350 seconds and the block version switches to the Maza layout. Activation comes from the candidate's parent, not from the header timestamp. The caller supplies the parent's median time and the adjusted time used for validation; arrival-time validity cannot be reconstructed from block bytes alone.
+
 `maza::GetNextHiveWorkRequiredSMA` ports the historical Hive difficulty calculation for offline testing. It takes the activation boundary from the caller's branch history. It does not validate Hive proofs or calculate chainwork.
 
 `maza_hive_age` checks the claimed bee-creation height and the inclusive maturity and expiry boundaries from Maza 0.16.4 on mainnet and testnet. The caller must independently find the creation transaction on the candidate's branch. Passing this check alone does not establish a valid Hive proof.

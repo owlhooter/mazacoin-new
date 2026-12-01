@@ -26,6 +26,10 @@ add_executable(test_maza_pow_validation maza_pow_validation_tests.cpp ../maza_po
 target_link_libraries(test_maza_pow_validation PRIVATE core_interface bitcoin_node maza_minotaur)
 add_test(NAME maza_pow_validation COMMAND test_maza_pow_validation)
 
+add_executable(test_maza_header_context maza_header_context_tests.cpp)
+target_link_libraries(test_maza_header_context PRIVATE core_interface bitcoin_common)
+add_test(NAME maza_header_context COMMAND test_maza_header_context)
+
 add_executable(test_maza_hive_age maza_hive_age_tests.cpp)
 target_link_libraries(test_maza_hive_age PRIVATE core_interface)
 add_test(NAME maza_hive_age COMMAND test_maza_hive_age)
