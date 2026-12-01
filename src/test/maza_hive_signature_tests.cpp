@@ -2,6 +2,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <hash.h>
+#include <primitives/transaction.h>
 #include <pubkey.h>
 
 #ifdef MAZA_HIVE_LEGACY_ORACLE
@@ -10,6 +11,7 @@
 #else
 #include <script/solver.h>
 #include <test/util/maza_hive_bct_script.h>
+#include <test/util/maza_hive_coinbase.h>
 #include <util/strencodings.h>
 #endif
 
@@ -172,6 +174,48 @@ int main()
     bct[27] = compressed[0];
     bct[26] = OP_NOP;
     check("wrong BCT delimiter", !MatchesBctHoney(compressed, bct, creation));
+
+    // Compose the original coinbase shape and byte offsets with recovery;
+    // the optional third output is not interpreted by this particular gate.
+    const auto signed_coinbase = [&](int outputs, bool coinbase, int proof_index, bool corrupt) {
+        CMutableTransaction tx;
+        tx.vin.resize(1);
+        tx.vin[0].prevout.SetNull();
+        tx.vin[0].scriptSig << OP_1 << OP_1;
+        if (!coinbase) tx.vin[0].prevout.n = 0;
+        tx.vout.resize(outputs);
+        for (auto& out : tx.vout) out.nValue = 0;
+        CScript proof;
+        proof.resize(144);
+        proof[0] = OP_RETURN;
+        proof[1] = 0xbe;
+        proof[2] = proof[7] = 4;
+        proof[13] = 64;
+        proof[78] = 65;
+        std::fill_n(proof.begin() + 14, 64, '0');
+        std::copy(sig.begin(), sig.end(), proof.begin() + 79);
+        if (corrupt) std::fill(proof.begin() + 80, proof.end(), 0);
+        if (outputs > 1) tx.vout[1].scriptPubKey = compressed;
+        if (outputs > proof_index) tx.vout[proof_index].scriptPubKey = proof;
+        const CTransaction immutable{tx};
+#ifdef MAZA_HIVE_LEGACY_ORACLE
+        if (!immutable.IsCoinBase() || immutable.vout.size() < 2 || immutable.vout.size() > 3) return false;
+        const auto& bytes = immutable.vout[0].scriptPubKey;
+        if (bytes.size() < 144 || bytes[0] != OP_RETURN || bytes[1] != OP_BEE) return false;
+        const Bytes recovered_sig(bytes.begin() + 79, bytes.begin() + 144);
+#else
+        const auto decoded = maza::test::DecodeHiveCoinbase(immutable, 4520000, maza::test::HiveProofNetwork::MAINNET);
+        if (!decoded) return false;
+        const Bytes recovered_sig(decoded->compact_signature.begin(), decoded->compact_signature.end());
+#endif
+        return CheckBinding(immutable.vout[1].scriptPubKey, digest, recovered_sig) == ACCEPT;
+    };
+    for (int count = 0; count <= 4; ++count) {
+        check("coinbase output count", signed_coinbase(count, true, 0, false) == (count == 2 || count == 3));
+    }
+    check("non-coinbase with signed proof", !signed_coinbase(2, false, 0, false));
+    check("proof in wrong output", !signed_coinbase(3, true, 2, false));
+    check("bad signature in correct slot", !signed_coinbase(2, true, 0, true));
 
     std::printf("%u/%u Hive compact signature binding checks passed\n", total - failed, total);
     return failed != 0;
