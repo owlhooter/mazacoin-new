@@ -63,6 +63,8 @@ CSV (BIPs 68/112/113) and SegWit/NULLDUMMY (BIPs 141/143/147) are implemented in
 
 For intake of a single ordered legacy export, run `python3 contrib/devtools/maza_archive_check.py EXPORT --network main --height HEIGHT --tip BLOCK_ID --sha256 FILE_SHA256` (use `test` for legacy testnet). Obtain the expected file digest, terminal height and block ID independently. The read-only check requires unpadded legacy network frames from genesis in parent order; ordinary `blk*.dat` files can contain side branches or padding and are not necessarily such an export. It checks the checksum over every byte, network framing, genesis identity, parent links and terminal identity. A pass is not proof of archive provenance or consensus validity: transactions, Merkle roots, PoW, Hive proofs and UTXOs are not validated.
 
+For offline header analysis, add `--headers-out NEW_FILE`. The checker publishes consecutive 80-byte headers from the same pass only after the expected terminal identity and full export checksum match. It refuses to replace an existing output. This does not establish that any header satisfies consensus.
+
 Treat the following as release blockers, not optional enhancements:
 
 - Integrate the tested mainnet/testnet definitions into node selection only after completing consensus. Port RPC ports, fixed seeds, chain identifiers, Maza's money range and any remaining historical subsidy rules. Preserve full Maza activation history and audit upstream script exceptions; do not activate additional deployments as part of a codebase port.

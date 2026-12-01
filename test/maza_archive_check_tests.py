@@ -6,6 +6,9 @@ import importlib.util
 from io import BytesIO
 from pathlib import Path
 import struct
+import subprocess
+import sys
+import tempfile
 import unittest
 
 spec = importlib.util.spec_from_file_location('maza_archive_check', Path(__file__).resolve().parents[1] / 'contrib/devtools/maza_archive_check.py')
@@ -30,6 +33,26 @@ def record(test=False):
 
 
 class ArchiveTest(unittest.TestCase):
+    def test_publish_checked_headers_only(self):
+        data = record()
+        with tempfile.TemporaryDirectory() as directory:
+            source, target = (Path(directory) / name for name in ('blocks.dat', 'headers.bin'))
+            source.write_bytes(data)
+            command = [sys.executable, archive.__file__, source, '--network', 'main', '--height', '0',
+                       '--tip', archive.NETWORKS['main'][1], '--headers-out', target, '--sha256']
+            digest = hashlib.sha256(data).hexdigest()
+            def extract(expected):
+                return subprocess.run([*command, expected], capture_output=True, timeout=10).returncode
+            self.assertNotEqual(extract('0' * 64), 0)
+            self.assertEqual(set(source.parent.iterdir()), {source})
+            self.assertEqual(extract(digest), 0)
+            self.assertEqual(target.read_bytes(), data[8:88])
+            target.write_bytes(b'keep')
+            self.assertNotEqual(extract(digest), 0)
+            self.assertEqual(target.read_bytes(), b'keep')
+            self.assertEqual(source.read_bytes(), data)
+            self.assertEqual(set(source.parent.iterdir()), {source, target})
+
     def test_pinned_serialization(self):
         for net, expected in [('main', '9980d7af68f97d479af41add153b4d7c7b3c1368dd034cc5110ebc7c6ca81be7'),
                               ('test', 'aa4b12ad444232f0df487b5d6aee7808b64259c863a1615025d008249a294d6a')]:

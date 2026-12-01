@@ -4,9 +4,11 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import struct
+from tempfile import NamedTemporaryFile
 
 
 NETWORKS = {
@@ -21,7 +23,7 @@ def digest_arg(text):
     return text
 
 
-def check(stream, network, height, tip, sha256):
+def check(stream, network, height, tip, sha256, *, _staged_headers=None):
     magic, genesis = NETWORKS[network]
     digest = hashlib.sha256()
     previous = bytes(32)
@@ -43,6 +45,8 @@ def check(stream, network, height, tip, sha256):
             raise ValueError('incorrect genesis header')
         digest.update(frame)
         digest.update(block)
+        if _staged_headers is not None:
+            _staged_headers.write(block[:80])
         offset += len(frame) + length
     if stream.read(1):
         raise ValueError('trailing bytes after expected terminal height')
@@ -61,12 +65,21 @@ def main():
     parser.add_argument('--height', required=True, type=int, help='independently expected terminal height (genesis = 0)')
     parser.add_argument('--tip', required=True, type=digest_arg, help='expected terminal block ID in display order')
     parser.add_argument('--sha256', required=True, type=digest_arg, help='independently supplied digest of the complete file')
+    parser.add_argument('--headers-out', type=Path, help='create a new file of 80-byte headers only after all intake checks pass')
     args = parser.parse_args()
     if args.height < 0 or not args.archive.is_file():
         parser.error('a nonnegative height and a regular input file are required')
     try:
         with args.archive.open('rb') as stream:
-            result = check(stream, args.network, args.height, args.tip, args.sha256)
+            if args.headers_out is None:
+                result = check(stream, args.network, args.height, args.tip, args.sha256)
+            else:
+                # One pass over the input: do not reopen a potentially changed
+                # archive after checking it. link() publishes without overwrite.
+                with NamedTemporaryFile(dir=args.headers_out.parent) as staged:
+                    result = check(stream, args.network, args.height, args.tip, args.sha256, _staged_headers=staged)
+                    staged.flush()
+                    os.link(staged.name, args.headers_out)
     except (OSError, ValueError) as exc:
         parser.exit(1, f'{parser.prog}: {exc}\n')
     print(json.dumps(result, sort_keys=True))
