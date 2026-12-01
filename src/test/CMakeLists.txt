@@ -42,6 +42,10 @@ add_executable(test_maza_hive_bct_lookup maza_hive_bct_lookup_tests.cpp)
 target_link_libraries(test_maza_hive_bct_lookup PRIVATE core_interface bitcoin_common)
 add_test(NAME maza_hive_bct_lookup COMMAND test_maza_hive_bct_lookup)
 
+add_executable(test_maza_bct_merkle maza_bct_merkle_tests.cpp)
+target_link_libraries(test_maza_bct_merkle PRIVATE core_interface bitcoin_node)
+add_test(NAME maza_bct_merkle COMMAND test_maza_bct_merkle)
+
 add_executable(test_maza_hive_bct_exclusion maza_hive_bct_exclusion_tests.cpp)
 target_link_libraries(test_maza_hive_bct_exclusion PRIVATE core_interface bitcoin_common)
 add_test(NAME maza_hive_bct_exclusion COMMAND test_maza_hive_bct_exclusion)
