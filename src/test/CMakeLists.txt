@@ -78,6 +78,10 @@ add_executable(test_maza_versionbits_replay maza_versionbits_replay_tests.cpp ma
 target_link_libraries(test_maza_versionbits_replay PRIVATE core_interface)
 add_test(NAME maza_versionbits_replay COMMAND test_maza_versionbits_replay)
 
+add_executable(test_maza_legacy_script_flags maza_legacy_script_flags_tests.cpp)
+target_link_libraries(test_maza_legacy_script_flags PRIVATE core_interface)
+add_test(NAME maza_legacy_script_flags COMMAND test_maza_legacy_script_flags)
+
 # Do not use generator expressions in test sources because the
 # SOURCES property is processed to gather test suite macros.
 add_executable(test_bitcoin
