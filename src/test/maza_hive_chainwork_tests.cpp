@@ -103,6 +103,24 @@ int main()
     };
     const auto integer = [](uint64_t n) { return std::optional<arith_uint256>{n}; };
 
+    // Mirror legacy index insertion and reindex: each block inherits work
+    // from its own parent, not the best tip at the time of insertion.
+    History pow, mixed;
+    mixed.blocks[11].pprev = &pow.blocks[10];
+    mixed.Hive(11, 0x200fffff);
+    const auto accumulate = [&](CBlockIndex& block) {
+        const auto proof = Work(block, MAIN, block.nHeight >= 11);
+        if (!proof) std::abort();
+        block.nChainWork = (block.pprev ? block.pprev->nChainWork : arith_uint256{}) + *proof;
+    };
+    for (auto& block : pow.blocks) accumulate(block);
+    accumulate(mixed.blocks[11]);
+    accumulate(mixed.blocks[12]);
+    for (const auto* block : {&pow.blocks[10], &mixed.blocks[12], &pow.blocks[16]}) {
+        std::printf("fork height %d cumulative work: %s\n", block->nHeight, block->nChainWork.GetHex().c_str());
+    }
+    if (pow.blocks[10].nChainWork != 22 || mixed.blocks[12].nChainWork != 60 || pow.blocks[16].nChainWork != 34) ++failures;
+
     check("PoW before activation", integer(2), a.blocks[10], false);
     check("active PoW with no recent Hive", integer(2), a.blocks[11], true);
     a.blocks[8].nBits = 0x203fffff; // Base work 4.
