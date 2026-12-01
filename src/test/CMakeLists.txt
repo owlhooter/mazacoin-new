@@ -26,6 +26,14 @@ add_executable(test_maza_hive_age maza_hive_age_tests.cpp)
 target_link_libraries(test_maza_hive_age PRIVATE core_interface)
 add_test(NAME maza_hive_age COMMAND test_maza_hive_age)
 
+add_executable(test_maza_hive_proof_decode maza_hive_proof_decode_tests.cpp maza_hive_proof_decode.cpp)
+target_link_libraries(test_maza_hive_proof_decode PRIVATE core_interface)
+add_test(NAME maza_hive_proof_decode COMMAND test_maza_hive_proof_decode)
+
+add_executable(test_maza_hive_bct_lookup maza_hive_bct_lookup_tests.cpp)
+target_link_libraries(test_maza_hive_bct_lookup PRIVATE core_interface bitcoin_common)
+add_test(NAME maza_hive_bct_lookup COMMAND test_maza_hive_bct_lookup)
+
 add_executable(test_maza_hive_sma maza_hive_sma_tests.cpp ../consensus/maza_hive_sma.cpp)
 target_link_libraries(test_maza_hive_sma PRIVATE core_interface bitcoin_node)
 add_test(NAME maza_hive_sma COMMAND test_maza_hive_sma)

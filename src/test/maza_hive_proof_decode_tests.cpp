@@ -1,0 +1,70 @@
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+#include "maza_hive_proof_decode.h"
+
+#include <cstdio>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#ifdef MAZA_HIVE_LEGACY_ORACLE
+std::vector<unsigned char> LegacySerializeHiveProof(const maza::test::HiveProofFields& fields);
+#endif
+
+int main()
+{
+    using namespace maza::test;
+    using enum HiveProofNetwork;
+    const std::string id{"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"};
+    HiveProofFields fields{0xfedcba98, 0x87654321, true, id, {}};
+    for (unsigned i = 0; i < fields.compact_signature.size(); ++i) fields.compact_signature[i] = 0x80 + i;
+    std::vector<unsigned char> script{0x6a, 0xbe, 4, 0x98, 0xba, 0xdc, 0xfe, 4, 0x21, 0x43, 0x65, 0x87, 0x51, 64};
+    script.insert(script.end(), id.begin(), id.end());
+    script.push_back(65);
+    script.insert(script.end(), fields.compact_signature.begin(), fields.compact_signature.end());
+    unsigned checks{0}, failures{0};
+    const auto check = [&](std::string_view name, bool passed) {
+        ++checks;
+        if (!passed) {
+            ++failures;
+            std::fprintf(stderr, "FAIL: %.*s\n", int(name.size()), name.data());
+        }
+    };
+#ifdef MAZA_HIVE_LEGACY_ORACLE
+    check("fixture matches legacy CScript serialization byte for byte", LegacySerializeHiveProof(fields) == script);
+#endif
+    for (const auto& [network, boundary] : {std::pair{MAINNET, 4520000U}, std::pair{TESTNET, 886290U}, std::pair{REGTEST, 0U}}) {
+        for (std::size_t len = 0; len < script.size(); ++len) {
+            check("short script rejected", !DecodeHiveProofScript(std::span{script}.first(len), boundary, network));
+        }
+        check("all fields at exact minimum length", script.size() == 144 && DecodeHiveProofScript(script, boundary, network) == fields);
+        check("canonical ID accepted after boundary", DecodeHiveProofScript(script, boundary + 1, network) == fields);
+        for (const auto offset : {0, 1}) {
+            auto bad = script;
+            bad[offset] = 0;
+            check("bad prefix rejected", !DecodeHiveProofScript(bad, boundary, network));
+        }
+
+        auto loose = script;
+        for (const auto offset : {2, 7, 13, 78}) loose[offset] = 0xff;
+        loose.push_back(0xff);
+        check("markers and trailing bytes ignored", DecodeHiveProofScript(loose, boundary, network) == fields);
+        auto no_contrib = fields;
+        no_contrib.community_contribution = false;
+        for (const auto flag : {0, 1, 0x52, 0xff}) {
+            loose[12] = flag;
+            check("only OP_TRUE means true", DecodeHiveProofScript(loose, boundary, network) == no_contrib);
+        }
+        for (const auto byte : {'A', 'g', ' ', '\0'}) {
+            auto bad = script;
+            bad[24] = byte;
+            auto historical = fields;
+            historical.bct_txid_text[10] = byte;
+            if (boundary != 0) check("raw pre-fork ID bytes preserved", DecodeHiveProofScript(bad, boundary - 1, network) == historical);
+            check("noncanonical ID rejected at boundary", !DecodeHiveProofScript(bad, boundary, network));
+            check("noncanonical ID rejected after boundary", !DecodeHiveProofScript(bad, boundary + 1, network));
+        }
+    }
+    std::printf("%u/%u Hive proof script checks passed\n", checks - failures, checks);
+    return failures != 0;
+}
