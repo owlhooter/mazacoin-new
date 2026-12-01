@@ -78,6 +78,13 @@ add_executable(test_maza_versionbits_replay maza_versionbits_replay_tests.cpp ma
 target_link_libraries(test_maza_versionbits_replay PRIVATE core_interface)
 add_test(NAME maza_versionbits_replay COMMAND test_maza_versionbits_replay)
 
+if(UNIX)
+  add_executable(maza-deployment-report maza_deployment_report.cpp maza_versionbits_replay.cpp)
+  target_link_libraries(maza-deployment-report PRIVATE core_interface)
+  add_test(NAME maza_deployment_report COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/maza_deployment_report_test.py" $<TARGET_FILE:maza-deployment-report>)
+endif()
+
 add_executable(test_maza_legacy_script_flags maza_legacy_script_flags_tests.cpp)
 target_link_libraries(test_maza_legacy_script_flags PRIVATE core_interface)
 add_test(NAME maza_legacy_script_flags COMMAND test_maza_legacy_script_flags)
