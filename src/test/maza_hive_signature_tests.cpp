@@ -1,0 +1,141 @@
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include <hash.h>
+#include <pubkey.h>
+
+#ifdef MAZA_HIVE_LEGACY_ORACLE
+#include <script/standard.h>
+#include <utilstrencodings.h>
+#else
+#include <script/solver.h>
+#include <util/strencodings.h>
+#endif
+
+#include <algorithm>
+#include <cstdio>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace {
+using Bytes = std::vector<unsigned char>;
+enum class Binding { ACCEPT, NO_DESTINATION, NOT_KEY_ID, RECOVERY_FAILED, KEY_MISMATCH };
+
+uint256 ChallengeHash(const std::string& challenge)
+{
+#ifdef MAZA_HIVE_LEGACY_ORACLE
+    CHashWriter writer(SER_GETHASH, 0);
+#else
+    HashWriter writer;
+#endif
+    writer << challenge;
+    return writer.GetHash();
+}
+
+Binding CheckBinding(const CScript& payout, const uint256& digest, const Bytes& signature)
+{
+    std::optional<CKeyID> key_id;
+#ifdef MAZA_HIVE_LEGACY_ORACLE
+    CTxDestination destination;
+    if (!ExtractDestination(payout, destination) || !IsValidDestination(destination)) return Binding::NO_DESTINATION;
+    if (const auto* id = boost::get<CKeyID>(&destination)) key_id = *id;
+#else
+    // Upstream represents bare P2PK as PubKeyDestination, not a CKeyID.
+    // Map it explicitly to the legacy Hive destination semantics.
+    std::vector<Bytes> solutions;
+    switch (Solver(payout, solutions)) {
+    case TxoutType::PUBKEY: {
+        const CPubKey key(solutions[0]);
+        if (!key.IsValid()) return Binding::NO_DESTINATION;
+        key_id = key.GetID();
+        break;
+    }
+    case TxoutType::PUBKEYHASH:
+        key_id = CKeyID(uint160{solutions[0]});
+        break;
+    case TxoutType::NONSTANDARD:
+    case TxoutType::NULL_DATA:
+    case TxoutType::MULTISIG:
+        return Binding::NO_DESTINATION;
+    default:
+        break;
+    }
+#endif
+    if (!key_id) return Binding::NOT_KEY_ID;
+    CPubKey recovered;
+    if (!recovered.RecoverCompact(digest, signature)) return Binding::RECOVERY_FAILED;
+    return recovered.GetID() == *key_id ? Binding::ACCEPT : Binding::KEY_MISMATCH;
+}
+
+CScript PayToKeyHash(const Bytes& id)
+{
+    return CScript() << OP_DUP << OP_HASH160 << id << OP_EQUALVERIFY << OP_CHECKSIG;
+}
+} // namespace
+
+int main()
+{
+#ifdef MAZA_HIVE_LEGACY_ORACLE
+    ECCVerifyHandle verify_handle;
+#endif
+    using enum Binding;
+    unsigned total{0}, failed{0};
+    const auto check = [&](const char* label, bool ok) {
+        ++total;
+        if (!ok) {
+            ++failed;
+            std::fprintf(stderr, "FAIL: %s\n", label);
+        }
+    };
+    std::string challenge;
+    for (char c : std::string{"abcdef"}) challenge.append(64, c);
+    const auto check_digest = [&](const char* label, const uint256& digest, const char* hex) {
+        const auto expected = ParseHex(hex);
+        check(label, std::equal(expected.begin(), expected.end(), digest.begin(), digest.end()));
+    };
+    check_digest("192-byte challenge, one-byte CompactSize", ChallengeHash(challenge.substr(0, 192)),
+                 "422152731b6b466ba2935ed37bbb6e40d97830fa119cbbcd488d51d19f9f1c29");
+    check_digest("256-byte challenge, three-byte CompactSize", ChallengeHash(challenge.substr(0, 256)),
+                 "d9f7f2cb7660d388ab6e2ec820fc84ff84e63d2e75d6a15132193eb5e0f8b208");
+    const auto digest = ChallengeHash(challenge);
+    check_digest("384-byte challenge, digest byte order", digest,
+                 "5c273694325332f49936ff739845aa97ff2fe752cbef663fee4e3a02890c7a33");
+
+    // Fixed synthetic ECDSA vector (private scalar and nonce both 1, test only).
+    const auto sig = ParseHex("1f79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                              "d5e59d132c2feea0eed7620966ccb59f01cbe42df9bd8f194840bb5da00491cb");
+    const auto compressed_id = ParseHex("751e76e8199196d454941c45d1b3a323f1433bd6");
+    const auto uncompressed_id = ParseHex("91b24bf9f5288532960ac687abb035127b1d28a5");
+    const auto compressed = PayToKeyHash(compressed_id);
+    const auto uncompressed = PayToKeyHash(uncompressed_id);
+    const auto pubkey = ParseHex("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
+    check("65 bytes, matching compressed P2PKH", CheckBinding(compressed, digest, sig) == ACCEPT);
+    check("legacy bare P2PK maps to the same key ID", CheckBinding(CScript() << pubkey << OP_CHECKSIG, digest, sig) == ACCEPT);
+    check("same digest and signature, wrong payout", CheckBinding(uncompressed, digest, sig) == KEY_MISMATCH);
+    const auto changed = ChallengeHash(challenge + '0');
+    check("changed challenge recovers a different key", CheckBinding(compressed, changed, sig) == KEY_MISMATCH);
+
+    auto mutated = sig;
+    mutated.front() -= 4;
+    check("matching uncompressed P2PKH", CheckBinding(uncompressed, digest, mutated) == ACCEPT);
+    check("compression bit changes the key ID", CheckBinding(compressed, digest, mutated) == KEY_MISMATCH);
+    mutated = sig;
+    mutated.front() += 8;
+    check("legacy ignores compact header bits above the low three", CheckBinding(compressed, digest, mutated) == ACCEPT);
+    mutated = sig;
+    mutated.pop_back();
+    check("64 bytes", CheckBinding(compressed, digest, mutated) == RECOVERY_FAILED);
+    mutated = sig;
+    mutated.push_back(0);
+    check("66 bytes", CheckBinding(compressed, digest, mutated) == RECOVERY_FAILED);
+    mutated = sig;
+    std::fill(mutated.begin() + 1, mutated.end(), 0);
+    check("zero r and s cannot recover", CheckBinding(compressed, digest, mutated) == RECOVERY_FAILED);
+    check("P2SH is not a key ID", CheckBinding(CScript() << OP_HASH160 << compressed_id << OP_EQUAL, digest, sig) == NOT_KEY_ID);
+    check("P2WPKH is not a legacy key ID", CheckBinding(CScript() << OP_0 << compressed_id, digest, sig) == NOT_KEY_ID);
+    check("OP_RETURN has no destination", CheckBinding(CScript() << OP_RETURN, digest, sig) == NO_DESTINATION);
+
+    std::printf("%u/%u Hive compact signature binding checks passed\n", total - failed, total);
+    return failed != 0;
+}
