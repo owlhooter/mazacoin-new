@@ -38,6 +38,10 @@ add_executable(test_maza_hive_bee_count maza_hive_bee_count_tests.cpp)
 target_link_libraries(test_maza_hive_bee_count PRIVATE core_interface)
 add_test(NAME maza_hive_bee_count COMMAND test_maza_hive_bee_count)
 
+add_executable(test_maza_hive_challenge maza_hive_challenge_tests.cpp)
+target_link_libraries(test_maza_hive_challenge PRIVATE core_interface bitcoin_common)
+add_test(NAME maza_hive_challenge COMMAND test_maza_hive_challenge)
+
 add_executable(test_maza_hive_sma maza_hive_sma_tests.cpp ../consensus/maza_hive_sma.cpp)
 target_link_libraries(test_maza_hive_sma PRIVATE core_interface bitcoin_node)
 add_test(NAME maza_hive_sma COMMAND test_maza_hive_sma)
