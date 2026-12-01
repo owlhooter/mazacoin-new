@@ -29,7 +29,8 @@ class MazaRegtestReindex(unittest.TestCase):
             @contextmanager
             def node(height, *extra):
                 with (Path(directory) / 'console.log').open('a', encoding='utf-8') as log:
-                    process = subprocess.Popen([DAEMON, *args, '-networkactive=0', '-listen=0', '-dnsseed=0', *extra], stdout=log, stderr=log)
+                    process = subprocess.Popen([DAEMON, *args, '-networkactive=0', '-listen=0', '-dnsseed=0',
+                                                '-listenonion=0', '-natpmp=0', '-connect=0', *extra], stdout=log, stderr=log)
                     try:
                         deadline = time.monotonic() + 60
                         while time.monotonic() < deadline and process.poll() is None:
@@ -99,6 +100,19 @@ class MazaRegtestReindex(unittest.TestCase):
                     self.assertEqual(state(), expected)
                     self.assertEqual(json.loads(rpc('getblockheader', old[-1]))['confirmations'], -1)
                     self.assertEqual(json.loads(rpc('verifychain', 4, 0)), True)
+
+            # Same disposable root, different chain directories: upstream
+            # regtest must neither reuse the Maza tip nor inherit its subsidy.
+            args.remove('-mazaregtest')
+            with node(0):
+                self.assertEqual(rpc('getbestblockhash'), '0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206')
+                standard = json.loads(rpc('generatetodescriptor', 150, 'raw(51)'))
+                for height, subsidy in ((1, 50), (10, 50), (149, 50), (150, 25)):
+                    block = json.loads(rpc('getblock', standard[height - 1], 2))
+                    self.assertEqual(block['tx'][0]['vout'][0]['value'], subsidy)
+            args.append('-mazaregtest')
+            with node(14):
+                self.assertEqual(state(), expected)
 
 
 if __name__ == '__main__':
