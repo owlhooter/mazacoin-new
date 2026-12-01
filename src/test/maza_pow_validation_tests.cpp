@@ -73,6 +73,25 @@ void CheckArchivedProofs()
     Check(CheckArchivedHeaderPoW(header, &tip, mainnet, LWMA) == UNKNOWN_ALGORITHM, "reject a non-PoW algorithm tag");
     header.nNonce = 192;
     Check(CheckArchivedHeaderPoW(header, &tip, mainnet, LWMA) == HIVE_NOT_CHECKED, "cannot accept Hive using PoW validation");
+
+    // Hold the caller-supplied retarget era fixed. Every fixture below has
+    // SHA-256d <= target but legacy MinotaurX > target, so the result reveals
+    // which digest the archived checker actually compared, including equality
+    // at the timestamp boundary. These synthetic tips are not activation history.
+    header.nVersion = 0x10001;
+    struct CutoffCase { ChainType chain; uint32_t time; uint32_t nonce; maza::HeaderPoWResult result; };
+    for (const auto& fixture : {
+             CutoffCase{mainnet, 1644645599, 3993, VALID},
+             CutoffCase{mainnet, 1644645600, 7479, VALID},
+             CutoffCase{mainnet, 1644645601, 11442, INVALID_PROOF},
+             CutoffCase{testnet, 1639094399, 1423, VALID},
+             CutoffCase{testnet, 1639094400, 10252, VALID},
+             CutoffCase{testnet, 1639094401, 11451, INVALID_PROOF},
+         }) {
+        header.nTime = fixture.time;
+        header.nNonce = fixture.nonce;
+        Check(CheckArchivedHeaderPoW(header, &tip, fixture.chain, LWMA) == fixture.result, "archived proof at network hash cutoff");
+    }
 }
 } // namespace
 
