@@ -66,6 +66,35 @@ BOOST_AUTO_TEST_CASE(subsidy_limit_test)
     BOOST_CHECK_EQUAL(nSum, CAmount{2099999997690000});
 }
 
+BOOST_AUTO_TEST_CASE(maza_public_base_subsidy)
+{
+    // Base subsidy only: height zero is a schedule query, not a spendable
+    // genesis reward. Fees and any Hive bonus are separate from this function.
+    for (const auto chain : {ChainType::MAIN, ChainType::TESTNET}) {
+        const auto params = CChainParams::MazaPublic(chain);
+        const int drop{chain == ChainType::MAIN ? 100000 : 10};
+        constexpr int interval{950000};
+        const auto check = [&](int height, CAmount expected) {
+            BOOST_TEST_CONTEXT("drop=" << drop << " height=" << height) {
+                BOOST_CHECK_EQUAL(GetBlockSubsidy(height, params->GetConsensus()), expected);
+            }
+        };
+        check(0, 5000 * COIN);
+        check(drop - 1, 5000 * COIN);
+        check(drop, 1000 * COIN);
+        check(drop + interval - 1, 1000 * COIN);
+        check(drop + interval, 500 * COIN);
+        check(drop + interval + 1, 500 * COIN);
+        check(drop + 9 * interval, 195312500);
+        check(drop + 10 * interval - 1, 195312500);
+        check(drop + 10 * interval, COIN);
+        check(drop + 63 * interval, COIN);
+        // The port explicitly keeps the floor instead of shifting by 64;
+        // there is no defined legacy C++ output to compare at this height.
+        check(drop + 64 * interval, COIN);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(signet_parse_tests)
 {
     ArgsManager signet_argsman;
