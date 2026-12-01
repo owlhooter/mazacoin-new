@@ -102,6 +102,11 @@ endfunction()
 create_test_directory_links()
 
 if(BUILD_TESTS AND Python3_Interpreter_FOUND)
+  if(BUILD_KERNEL_LIB AND BUILD_UTIL_CHAINSTATE)
+    add_test(NAME maza_chainstate_guard
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/maza_chainstate_guard.py" $<TARGET_FILE:bitcoin-chainstate>
+    )
+  endif()
   add_test(NAME maza_archive_check
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/maza_archive_check_tests.py"
   )

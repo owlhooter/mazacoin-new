@@ -145,11 +145,11 @@ int main(int argc, char* argv[])
 {
     // SETUP: Argument parsing and handling
     const bool has_regtest_flag{argc == 3 && std::string(argv[1]) == "-regtest"};
-    if (argc < 2 || argc > 3 || (argc == 3 && !has_regtest_flag)) {
+    if (!has_regtest_flag) {
         std::cerr
-            << "Usage: " << argv[0] << " [-regtest] DATADIR" << std::endl
+            << "Usage: " << argv[0] << " -regtest DATADIR" << std::endl
             << "Display DATADIR information, and process hex-encoded blocks on standard input." << std::endl
-            << "Uses mainnet parameters by default, regtest with -regtest flag" << std::endl
+            << "Public chains are disabled in this Maza port. Only explicit upstream regtest is supported." << std::endl
             << std::endl
             << "IMPORTANT: THIS EXECUTABLE IS EXPERIMENTAL, FOR TESTING ONLY, AND EXPECTED TO" << std::endl
             << "           BREAK IN FUTURE VERSIONS. DO NOT USE ON YOUR ACTUAL DATADIR." << std::endl;
@@ -171,7 +171,7 @@ int main(int argc, char* argv[])
     Logger logger{std::make_unique<KernelLog>()};
 
     ContextOptions options{};
-    ChainParams params{has_regtest_flag ? ChainType::REGTEST : ChainType::MAINNET};
+    ChainParams params{ChainType::REGTEST};
     options.SetChainParams(params);
 
     options.SetNotifications(std::make_shared<TestKernelNotifications>());
