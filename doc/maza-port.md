@@ -29,6 +29,8 @@ The offline `CChainParams::MazaPublic` factory defines Maza mainnet and testnet 
 
 Run `cmake --build build --target test_maza_chainparams` and `ctest --test-dir build -R '^maza_chainparams$' --output-on-failure --no-tests=error` to verify the network identities without starting a node or contacting any peers.
 
+`maza_amount` compares the legacy Maza output-value and transaction-output-total limit (2,400,000,000 MAZA inclusive) with Bitcoin's unchanged transaction checks. `CheckArchivedOutputAmounts` is for offline output arithmetic only. It does not validate transaction structure, input values, fees, or coinbase rewards. The daemon, RPC and wallet do not use this helper; raising the shared Bitcoin `MAX_MONEY` is not a substitute for porting those paths.
+
 `maza::GetNextWorkRequiredSHA256` implements the pre-DarkGravityWave retarget and the legacy DarkGravityWave v3 calculation, selecting by candidate height. The `maza_sha256_pow` CTest covers both rule switches, compact targets, clamps and integer behavior.
 
 `maza_minotaur` is an offline compatibility library implementing classical Minotaur and MinotaurX. Its SPHlib and yespower sources are byte-for-byte copies of the needed files from Maza 0.16.4, with notices in `COPYING`. `maza_minotaur` tests use separate hashes obtained from the legacy implementation and check the exact fork timestamp, canonical 80-byte header serialization, and the distinction between block identity and proof-of-work hash. This library is not called by the running daemon yet; the fork timestamp alone does not replace contextual deployment and Hive validation.
