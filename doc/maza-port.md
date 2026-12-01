@@ -41,6 +41,8 @@ Run `cmake --build build --target test_maza_chainparams` and `ctest --test-dir b
 
 `maza_hive_age` checks the claimed bee-creation height and the inclusive maturity and expiry boundaries from Maza 0.16.4 on mainnet and testnet. The caller must independently find the creation transaction on the candidate's branch. Passing this check alone does not establish a valid Hive proof.
 
+`maza_hive_bee_count` prices bees at the verified creation height, using the BCT value after any validated donation. It checks the zero-based nonce against the count after legacy 32-bit narrowing. To compare the fixture with the pinned legacy source, run `python3 src/test/maza_hive_bee_count_oracle.py . "$TMPDIR/maza-bee-count-check"` from a checkout containing the reference commit. Neither the test nor the oracle validates a transaction or changes node behavior.
+
 `maza::GetHiveWeightedBlockProof` calculates a single block's legacy work contribution, using its own ancestry and the deployment state for its child, not the state for the block itself. The offline test matches Maza 0.16.4 on synthetic mixed Hive/PoW histories. It does not validate Hive proofs, accumulate chainwork or participate in chain selection.
 
 `maza_versionbits_replay` checks the state and first height of that state for the block after a synthetic branch tip. The same 90 fixtures were exercised against `VersionBitsState` and `VersionBitsStateSinceHeight` from pinned Maza 0.16.4, using its mainnet and testnet parameters for CSV, SegWit and MinotaurX/Hive 1.2. This helper is test-only: it neither establishes actual activation heights nor changes script validation.
