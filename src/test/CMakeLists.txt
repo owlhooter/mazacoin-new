@@ -46,6 +46,10 @@ add_executable(test_maza_hive_lottery maza_hive_lottery_tests.cpp)
 target_link_libraries(test_maza_hive_lottery PRIVATE core_interface bitcoin_common maza_minotaur)
 add_test(NAME maza_hive_lottery COMMAND test_maza_hive_lottery)
 
+add_executable(test_maza_hive_coinbase_cap maza_hive_coinbase_cap_tests.cpp)
+target_link_libraries(test_maza_hive_coinbase_cap PRIVATE core_interface)
+add_test(NAME maza_hive_coinbase_cap COMMAND test_maza_hive_coinbase_cap)
+
 add_executable(test_maza_hive_sma maza_hive_sma_tests.cpp ../consensus/maza_hive_sma.cpp)
 target_link_libraries(test_maza_hive_sma PRIVATE core_interface bitcoin_node)
 add_test(NAME maza_hive_sma COMMAND test_maza_hive_sma)
