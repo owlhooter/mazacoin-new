@@ -3,8 +3,11 @@
 #define BITCOIN_CONSENSUS_MAZA_AMOUNT_H
 
 #include <consensus/amount.h>
+#include <consensus/consensus.h>
 #include <primitives/transaction.h>
 
+#include <cstdint>
+#include <optional>
 #include <span>
 #include <variant>
 
@@ -26,6 +29,37 @@ inline std::variant<CAmount, OutputAmountError> CheckArchivedOutputAmounts(std::
         total += out.nValue;
     }
     return total;
+}
+
+struct ArchivedPrevout {
+    CAmount value;
+    uint32_t height;
+    bool coinbase;
+};
+enum class InputAmountError { MISSING, FUTURE_HEIGHT, IMMATURE, INPUT_RANGE, OUTPUT_RANGE, BELOW_OUTPUT };
+
+/** Offline fee check for a structurally valid non-coinbase transaction.
+ * Supply one resolved coin (or nullopt) per input in vin order, from the
+ * candidate branch. Does not resolve coins, detect duplicates or run scripts. */
+inline std::variant<CAmount, InputAmountError> CheckArchivedInputAmounts(
+    std::span<const std::optional<ArchivedPrevout>> coins, uint32_t spend_height, CAmount output_total)
+{
+    using enum InputAmountError;
+    for (const auto& coin : coins) {
+        // Legacy HaveInputs precedes per-coin checks. A null CTxOut
+        // (nValue == -1) denotes a spent coin even if metadata is present.
+        if (!coin || coin->value == -1) return MISSING;
+    }
+    CAmount total{0};
+    for (const auto& coin : coins) {
+        if (coin->height > spend_height) return FUTURE_HEIGHT; // Inconsistent archive context.
+        if (coin->coinbase && spend_height - coin->height < COINBASE_MATURITY) return IMMATURE;
+        if (coin->value < 0 || coin->value > MAX_OUTPUT_TOTAL - total) return INPUT_RANGE;
+        total += coin->value;
+    }
+    if (output_total < 0 || output_total > MAX_OUTPUT_TOTAL) return OUTPUT_RANGE;
+    if (total < output_total) return BELOW_OUTPUT;
+    return total - output_total;
 }
 } // namespace maza
 

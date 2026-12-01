@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <initializer_list>
+#include <limits>
 #include <string_view>
 
 int main()
@@ -39,5 +40,30 @@ int main()
     check({maza_limit - 1, 1}, maza_limit, "bad-txns-vout-toolarge");
     check({maza_limit, 1}, TOTAL_TOO_LARGE, "bad-txns-vout-toolarge");
     check({maza_limit, maza_limit}, TOTAL_TOO_LARGE, "bad-txns-vout-toolarge");
+    using enum maza::InputAmountError;
+    using Coin = maza::ArchivedPrevout;
+    const auto fees = [&](std::initializer_list<std::optional<Coin>> coins, uint32_t height, CAmount out,
+                          std::variant<CAmount, maza::InputAmountError> want) {
+        if (maza::CheckArchivedInputAmounts(coins, height, out) != want) {
+            std::fprintf(stderr, "wrong fee result at height %u with %zu inputs\n", height, coins.size());
+            ++failures;
+        }
+    };
+    fees({Coin{10, 1, true}}, 100, 9, IMMATURE);
+    fees({Coin{10, 1, true}}, 101, 9, CAmount{1});
+    fees({Coin{10, 1, false}}, 1, 10, CAmount{0});
+    fees({Coin{-2, 0, false}}, 1, 0, INPUT_RANGE);
+    fees({Coin{maza_limit, 0, false}}, 1, 0, maza_limit);
+    fees({Coin{maza_limit - 1, 0, false}, Coin{1, 1, false}}, 1, maza_limit, CAmount{0});
+    fees({Coin{maza_limit, 0, false}, Coin{1, 1, false}}, 1, 0, INPUT_RANGE);
+    fees({Coin{1, 0, false}}, 1, 2, BELOW_OUTPUT);
+    fees({Coin{10, 1, true}, std::nullopt}, 100, 0, MISSING);
+    fees({Coin{10, 1, true}, Coin{-1, 0, false}}, 100, 0, MISSING);
+    fees({Coin{-2, 1, true}}, 100, 0, IMMATURE);
+    fees({Coin{500, 1, false}, Coin{-2, 0, false}}, 101, 400, INPUT_RANGE);
+    // Port-only malformed archive cases; no signed overflow or future coins.
+    fees({Coin{1, 0, false}, Coin{std::numeric_limits<CAmount>::max(), 1, false}}, 1, 0, INPUT_RANGE);
+    fees({Coin{1, 2, false}}, 1, 0, FUTURE_HEIGHT);
+    fees({Coin{1, 0, false}}, 1, -1, OUTPUT_RANGE);
     return failures != 0;
 }
