@@ -65,6 +65,8 @@ For intake of a single ordered legacy export, run `python3 contrib/devtools/maza
 
 For offline header analysis, add `--headers-out NEW_FILE`. The checker publishes consecutive 80-byte headers from the same pass only after the expected terminal identity and full export checksum match. It refuses to replace an existing output. This does not establish that any header satisfies consensus.
 
+Do not compare the legacy `gettxoutsetinfo.hash_serialized_2` string directly with 32.1's `hash_serialized_3`. The former hashes the best block and grouped transaction outputs; the latter hashes each full outpoint, packed height/coinbase flag and serialized output. Compare the same canonical records at the same block using a common encoding. The isolated `maza_regtest_reindex` test reconstructs the 32.1 digest from coinbase-only blocks on two synthetic branches. It is not a legacy chainstate comparison.
+
 Treat the following as release blockers, not optional enhancements:
 
 - Integrate the tested mainnet/testnet definitions into node selection only after completing consensus. Port RPC ports, fixed seeds, chain identifiers, Maza's money range and any remaining historical subsidy rules. Preserve full Maza activation history and audit upstream script exceptions; do not activate additional deployments as part of a codebase port.
