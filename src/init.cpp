@@ -918,6 +918,10 @@ std::set<BlockFilterType> g_enabled_filter_types;
 
 bool AppInitBasicSetup(const ArgsManager& args, std::atomic<int>& exit_status)
 {
+    // Gate application startup, not parameter validation used by offline tests.
+    if (Params().GetChainType() != ChainType::REGTEST) {
+        return InitError(_("Public chains are disabled in this Maza port. Use -regtest for development."));
+    }
     // ********************************************************* Step 1: setup
 #ifdef _MSC_VER
     // Turn off Microsoft heap dump noise
@@ -956,9 +960,6 @@ bool AppInitBasicSetup(const ArgsManager& args, std::atomic<int>& exit_status)
 bool AppInitParameterInteraction(const ArgsManager& args)
 {
     const CChainParams& chainparams = Params();
-    if (chainparams.GetChainType() != ChainType::REGTEST) {
-        return InitError(_("Public chains are disabled in this Maza port. Use -regtest for development."));
-    }
     if (args.GetBoolArg("-mazaregtest", false) && args.GetBoolArg("-networkactive", true)) {
         return InitError(_("Experimental Maza regtest requires -networkactive=0."));
     }
