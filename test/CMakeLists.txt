@@ -101,6 +101,12 @@ endfunction()
 
 create_test_directory_links()
 
+if(BUILD_TESTS AND Python3_Interpreter_FOUND)
+  add_test(NAME maza_archive_check
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/maza_archive_check_tests.py"
+  )
+endif()
+
 if(BUILD_TESTS AND BUILD_DAEMON AND BUILD_CLI AND Python3_Interpreter_FOUND)
   add_test(NAME maza_product_branding
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/maza_product_branding.py"
