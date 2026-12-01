@@ -6,7 +6,7 @@ This branch starts from Bitcoin Core `v32.1` (`f0de87f040621468b956f01f526a43a01
 
 ```sh
 cmake -S . -B build -DBUILD_TESTS=ON -DBUILD_GUI=OFF -DENABLE_WALLET=OFF -DENABLE_IPC=OFF -DWITH_ZMQ=OFF
-cmake --build build --target bitcoind bitcoin-cli test_maza_chainparams test_maza_sha256_pow test_maza_minotaur test_maza_lwma test_maza_pow_validation test_maza_hive_sma test_maza_versionbits_replay
+cmake --build build --target bitcoind bitcoin-cli test_maza_chainparams test_maza_sha256_pow test_maza_minotaur test_maza_lwma test_maza_pow_validation test_maza_hive_sma test_maza_hive_chainwork test_maza_versionbits_replay
 ctest --test-dir build -R '^maza_' --output-on-failure --no-tests=error
 ```
 
@@ -38,6 +38,8 @@ Run `cmake --build build --target test_maza_chainparams` and `ctest --test-dir b
 `maza::CheckArchivedHeaderPoW` combines the retarget and hash helpers for offline, non-Hive header checks. It requires the caller to supply validated ancestry and the mining era derived from branch history. The tests accept a valid proof for both algorithms and reject wrong difficulty, a wrong predecessor, unknown algorithm tags and unverified Hive proofs. It is not a full header validator or a block replay tool.
 
 `maza::GetNextHiveWorkRequiredSMA` ports the historical Hive difficulty calculation for offline testing. It takes the activation boundary from the caller's branch history. It does not validate Hive proofs or calculate chainwork.
+
+`maza::GetHiveWeightedBlockProof` calculates a single block's legacy work contribution, using its own ancestry and the deployment state for its child, not the state for the block itself. The offline test matches Maza 0.16.4 on synthetic mixed Hive/PoW histories. It does not validate Hive proofs, accumulate chainwork or participate in chain selection.
 
 `maza_versionbits_replay` checks the state and first height of that state for the block after a synthetic branch tip. The same 90 fixtures were exercised against `VersionBitsState` and `VersionBitsStateSinceHeight` from pinned Maza 0.16.4, using its mainnet and testnet parameters for CSV, SegWit and MinotaurX/Hive 1.2. This helper is test-only: it neither establishes actual activation heights nor changes script validation.
 
