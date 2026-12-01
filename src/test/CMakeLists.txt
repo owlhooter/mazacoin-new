@@ -89,6 +89,10 @@ add_executable(test_maza_legacy_script_flags maza_legacy_script_flags_tests.cpp)
 target_link_libraries(test_maza_legacy_script_flags PRIVATE core_interface)
 add_test(NAME maza_legacy_script_flags COMMAND test_maza_legacy_script_flags)
 
+add_executable(test_maza_script_execution maza_script_execution_tests.cpp)
+target_link_libraries(test_maza_script_execution PRIVATE core_interface bitcoin_common)
+add_test(NAME maza_script_execution COMMAND test_maza_script_execution)
+
 add_executable(test_maza_branch_rules maza_branch_rules_tests.cpp maza_versionbits_replay.cpp)
 target_link_libraries(test_maza_branch_rules PRIVATE core_interface bitcoin_common)
 add_test(NAME maza_branch_rules COMMAND test_maza_branch_rules)
