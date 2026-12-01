@@ -22,13 +22,15 @@ MERKLE_ROOT = "62d496378e5834989dd9594cfc168dbb76f84a39bbda18286cddc7d1d1589f4f"
 
 class MazaRegtestSmoke(unittest.TestCase):
     def test_public_chains_are_disabled(self):
-        with tempfile.TemporaryDirectory() as directory:
-            result = subprocess.run(
-                [DAEMON, f"-datadir={directory}", "-chain=main", "-networkactive=0", "-listen=0", "-dnsseed=0"],
-                capture_output=True, text=True, timeout=10,
-            )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Public chains are disabled in this Maza port", result.stderr)
+        for chain in ("main", "test", "testnet4", "signet"):
+            with self.subTest(chain=chain), tempfile.TemporaryDirectory() as directory:
+                result = subprocess.run(
+                    [DAEMON, f"-datadir={directory}", f"-chain={chain}", "-networkactive=0", "-listen=0",
+                     "-dnsseed=0", "-connect=0", "-natpmp=0", "-listenonion=0"],
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Public chains are disabled in this Maza port", result.stderr)
 
     def test_maza_regtest_rejects_active_networking(self):
         with tempfile.TemporaryDirectory() as directory:
