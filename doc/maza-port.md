@@ -6,11 +6,13 @@ This branch starts from Bitcoin Core `v32.1` (`f0de87f040621468b956f01f526a43a01
 
 ```sh
 cmake -S . -B build -DBUILD_TESTS=ON -DBUILD_GUI=OFF -DENABLE_WALLET=OFF -DENABLE_IPC=OFF -DWITH_ZMQ=OFF
-cmake --build build --target bitcoind bitcoin-cli test_maza_chainparams test_maza_sha256_pow test_maza_minotaur test_maza_lwma test_maza_pow_validation test_maza_hive_age test_maza_hive_sma test_maza_hive_chainwork test_maza_versionbits_replay
+cmake --build build
 ctest --test-dir build -R '^maza_' --output-on-failure --no-tests=error
 ```
 
 Use a disposable data directory. The Maza mode requires `-networkactive=0` at startup and keeps peer services disabled, including Tor, I2P and port mapping. The executables are `mazad` and `maza-cli`; the CMake build targets retain their inherited names for build-script compatibility.
+
+The optional `bitcoin-chainstate` kernel demo supports only explicit upstream `-regtest DATADIR`. It does not load Maza chain parameters or replay a Maza archive.
 
 ```sh
 mkdir -p "$PWD/build/maza-example"
