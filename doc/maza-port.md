@@ -6,7 +6,7 @@ This branch starts from Bitcoin Core `v32.1` (`f0de87f040621468b956f01f526a43a01
 
 ```sh
 cmake -S . -B build -DBUILD_TESTS=ON -DBUILD_GUI=OFF -DENABLE_WALLET=OFF -DENABLE_IPC=OFF -DWITH_ZMQ=OFF
-cmake --build build --target bitcoind bitcoin-cli test_maza_chainparams test_maza_sha256_pow test_maza_minotaur test_maza_lwma test_maza_pow_validation test_maza_hive_sma test_maza_hive_chainwork test_maza_versionbits_replay
+cmake --build build --target bitcoind bitcoin-cli test_maza_chainparams test_maza_sha256_pow test_maza_minotaur test_maza_lwma test_maza_pow_validation test_maza_hive_age test_maza_hive_sma test_maza_hive_chainwork test_maza_versionbits_replay
 ctest --test-dir build -R '^maza_' --output-on-failure --no-tests=error
 ```
 
@@ -39,6 +39,8 @@ Run `cmake --build build --target test_maza_chainparams` and `ctest --test-dir b
 
 `maza::GetNextHiveWorkRequiredSMA` ports the historical Hive difficulty calculation for offline testing. It takes the activation boundary from the caller's branch history. It does not validate Hive proofs or calculate chainwork.
 
+`maza_hive_age` checks the claimed bee-creation height and the inclusive maturity and expiry boundaries from Maza 0.16.4 on mainnet and testnet. The caller must independently find the creation transaction on the candidate's branch. Passing this check alone does not establish a valid Hive proof.
+
 `maza::GetHiveWeightedBlockProof` calculates a single block's legacy work contribution, using its own ancestry and the deployment state for its child, not the state for the block itself. The offline test matches Maza 0.16.4 on synthetic mixed Hive/PoW histories. It does not validate Hive proofs, accumulate chainwork or participate in chain selection.
 
 `maza_versionbits_replay` checks the state and first height of that state for the block after a synthetic branch tip. The same 90 fixtures were exercised against `VersionBitsState` and `VersionBitsStateSinceHeight` from pinned Maza 0.16.4, using its mainnet and testnet parameters for CSV, SegWit and MinotaurX/Hive 1.2. This helper is test-only: it neither establishes actual activation heights nor changes script validation.
@@ -55,7 +57,7 @@ Treat the following as release blockers, not optional enhancements:
 
 - Integrate the tested mainnet/testnet definitions into node selection only after completing consensus. Port RPC ports, fixed seeds, chain identifiers, Maza's money range and any remaining historical subsidy rules. Preserve full Maza activation history and audit upstream script exceptions; do not activate additional deployments as part of a codebase port.
 - Wire the tested historical SHA-256 difficulty rules, MinotaurX hash and per-algorithm LWMA into validation and mining with the correct fork context. Port Hive proofs, fee/reward accounting and weighted chainwork. Preserve the distinction between block identity and PoW hash, and audit headers presync, block validation, disk reads, index loading and reorgs for upstream assumptions.
-- Preserve branch-local bee-creation lookup, Hive maturity and expiration, and the canonical BCT transaction-ID boundary at Maza mainnet height 4,520,000. Keep pruning and snapshots disabled until validation covers those modes.
+- Test bee-creation lookup on competing branches. Maza 0.16.4 first queries the active UTXO view; only its disk fallback walks ancestors of the candidate. A strictly branch-local lookup is not automatically equivalent. Compare both paths, including community outputs, before integrating either. Preserve Hive maturity and expiration and the canonical BCT transaction-ID boundary at Maza mainnet height 4,520,000. Keep pruning and snapshots disabled until validation covers those modes.
 - Replay an independently sourced archival Maza history from genesis, without assume-valid, and compare block hashes, cumulative chainwork, deployment states and canonical UTXO digests to legacy Maza. Test restarts, reindex, mixed Hive/PoW reorganizations and old/new peers before enabling production networking.
 - Verify pool templates, Hive and exchange RPCs. Document a new-directory migration, and test legacy wallets on copies (including encryption, watch-only data and Hive signing) before adding and enabling wallet support.
 
