@@ -9,6 +9,7 @@
 #include <utilstrencodings.h>
 #else
 #include <script/solver.h>
+#include <test/util/maza_hive_bct_script.h>
 #include <util/strencodings.h>
 #endif
 
@@ -33,9 +34,9 @@ uint256 ChallengeHash(const std::string& challenge)
     return writer.GetHash();
 }
 
-Binding CheckBinding(const CScript& payout, const uint256& digest, const Bytes& signature)
+Binding PayoutKey(const CScript& payout, std::optional<CKeyID>& key_id)
 {
-    std::optional<CKeyID> key_id;
+    key_id.reset();
 #ifdef MAZA_HIVE_LEGACY_ORACLE
     CTxDestination destination;
     if (!ExtractDestination(payout, destination) || !IsValidDestination(destination)) return Binding::NO_DESTINATION;
@@ -62,7 +63,14 @@ Binding CheckBinding(const CScript& payout, const uint256& digest, const Bytes& 
         break;
     }
 #endif
-    if (!key_id) return Binding::NOT_KEY_ID;
+    return key_id ? Binding::ACCEPT : Binding::NOT_KEY_ID;
+}
+
+Binding CheckBinding(const CScript& payout, const uint256& digest, const Bytes& signature)
+{
+    std::optional<CKeyID> key_id;
+    const auto status = PayoutKey(payout, key_id);
+    if (status != Binding::ACCEPT) return status;
     CPubKey recovered;
     if (!recovered.RecoverCompact(digest, signature)) return Binding::RECOVERY_FAILED;
     return recovered.GetID() == *key_id ? Binding::ACCEPT : Binding::KEY_MISMATCH;
@@ -71,6 +79,21 @@ Binding CheckBinding(const CScript& payout, const uint256& digest, const Bytes& 
 CScript PayToKeyHash(const Bytes& id)
 {
     return CScript() << OP_DUP << OP_HASH160 << id << OP_EQUALVERIFY << OP_CHECKSIG;
+}
+
+bool MatchesBctHoney(const CScript& payout, const CScript& bct, const CScript& creation)
+{
+#ifdef MAZA_HIVE_LEGACY_ORACLE
+    CScript honey;
+    CTxDestination coinbase_dest, bct_dest;
+    return CScript::IsBCTScript(bct, creation, &honey) && ExtractDestination(payout, coinbase_dest) &&
+           boost::get<CKeyID>(&coinbase_dest) && ExtractDestination(honey, bct_dest) && coinbase_dest == bct_dest;
+#else
+    const auto honey = maza::test::BctHoneyScript(bct, creation);
+    std::optional<CKeyID> payout_key, bct_key;
+    return honey && PayoutKey(payout, payout_key) == Binding::ACCEPT &&
+           PayoutKey(CScript(honey->begin(), honey->end()), bct_key) == Binding::ACCEPT && payout_key == bct_key;
+#endif
 }
 } // namespace
 
@@ -135,6 +158,20 @@ int main()
     check("P2SH is not a key ID", CheckBinding(CScript() << OP_HASH160 << compressed_id << OP_EQUAL, digest, sig) == NOT_KEY_ID);
     check("P2WPKH is not a legacy key ID", CheckBinding(CScript() << OP_0 << compressed_id, digest, sig) == NOT_KEY_ID);
     check("OP_RETURN has no destination", CheckBinding(CScript() << OP_RETURN, digest, sig) == NO_DESTINATION);
+
+    const CScript creation = PayToKeyHash(Bytes(20, 0x11));
+    CScript bct = creation;
+    bct << OP_RETURN << static_cast<opcodetype>(0xbe);
+    bct.insert(bct.end(), compressed.begin(), compressed.end());
+    check("matching BCT honey P2PKH", MatchesBctHoney(compressed, bct, creation));
+    check("P2PK payout matches P2PKH honey by destination", MatchesBctHoney(CScript() << pubkey << OP_CHECKSIG, bct, creation));
+    check("signed payout does not authorize a different BCT", !MatchesBctHoney(uncompressed, bct, creation));
+    check("wrong creation prefix", !MatchesBctHoney(compressed, bct, uncompressed));
+    bct[27] = OP_NOP;
+    check("opaque suffix classifies as BCT but does not authorize payout", !MatchesBctHoney(compressed, bct, creation));
+    bct[27] = compressed[0];
+    bct[26] = OP_NOP;
+    check("wrong BCT delimiter", !MatchesBctHoney(compressed, bct, creation));
 
     std::printf("%u/%u Hive compact signature binding checks passed\n", total - failed, total);
     return failed != 0;

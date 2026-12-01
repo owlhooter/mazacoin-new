@@ -11,6 +11,7 @@
 #ifdef MAZA_BCT_EXCLUSION_ORACLE
 #include "maza_hive_bct_exclusion_oracle.inc"
 #else
+#include <test/util/maza_hive_bct_script.h>
 // Input is a Hive candidate's ordered, otherwise validated transactions.
 // Position zero is coinbase; every transaction has at least one output.
 static bool ExcludesBcts(std::span<const CMutableTransaction> txs, const CScript& creation)
@@ -19,10 +20,7 @@ static bool ExcludesBcts(std::span<const CMutableTransaction> txs, const CScript
     for (const auto& tx : txs.subspan(1)) {
         assert(!tx.vout.empty());
         const auto& script = tx.vout.front().scriptPubKey;
-        constexpr unsigned char LEGACY_OP_BEE{0xbe};
-        if (script.size() == 52 && creation.size() == 25 &&
-            std::equal(creation.begin(), creation.end(), script.begin()) &&
-            script[25] == OP_RETURN && script[26] == LEGACY_OP_BEE) return false;
+        if (maza::test::BctHoneyScript(script, creation)) return false;
     }
     return true;
 }
