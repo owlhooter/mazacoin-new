@@ -156,6 +156,75 @@ int main()
     a.Hive(9, 0x1d00ffff);
     a.Hive(10, 0x1e020000);
     check("nearest Hive wins; two halves and minimum scale", integer(2), a.blocks[11], true);
+
+    // Adjacent compact targets on opposite sides of the real first split.
+    // At distance 2 the base work of 2 is scaled by 4 (above) or 2 (below).
+    // Adding a distance-3 marker on the opposite side must not change it.
+    const struct {
+        const char* single;
+        const char* opposing;
+        const Weights& weights;
+        uint32_t near_bits;
+        uint32_t far_bits;
+        uint64_t expected;
+    } nearest_cases[]{
+        {"mainnet above split: nearest only", "mainnet above split: opposing ancestor", MAIN, 0x1e00c7ff, 0x1e00c800, 8},
+        {"mainnet below split: nearest only", "mainnet below split: opposing ancestor", MAIN, 0x1e00c800, 0x1e00c7ff, 4},
+        {"testnet above split: nearest only", "testnet above split: opposing ancestor", TEST, 0x1e03e7fc, 0x1e03e7fd, 8},
+        {"testnet below split: nearest only", "testnet below split: opposing ancestor", TEST, 0x1e03e7fd, 0x1e03e7fc, 4},
+    };
+    for (const auto& row : nearest_cases) {
+        History nearest;
+        nearest.Hive(9, row.near_bits);
+        check(row.single, integer(row.expected), nearest.blocks[11], true, row.weights);
+        nearest.Hive(8, row.far_bits);
+        check(row.opposing, integer(row.expected), nearest.blocks[11], true, row.weights);
+    }
+
+    // The second discount changes distance-2 work from 4 to 2 across
+    // the split. At distance 3 the minimum scale masks the discount.
+    const struct {
+        const char* distance_two;
+        const char* distance_three;
+        const Weights& weights;
+        uint32_t bits;
+        uint64_t expected_two;
+    } second_split_cases[]{
+        {"mainnet above second split: distance 2", "mainnet above second split: distance 3", MAIN, 0x1e018ffe, 4},
+        {"mainnet below second split: distance 2", "mainnet below second split: distance 3", MAIN, 0x1e018fff, 2},
+        {"testnet above second split: distance 2", "testnet above second split: distance 3", TEST, 0x1e07cff8, 4},
+        {"testnet below second split: distance 2", "testnet below second split: distance 3", TEST, 0x1e07cff9, 2},
+    };
+    for (const auto& row : second_split_cases) {
+        History nearest;
+        nearest.Hive(9, row.bits);
+        check(row.distance_two, integer(row.expected_two), nearest.blocks[11], true, row.weights);
+        check(row.distance_three, integer(2), nearest.blocks[12], true, row.weights);
+    }
+
+    // The adjacent above-cap targets still floor to the capped weight if
+    // the clamp is omitted. The farther targets distinguish that omission.
+    const struct {
+        const char* name;
+        const Weights& weights;
+        uint32_t bits;
+        uint64_t expected;
+    } hive_cap_cases[]{
+        {"mainnet Hive cap: adjacent above", MAIN, 0x1e00a6aa, 0x18938e20},
+        {"mainnet Hive cap: adjacent below", MAIN, 0x1e00a6ab, 0x170a31da},
+        {"mainnet Hive cap: farther above", MAIN, 0x1e005355, 0x31271c00},
+        {"testnet Hive cap: adjacent above", TEST, 0x1e01f3fe, 0x051ebdb0},
+        {"testnet Hive cap: adjacent below", TEST, 0x1e01f3ff, 0x049ba85d},
+        {"testnet Hive cap: farther above", TEST, 0x1e00f9ff, 0x0a3d7b42},
+    };
+    History cap;
+    cap.blocks[9].nBits = 0x203fffff; // Base work 4.
+    cap.Hive(10, 0x201fffff); // Base work 8; skip to the preceding PoW.
+    for (const auto& row : hive_cap_cases) {
+        cap.Hive(11, row.bits);
+        check(row.name, integer(row.expected), cap.blocks[11], true, row.weights);
+    }
+
     a.Hive(10, 0x1d80ffff); // PoW uses the raw difficulty; it does not validate this ancestor target.
     splits.pow_split1 = 0.02;
     splits.pow_split2 = 0.001;
