@@ -11,6 +11,10 @@ export CI_IMAGE_NAME_TAG="mirror.gcr.io/ubuntu:26.04"
 export HOST=x86_64-w64-mingw32ucrt
 export PACKAGES="nix-bin nix-setup-systemd"
 export RUN_UNIT_TESTS=false
+# G5: functional tests stay disabled for native MSVC jobs — the test
+# framework needs a POSIX-y python environment not provisioned in this
+# job; Windows functional coverage is provided by the cross-built
+# windows-native-test job (which runs RUN_FUNCTIONAL_TESTS=true).
 export RUN_FUNCTIONAL_TESTS=false
 export GOAL="deploy"
 export BITCOIN_CONFIG="\

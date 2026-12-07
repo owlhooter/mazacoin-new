@@ -76,7 +76,9 @@ elif [ "$RUN_UNIT_TESTS" = "true" ]; then
   export DIR_UNIT_TEST_DATA=${DIR_QA_ASSETS}/unit_test_data/
   if [ ! -d "$DIR_UNIT_TEST_DATA" ]; then
     mkdir -p "$DIR_UNIT_TEST_DATA"
-    ${CI_RETRY_EXE} curl --location --fail https://github.com/bitcoin-core/qa-assets/raw/main/unit_test_data/script_assets_test.json -o "${DIR_UNIT_TEST_DATA}/script_assets_test.json"
+    # G7: pinned qa-assets commit (release-gate reproducibility).
+    QA_ASSETS_COMMIT=${QA_ASSETS_COMMIT:-eb41c85cca75ac77eebf558bcd4ee0a63c68d4b6}
+    ${CI_RETRY_EXE} curl --location --fail "https://github.com/bitcoin-core/qa-assets/raw/${QA_ASSETS_COMMIT}/unit_test_data/script_assets_test.json" -o "${DIR_UNIT_TEST_DATA}/script_assets_test.json"
   fi
 fi
 
@@ -197,6 +199,16 @@ if [ "$RUN_UNIT_TESTS" = "true" ]; then
     --stop-on-failure \
     "${MAKEJOBS}" \
     --timeout $(( TEST_RUNNER_TIMEOUT_FACTOR * 60 ))
+fi
+
+# G8: execute the Qt GUI test binary when it was built (BUILD_GUI_TESTS=ON).
+if [ "${RUN_GUI_TESTS:-false}" = "true" ]; then
+  LD_LIBRARY_PATH="${DEPENDS_DIR}/${HOST}/lib" \
+  CTEST_OUTPUT_ON_FAILURE=ON \
+  ctest --test-dir "${BASE_BUILD_DIR}" \
+    -R "^test_bitcoin-qt$" \
+    --output-on-failure \
+    --timeout $(( TEST_RUNNER_TIMEOUT_FACTOR * 120 ))
 fi
 
 if [ "$RUN_FUNCTIONAL_TESTS" = "true" ]; then

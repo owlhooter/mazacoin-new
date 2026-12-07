@@ -32,13 +32,21 @@ jobs:
     runs-on: ${{ github.repository == 'bitcoin/bitcoin' && 'warp-ubuntu-latest-x64-8x' || 'ubuntu-latest' }}
     env:
       TEST_RUNNER_PORT_MIN: "14000"  # Use a larger port range to avoid colliding with other CI services.
-    if: github.event_name == 'pull_request' && github.event.pull_request.commits != 1
+    # G6: also run on pushes to the primary branch so branch-tip commits are tested.
+    if: (github.event_name == 'pull_request' && github.event.pull_request.commits != 1) ||
+        (github.event_name == 'push' && github.ref == 'refs/heads/32.1')
     timeout-minutes: 360  # Use maximum time, see https://docs.github.com/en/actions/writing-workflows/workflow-syntax-for-github-actions#jobsjob_idtimeout-minutes.
     steps:
       - name: Determine fetch depth
-        run: echo "FETCH_DEPTH=$((${{ github.event.pull_request.commits }} + 2))" >> "$GITHUB_ENV"
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "FETCH_DEPTH=$((${{ github.event.pull_request.commits }} + 2))" >> "$GITHUB_ENV"
+          else
+            echo "FETCH_DEPTH=3" >> "$GITHUB_ENV"
+          fi
       - &ANNOTATION_PR_NUMBER
         name: Annotate with pull request number
+        if: github.event_name == 'pull_request'
         # This annotation is machine-readable and can be used to assign a check
         # run to its corresponding pull request. Running in all check runs is
         # required, because check re-runs discard the annotations of other
@@ -52,6 +60,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: ${{ env.FETCH_DEPTH }}
       - name: Determine commit range
+        if: github.event_name == 'pull_request'
         run: |
           # Checkout HEAD~ and find the test base commit.
           # Checkout HEAD~ because it would be wasteful to rerun
@@ -91,9 +100,11 @@ jobs:
           fi
           echo "TEST_BASE=$(git rev-list -n${{ github.event.pull_request.commits }} --reverse HEAD $EXCLUDE_MERGE_BASE_ANCESTORS | head -1)" >> "$GITHUB_ENV"
       - run: |
-          git fetch origin "${GITHUB_BASE_REF}"
-          git config user.email "ci@example.com"
-          git config user.name "CI"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch origin "${GITHUB_BASE_REF}"
+            git config user.email "ci@example.com"
+            git config user.name "CI"
+          fi
       - run: |
           sudo apt-get update
           sudo apt-get install clang mold ccache build-essential cmake ninja-build pkgconf python3-zmq libboost-dev libsqlite3-dev systemtap-sdt-dev libzmq3-dev qt6-base-dev qt6-tools-dev qt6-l10n-tools libqrencode-dev capnproto libcapnp-dev -y
@@ -101,7 +112,12 @@ jobs:
       - name: Compile and run tests
         run: |
           # Run tests on commits after the last merge commit and before the PR head commit
-          git rebase --exec "git merge --no-commit origin/${GITHUB_BASE_REF} && python3 ./.github/ci-test-each-commit-exec.py && git reset --hard" ${{ env.TEST_BASE }}
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git rebase --exec "git merge --no-commit origin/${GITHUB_BASE_REF} && python3 ./.github/ci-test-each-commit-exec.py && git reset --hard" ${{ env.TEST_BASE }}
+          else
+            # G6 push path: ancestors were covered by prior pushes; test the tip.
+            python3 ./.github/ci-test-each-commit-exec.py
+          fi
 
   macos-native-arm64:
     name: ${{ matrix.job-name }}
@@ -503,6 +519,15 @@ jobs:
             fallback-runner: 'ubuntu-latest'
             timeout-minutes: 120
             file-env: './ci/test/00_setup_env_native_maza_regression.sh'
+
+          - name: 'Maza functional'
+            # G1: x86_64 Linux native functional tests (RUN_FUNCTIONAL_TESTS=true
+            # in the env script); G4: runs the Maza-specific functional tests
+            # under test/functional/maza_*.py.
+            warp-runner: 'warp-ubuntu-latest-x64-4x'
+            fallback-runner: 'ubuntu-24.04'
+            timeout-minutes: 240
+            file-env: './ci/test/00_setup_env_native_maza_functional.sh'
 
           - name: 'i686, no IPC'
             warp-runner: 'warp-ubuntu-latest-x64-8x'

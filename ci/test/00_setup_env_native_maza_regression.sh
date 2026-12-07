@@ -10,11 +10,11 @@ export CONTAINER_NAME=ci_native_maza_regression
 export CI_IMAGE_NAME_TAG="mirror.gcr.io/ubuntu:24.04"
 export PACKAGES="python3-zmq python3-pip libboost-dev libsqlite3-dev capnproto libcapnp-dev"
 export PIP_PACKAGES="--break-system-packages pycapnp"
-export DEP_OPTS="NO_WALLET=1 CC=clang-17 CXX='clang++-17 -stdlib=libc++'"
+export DEP_OPTS="NO_WALLET=0 CC=clang-17 CXX='clang++-17 -stdlib=libc++'"
 export GOAL="install"
 export BITCOIN_CONFIG="\
   --preset=dev-mode \
-  -DENABLE_WALLET=OFF \
+  -DENABLE_WALLET=ON \
   -DENABLE_IPC=OFF \
   -DBUILD_TESTS=ON \
   -DBUILD_DAEMON=ON \
@@ -24,5 +24,5 @@ export BITCOIN_CONFIG="\
   -DWITH_USDT=OFF \
 "
 export RUN_UNIT_TESTS=true
-export RUN_FUNCTIONAL_TESTS=false
+export RUN_FUNCTIONAL_TESTS=true
 export TEST_RUNNER_TIMEOUT_FACTOR=1
