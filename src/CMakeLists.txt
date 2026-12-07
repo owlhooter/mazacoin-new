@@ -99,6 +99,7 @@ add_library(bitcoin_common STATIC EXCLUDE_FROM_ALL
   chain.cpp
   chainparams.cpp
   chainparamsbase.cpp
+  consensus/maza_hive_chainwork.cpp
   coins.cpp
   common/args.cpp
   common/bloom.cpp
