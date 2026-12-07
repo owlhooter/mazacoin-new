@@ -146,7 +146,7 @@ class ConfArgsTest(BitcoinTestFramework):
         util.write_config(main_conf_file_path, n=0, chain='', extra_config=f'includeconf={inc_conf_file_path}\n')
         with open(inc_conf_file_path, 'w') as conf:
             conf.write('acceptnonstdtxn=1\n')
-        self.nodes[0].assert_start_raises_init_error(extra_args=[f"-conf={main_conf_file_path}", "-allowignoredconf"], expected_msg='Error: acceptnonstdtxn is not currently supported for main chain')
+        self.nodes[0].assert_start_raises_init_error(extra_args=[f"-conf={main_conf_file_path}", "-allowignoredconf"], expected_msg='Error: Public chains are disabled in this Maza port. Use -regtest for development.')
 
         with open(inc_conf_file_path, 'w') as conf:
             conf.write('nono\n')
@@ -505,26 +505,30 @@ class ConfArgsTest(BitcoinTestFramework):
         conf_file = self.nodes[0].datadir_path / "bitcoin.conf"
         for chain, chain_name in {("main", ""), ("test", "testnet3"), ("signet", "signet"), ("testnet4", "testnet4")}:
             util.write_config(conf_file, n=0, chain=chain_name, extra_config='acceptstalefeeestimates=1\n')
-            self.nodes[0].assert_start_raises_init_error(expected_msg=f'Error: acceptstalefeeestimates is not supported on {chain} chain.')
+            # Maza port: the public-chains startup gate (init.cpp AppInitBasicSetup)
+            # fires before the acceptstalefeeestimates check for every non-regtest
+            # chain, so the upstream per-chain message is unreachable.
+            self.nodes[0].assert_start_raises_init_error(expected_msg='Error: Public chains are disabled in this Maza port. Use -regtest for development.')
         util.write_config(conf_file, n=0, chain="regtest")  # Reset to regtest
 
     def test_testnet3_deprecation_msg(self):
         self.log.info("Test testnet3 deprecation warning")
         t3_warning_log = "Warning: Support for testnet3 is deprecated and will be removed in an upcoming release. Consider switching to testnet4."
 
-        self.log.debug("Testnet3 node will log the deprecation warning")
+        # Maza port: the public-chains startup gate (init.cpp AppInitBasicSetup)
+        # refuses every non-regtest chain, so neither testnet3 nor testnet4 can
+        # start and the upstream deprecation-warning path is unreachable.
+        gate_msg = 'Error: Public chains are disabled in this Maza port. Use -regtest for development.'
+
+        self.log.debug("Testnet3 node will not start (Maza public-chains gate)")
         self.nodes[0].chain = 'testnet3'
         self.nodes[0].replace_in_config([('regtest=', 'testnet='), ('[regtest]', '[test]')])
-        with self.nodes[0].assert_debug_log([t3_warning_log]):
-            self.start_node(0)
-        self.stop_node(0)
+        self.nodes[0].assert_start_raises_init_error(expected_msg=gate_msg)
 
-        self.log.debug("Testnet4 node will not log the deprecation warning")
+        self.log.debug("Testnet4 node will not start (Maza public-chains gate)")
         self.nodes[0].chain = 'testnet4'
         self.nodes[0].replace_in_config([('testnet=', 'testnet4='), ('[test]', '[testnet4]')])
-        with self.nodes[0].assert_debug_log([], unexpected_msgs=[t3_warning_log]):
-            self.start_node(0)
-        self.stop_node(0)
+        self.nodes[0].assert_start_raises_init_error(expected_msg=gate_msg)
 
         self.log.debug("Reset to regtest")
         self.nodes[0].chain = 'regtest'
