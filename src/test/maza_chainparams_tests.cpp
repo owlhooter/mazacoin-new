@@ -65,6 +65,8 @@ void CheckMazaChain(ChainType type, const uint256& expected_hash, const MessageS
         Check(consensus.maza.pow_split1 == 0.001 && consensus.maza.pow_split2 == 0.0005, "testnet PoW splits");
     }
     Check(consensus.maza.min_hive_weight == 2 && consensus.maza.max_pow_weight == 5, "Hive weight bounds");
+    Check(consensus.maza.hive_activation_height == (type == ChainType::MAIN ? 2128895 : 630580),
+          "audit-pinned Hive weighting activation height");
     Check(consensus.defaultAssumeValid.IsNull() && consensus.nMinimumChainWork.IsNull(), "no trusted history until replay");
     Check(params->GetAvailableSnapshotHeights().empty(), "no AssumeUTXO snapshots until replay");
 }

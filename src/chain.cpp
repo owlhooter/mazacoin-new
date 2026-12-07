@@ -4,6 +4,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <chain.h>
+#include <consensus/maza_hive_chainwork.h>
+#include <consensus/params.h>
 #include <tinyformat.h>
 #include <util/check.h>
 
@@ -130,6 +132,19 @@ arith_uint256 GetBitsProof(uint32_t bits)
     // as bnTarget+1, it is equal to ((2**256 - bnTarget - 1) / (bnTarget+1)) + 1,
     // or ~bnTarget / (bnTarget+1) + 1.
     return (~bnTarget / (bnTarget + 1)) + 1;
+}
+
+arith_uint256 GetMazaBlockProof(const CBlockIndex& block, const Consensus::Params& params)
+{
+    if (!params.maza.enabled) return GetBitsProof(block.nBits);
+    const maza::HiveChainworkParams hive_params{
+        params.maza.hive_nonce_marker, params.maza.min_hive_weight,
+        params.maza.max_hive_weight, params.maza.max_pow_weight,
+        params.maza.max_hive_difficulty, params.maza.pow_split1,
+        params.maza.pow_split2};
+    const bool active_for_child = block.nHeight >= params.maza.hive_activation_height;
+    return maza::GetHiveWeightedBlockProof(block, hive_params, active_for_child)
+        .value_or(GetBitsProof(block.nBits));
 }
 
 int64_t GetBlockProofEquivalentTime(const CBlockIndex& to, const CBlockIndex& from, const CBlockIndex& tip, const Consensus::Params& params)

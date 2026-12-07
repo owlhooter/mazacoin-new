@@ -918,15 +918,11 @@ std::set<BlockFilterType> g_enabled_filter_types;
 
 bool AppInitBasicSetup(const ArgsManager& args, std::atomic<int>& exit_status)
 {
-    // Gate application startup, not parameter validation used by offline tests.
-    // SCRATCH-ONLY experimental override for operator-authorized live-network
-    // validation (headers-only). Not committed; reverted after the test.
-    // Public chains other than regtest also require an explicit Maza opt-in
-    // flag (-mazamainnet/-mazatestnet).
-    const bool maza_public_net{args.GetBoolArg("-mazamainnet", false) || args.GetBoolArg("-mazatestnet", false)};
-    if (!getenv("MAZA_ALLOW_PUBLIC_CHAINS") && !maza_public_net && Params().GetChainType() != ChainType::REGTEST) {
-        return InitError(_("Public chains are disabled in this Maza port. Use -regtest for development."));
-    }
+    // Maza 32.1: mainnet is the DEFAULT chain on launch (operator directive
+    // 2026-12-07). Test networks (-testnet, -regtest, -signet, -testnet4) are
+    // the explicit selections, per standard Bitcoin Core behavior. The former
+    // development gate that required a Maza opt-in for public chains is
+    // removed for release.
     // ********************************************************* Step 1: setup
 #ifdef _MSC_VER
     // Turn off Microsoft heap dump noise

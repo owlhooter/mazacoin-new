@@ -304,6 +304,15 @@ arith_uint256 GetBitsProof(uint32_t bits);
 /** Compute how much work a block index entry corresponds to. */
 inline arith_uint256 GetBlockProof(const CBlockIndex& block) { return GetBitsProof(block.nBits); }
 
+/**
+ * Maza-aware per-block work: on Maza public chains, Hive-marker and
+ * post-activation blocks carry the legacy weighted proof (see
+ * maza::GetHiveWeightedBlockProof); upstream chains get the plain nBits proof.
+ * A missing-ancestor result (only possible on a detached fragment) degrades to
+ * the unweighted proof rather than failing.
+ */
+arith_uint256 GetMazaBlockProof(const CBlockIndex& block, const Consensus::Params& params);
+
 /** Compute how much work a block header corresponds to. */
 inline arith_uint256 GetBlockProof(const CBlockHeader& header) { return GetBitsProof(header.nBits); }
 
