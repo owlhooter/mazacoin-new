@@ -21,16 +21,24 @@ MERKLE_ROOT = "62d496378e5834989dd9594cfc168dbb76f84a39bbda18286cddc7d1d1589f4f"
 
 
 class MazaRegtestSmoke(unittest.TestCase):
-    def test_public_chains_are_disabled(self):
-        for chain in ("main", "test", "testnet4", "signet"):
+    def test_public_chains_start_by_default(self):
+        # Operator directive 2026-12-07: launching mazad with no chain argument
+        # runs Maza mainnet; Maza testnet is the explicit -chain=test selection.
+        for chain in ("main", "test"):
             with self.subTest(chain=chain), tempfile.TemporaryDirectory() as directory:
-                result = subprocess.run(
-                    [DAEMON, f"-datadir={directory}", f"-chain={chain}", "-networkactive=0", "-listen=0",
-                     "-dnsseed=0", "-connect=0", "-natpmp=0", "-listenonion=0"],
-                    capture_output=True, text=True, timeout=10,
-                )
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("Public chains are disabled in this Maza port", result.stderr)
+                with open(Path(directory) / "console.log", "w+", encoding="utf-8") as log:
+                    process = subprocess.Popen(
+                        [DAEMON, f"-datadir={directory}", f"-chain={chain}", "-networkactive=0", "-listen=0",
+                         "-dnsseed=0", "-connect=0", "-natpmp=0", "-listenonion=0", "-printtoconsole"],
+                        stdout=log, stderr=log,
+                    )
+                    try:
+                        time.sleep(6)
+                        self.assertIsNone(process.poll(),
+                                          f"-chain={chain} must start (Maza mainnet/testnet are the default params)")
+                    finally:
+                        process.terminate()
+                        process.wait(timeout=30)
 
     def test_maza_regtest_rejects_active_networking(self):
         with tempfile.TemporaryDirectory() as directory:
