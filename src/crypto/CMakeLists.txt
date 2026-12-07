@@ -82,6 +82,14 @@ add_library(maza_minotaur_vendor STATIC EXCLUDE_FROM_ALL
   minotaurx/yespower/yespower.c
 )
 set_target_properties(maza_minotaur_vendor PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+# yespower.c emits informational #warning notes ("AVX ... That's OK."). Do not
+# touch the vendored file; just keep the notes from being promoted to hard
+# errors by -Werror CI envs (clang: -W#warnings; gcc: -Werror=cpp).
+if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+  target_compile_options(maza_minotaur_vendor PRIVATE "-Wno-#warnings")
+else()
+  target_compile_options(maza_minotaur_vendor PRIVATE "-Wno-error=cpp")
+endif()
 
 add_library(maza_minotaur STATIC EXCLUDE_FROM_ALL maza_minotaur.cpp)
 target_include_directories(maza_minotaur SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/minotaurx)
