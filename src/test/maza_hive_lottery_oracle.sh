@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export LC_ALL=C.UTF-8
 # Distributed under the MIT software license, see COPYING.
 # Linux/GNU standalone differential runner; no daemon or network.
 set -euo pipefail

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export LC_ALL=C.UTF-8
 # Distributed under the MIT software license, see COPYING.
 # Run from the port repository containing the exact historical source object.
 set -eu -o pipefail

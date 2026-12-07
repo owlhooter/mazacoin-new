@@ -10,7 +10,9 @@ export CONTAINER_NAME=ci_native_gui_smoke
 export CI_IMAGE_NAME_TAG="mirror.gcr.io/ubuntu:24.04"
 export PACKAGES="python3-zmq python3-pip libboost-dev qt6-base-dev qt6-tools-dev qt6-l10n-tools libqrencode-dev libsqlite3-dev"
 export PIP_PACKAGES="--break-system-packages pycapnp"
-export DEP_OPTS="NO_WALLET=0 NO_QR=0 NO_UPNP=1 NO_ZMQ=0"
+# NO_WALLET must stay UNSET (see 00_setup_env_native_maza_regression.sh);
+# NO_QR=0/NO_ZMQ=0 would likewise disable those depends packages.
+export DEP_OPTS="NO_UPNP=1"
 export GOAL="install"
 export BITCOIN_CONFIG="\
   --preset=dev-mode \

@@ -1,15 +1,16 @@
 // Distributed under the MIT software license, see COPYING.
 #include <test/util/maza_hive_challenge.h>
 
-#include <cstdio>
+#include <tinyformat.h>
+
 #include <vector>
 
 namespace {
 std::string HashText(int height, bool fork)
 {
-    char text[65];
-    std::snprintf(text, sizeof(text), "%064x", static_cast<unsigned>(height + (fork ? 0xabc000 : 0xdef000)));
-    return text;
+    // strprintf instead of snprintf/std::to_string: lint-locale-dependence-safe
+    // and identical output to the legacy "%064x" formatting.
+    return strprintf("%064x", static_cast<unsigned>(height + (fork ? 0xabc000 : 0xdef000)));
 }
 } // namespace
 

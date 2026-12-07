@@ -2,8 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://opensource.org/license/mit/.
 
-#ifndef MAZA_POW_VALIDATION_H
-#define MAZA_POW_VALIDATION_H
+#ifndef BITCOIN_MAZA_POW_VALIDATION_H
+#define BITCOIN_MAZA_POW_VALIDATION_H
 
 class CBlockHeader;
 class CBlockIndex;
@@ -31,4 +31,4 @@ enum class HeaderPoWResult {
 HeaderPoWResult CheckArchivedHeaderPoW(const CBlockHeader& header, const CBlockIndex* previous, ChainType chain, MiningEra era);
 } // namespace maza
 
-#endif // MAZA_POW_VALIDATION_H
+#endif // BITCOIN_MAZA_POW_VALIDATION_H

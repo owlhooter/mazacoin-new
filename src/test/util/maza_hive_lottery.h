@@ -5,6 +5,8 @@
 #include <arith_uint256.h>
 #include <crypto/maza_minotaur.h>
 
+#include <tinyformat.h>
+
 #include <cstdint>
 #include <cstring>
 #include <span>
@@ -15,7 +17,7 @@ namespace maza::test {
 // and owns proof decoding and the txid canonicalization gate.
 inline arith_uint256 LotteryHash(const std::string& challenge, const std::string& txid_text, uint32_t nonce)
 {
-    const std::string input = challenge + txid_text + std::to_string(nonce);
+    const std::string input = challenge + txid_text + strprintf("%u", nonce);
     return UintToArith256(maza::MinotaurHash(std::as_bytes(std::span{input.c_str(), std::strlen(input.c_str())}), false).value());
 }
 

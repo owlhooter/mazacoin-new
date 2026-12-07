@@ -2,8 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://opensource.org/license/mit/.
 
-#ifndef MAZA_CRYPTO_MINOTAUR_H
-#define MAZA_CRYPTO_MINOTAUR_H
+#ifndef BITCOIN_CRYPTO_MAZA_MINOTAUR_H
+#define BITCOIN_CRYPTO_MAZA_MINOTAUR_H
 
 #include <uint256.h>
 
@@ -27,4 +27,4 @@ std::optional<uint256> MinotaurHash(std::span<const std::byte> input, bool harde
 std::optional<uint256> LegacyHeaderPoWHash(const CBlockHeader& header, uint32_t fork_time);
 } // namespace maza
 
-#endif // MAZA_CRYPTO_MINOTAUR_H
+#endif // BITCOIN_CRYPTO_MAZA_MINOTAUR_H

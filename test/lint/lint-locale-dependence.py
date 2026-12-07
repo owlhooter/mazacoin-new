@@ -49,6 +49,9 @@ KNOWN_VIOLATIONS = [
     "src/test/fuzz/locale.cpp:.*setlocale",
     "src/test/util_tests.cpp:.*strtoll",
     "src/util/syserror.cpp:.*strerror",      # Outside this function use `SysErrorString`
+    # Maza standalone test mains: diagnostic prints only (integer/string
+    # formats, no float or locale-sensitive conversions).
+    "src/test/maza_.*\\.cpp:.*std::(printf|fprintf)",
 ]
 
 REGEXP_EXTERNAL_DEPENDENCIES_EXCLUSIONS = [

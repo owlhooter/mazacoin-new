@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export LC_ALL=C.UTF-8
 # Distributed under the MIT software license, see COPYING.
 # Run from the port checkout. Compare exact txid/absence output for each case.
 set -eu -o pipefail

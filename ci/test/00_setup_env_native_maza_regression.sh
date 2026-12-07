@@ -10,7 +10,10 @@ export CONTAINER_NAME=ci_native_maza_regression
 export CI_IMAGE_NAME_TAG="mirror.gcr.io/ubuntu:24.04"
 export PACKAGES="python3-zmq python3-pip libboost-dev libsqlite3-dev capnproto libcapnp-dev"
 export PIP_PACKAGES="--break-system-packages pycapnp"
-export DEP_OPTS="NO_WALLET=0 CC=clang-17 CXX='clang++-17 -stdlib=libc++'"
+# NO_WALLET must stay UNSET: depends maps sqlite only to the empty-suffix
+# wallet_packages_ variable, so "NO_WALLET=0" silently drops sqlite from
+# depends while the toolchain file then hides the system libsqlite3-dev.
+export DEP_OPTS=""
 export GOAL="install"
 export BITCOIN_CONFIG="\
   --preset=dev-mode \

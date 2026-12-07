@@ -13,7 +13,7 @@ export CONTAINER_NAME=ci_native_maza_functional
 export CI_IMAGE_NAME_TAG="mirror.gcr.io/ubuntu:24.04"
 export PACKAGES="python3-zmq python3-pip libboost-dev libsqlite3-dev capnproto libcapnp-dev"
 export PIP_PACKAGES="--break-system-packages pycapnp"
-export DEP_OPTS="NO_WALLET=0"
+export DEP_OPTS=""
 export GOAL="install"
 export BITCOIN_CONFIG="\
   --preset=dev-mode \
