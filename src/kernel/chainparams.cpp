@@ -141,6 +141,35 @@ public:
         consensus.nPowTargetSpacing = 120;
         consensus.nPowTargetTimespan = 480;
         consensus.fPowAllowMinDifficultyBlocks = !mainnet;
+        // Audit-pinned Maza consensus parameters (see consensus/params.h). All
+        // values below are transcribed from the legacy 0.16.4 node and verified
+        // offline against the validated chain history through 4510303.
+        consensus.maza.enabled = true;
+        consensus.maza.pow_fork_time = mainnet ? 1644645600 : 1639094400;
+        consensus.maza.dgw_height = mainnet ? 100000 : 10;
+        consensus.maza.starting_target =
+            uint256{"00000003ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
+        consensus.maza.max_pow_target =
+            uint256{"000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
+        consensus.maza.lwma_window = 90;
+        consensus.maza.lwma_target_spacing = 2 * 120;
+        consensus.maza.hive_nonce_marker = 192;
+        if (mainnet) {
+            consensus.maza.min_hive_weight = 2;
+            consensus.maza.max_hive_weight = 16;
+            consensus.maza.max_pow_weight = 5;
+            consensus.maza.max_hive_difficulty = 0.006;
+            consensus.maza.pow_split1 = 0.005;
+            consensus.maza.pow_split2 = 0.0025;
+        } else {
+            consensus.maza.min_hive_weight = 2;
+            consensus.maza.max_hive_weight = 10;
+            consensus.maza.max_pow_weight = 5;
+            consensus.maza.max_hive_difficulty = 0.002;
+            consensus.maza.pow_split1 = 0.001;
+            consensus.maza.pow_split2 = 0.0005;
+        }
+        consensus.maza.hive_activation_height = mainnet ? 2128895 : 630580;
 
         if (mainnet) {
             genesis = CreateMazaGenesisBlock(1390747675, 2091390249, 0x1e0ffff0);

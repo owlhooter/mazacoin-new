@@ -133,6 +133,13 @@ const CChainParams &Params() {
 
 std::unique_ptr<const CChainParams> CreateChainParams(const ArgsManager& args, const ChainType chain)
 {
+    // Maza public networks (explicit opt-in flags; see -mazamainnet/-mazatestnet).
+    if (chain == ChainType::MAIN && args.GetBoolArg("-mazamainnet", false)) {
+        return CChainParams::MazaPublic(chain);
+    }
+    if (chain == ChainType::TESTNET && args.GetBoolArg("-mazatestnet", false)) {
+        return CChainParams::MazaPublic(chain);
+    }
     switch (chain) {
     case ChainType::MAIN: {
         auto opts = CChainParams::MainNetOptions{};

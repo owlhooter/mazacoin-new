@@ -29,12 +29,12 @@ HeaderPoWResult CheckArchivedHeaderPoW(const CBlockHeader& header, const CBlockI
     // value the general retarget functions return for a null predecessor.
     if (!previous) return header.GetHash() == consensus.hashGenesisBlock ? VALID : WRONG_GENESIS;
     if (!previous->phashBlock || header.hashPrevBlock != previous->GetBlockHash()) return WRONG_PREVIOUS_BLOCK;
-    constexpr uint32_t HIVE_NONCE{192};
-    if (header.nNonce == HIVE_NONCE) return HIVE_NOT_CHECKED;
+    const uint32_t hive_nonce{consensus.maza.hive_nonce_marker};
+    if (header.nNonce == hive_nonce) return HIVE_NOT_CHECKED;
 
     // The legacy hash timestamp cutoff and the branch's versionbits mining
     // era are separate. Replay must determine the latter from chain history.
-    const uint32_t fork_time{testnet ? 1639094400U : 1644645600U};
+    const uint32_t fork_time{static_cast<uint32_t>(consensus.maza.pow_fork_time)};
     const auto algorithm{(static_cast<uint32_t>(header.nVersion) >> 16) & 0xffU};
     if ((era == MiningEra::LWMA || header.nTime > fork_time) && algorithm > 1) return UNKNOWN_ALGORITHM;
 
@@ -44,10 +44,10 @@ HeaderPoWResult CheckArchivedHeaderPoW(const CBlockHeader& header, const CBlockI
     } else {
         const SHA256DifficultyParams params{
             .pow_limit = consensus.powLimit,
-            .starting_target = uint256{"00000003ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"},
+            .starting_target = consensus.maza.starting_target,
             .target_spacing = consensus.nPowTargetSpacing,
             .target_timespan = consensus.nPowTargetTimespan,
-            .dgw_height = testnet ? 10 : 100000,
+            .dgw_height = consensus.maza.dgw_height,
             .allow_min_difficulty = consensus.fPowAllowMinDifficultyBlocks,
             .no_retargeting = consensus.fPowNoRetargeting,
         };
@@ -57,8 +57,7 @@ HeaderPoWResult CheckArchivedHeaderPoW(const CBlockHeader& header, const CBlockI
 
     // Legacy independent proof validation uses the larger PoW limit. The
     // contextual difficulty check above already requires exact per-era bits.
-    constexpr uint256 MAX_POW_TARGET{"000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
-    const auto target{DeriveTarget(header.nBits, MAX_POW_TARGET)};
+    const auto target{DeriveTarget(header.nBits, consensus.maza.max_pow_target)};
     if (!target) return INVALID_PROOF;
     const auto hash{LegacyHeaderPoWHash(header, fork_time)};
     return hash && UintToArith256(*hash) <= *target ? VALID : INVALID_PROOF;

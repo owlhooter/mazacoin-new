@@ -92,6 +92,36 @@ struct Params {
     /** Maza's initial 5000-to-1000 subsidy reduction; unset for Bitcoin rules. */
     std::optional<int> maza_subsidy_reduction_height;
     /**
+     * Maza public-network consensus parameters. Inert (enabled=false) for
+     * upstream chains. Values are audit-pinned from the 32.1 chain validation
+     * campaign (frontier 4503206..4510303) and the legacy 0.16.4 transcriptions.
+     */
+    struct Maza {
+        /** True only on Maza public chains (mainnet/testnet). */
+        bool enabled{false};
+        /** PoW hash-switch time (unix seconds): the MinotaurX/LWMA era begins strictly after this. */
+        int64_t pow_fork_time{0};
+        /** Legacy SHA-256 era: DarkGravityWave v3 activation height. */
+        int dgw_height{0};
+        /** Pre-interval starting target for SHA-256 era retargeting. */
+        uint256 starting_target;
+        /** Legacy independent-proof PoW limit (larger than the SHA-256 per-era limit). */
+        uint256 max_pow_target;
+        /** LWMA-3 window N (blocks) and target spacing T (seconds), shared by both LWMA algorithms. */
+        int64_t lwma_window{0};
+        int64_t lwma_target_spacing{0};
+        /** Hive marker nonce and weighted-chainwork splits (see maza::HiveChainworkParams). */
+        uint32_t hive_nonce_marker{0};
+        uint32_t min_hive_weight{0};
+        uint32_t max_hive_weight{0};
+        uint32_t max_pow_weight{0};
+        double max_hive_difficulty{0.0};
+        double pow_split1{0.0};
+        double pow_split2{0.0};
+        /** First height whose own proof carries the Hive/PoW weighting (audit-pinned port convention). */
+        int hive_activation_height{0};
+    } maza;
+    /**
      * Hashes of blocks that
      * - are known to be consensus valid, and
      * - buried in the chain, and

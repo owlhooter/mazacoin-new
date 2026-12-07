@@ -47,6 +47,24 @@ void CheckMazaChain(ChainType type, const uint256& expected_hash, const MessageS
     Check(consensus.nSubsidyHalvingInterval == 950000 && consensus.maza_subsidy_reduction_height == subsidy_reduction, "legacy subsidy parameters");
     Check(consensus.BIP34Height == bip34_height && consensus.BIP65Height == bip65_height && consensus.BIP66Height == bip66_height, "legacy buried deployment heights");
     Check(consensus.nPowTargetSpacing == 120 && consensus.nPowTargetTimespan == 480, "legacy difficulty timing");
+    // Audit-pinned Maza consensus parameters.
+    Check(consensus.maza.enabled, "Maza parameters enabled on public chains");
+    Check(consensus.maza.pow_fork_time == (type == ChainType::MAIN ? 1644645600 : 1639094400), "legacy PoW fork time");
+    Check(consensus.maza.dgw_height == (type == ChainType::MAIN ? 100000 : 10), "legacy DGW activation height");
+    Check(consensus.maza.starting_target == uint256{"00000003ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"},
+          "legacy SHA-256 starting target");
+    Check(consensus.maza.max_pow_target == uint256{"000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"},
+          "legacy independent-proof PoW limit");
+    Check(consensus.maza.lwma_window == 90 && consensus.maza.lwma_target_spacing == 240, "LWMA-3 window and spacing");
+    Check(consensus.maza.hive_nonce_marker == 192, "Hive nonce marker");
+    if (type == ChainType::MAIN) {
+        Check(consensus.maza.max_hive_weight == 16 && consensus.maza.max_hive_difficulty == 0.006, "mainnet Hive weights");
+        Check(consensus.maza.pow_split1 == 0.005 && consensus.maza.pow_split2 == 0.0025, "mainnet PoW splits");
+    } else {
+        Check(consensus.maza.max_hive_weight == 10 && consensus.maza.max_hive_difficulty == 0.002, "testnet Hive weights");
+        Check(consensus.maza.pow_split1 == 0.001 && consensus.maza.pow_split2 == 0.0005, "testnet PoW splits");
+    }
+    Check(consensus.maza.min_hive_weight == 2 && consensus.maza.max_pow_weight == 5, "Hive weight bounds");
     Check(consensus.defaultAssumeValid.IsNull() && consensus.nMinimumChainWork.IsNull(), "no trusted history until replay");
     Check(params->GetAvailableSnapshotHeights().empty(), "no AssumeUTXO snapshots until replay");
 }
@@ -89,6 +107,10 @@ int main()
         Check(!CChainParams::RegTest()->MazaTaprootSignallingStart(), "upstream regtest has no Maza deployment schedule");
         Check(!CChainParams::RegTest(CChainParams::RegTestOptions{.maza = true})->MazaTaprootSignallingStart(),
               "experimental Maza regtest remains independent of public signalling");
+        // Upstream chains keep the Maza consensus struct inert.
+        Check(!CChainParams::Main()->GetConsensus().maza.enabled, "upstream main Maza struct inert");
+        Check(!CChainParams::TestNet()->GetConsensus().maza.enabled, "upstream test Maza struct inert");
+        Check(!CChainParams::RegTest()->GetConsensus().maza.enabled, "upstream regtest Maza struct inert");
         Check(CChainParams::Main()->GetDefaultPort() == 8333, "upstream main parameters unchanged");
         Check(CChainParams::TestNet()->GetDefaultPort() == 18333, "upstream test parameters unchanged");
         bool unsupported_chain_rejected{false};

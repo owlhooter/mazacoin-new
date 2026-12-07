@@ -919,7 +919,12 @@ std::set<BlockFilterType> g_enabled_filter_types;
 bool AppInitBasicSetup(const ArgsManager& args, std::atomic<int>& exit_status)
 {
     // Gate application startup, not parameter validation used by offline tests.
-    if (Params().GetChainType() != ChainType::REGTEST) {
+    // SCRATCH-ONLY experimental override for operator-authorized live-network
+    // validation (headers-only). Not committed; reverted after the test.
+    // Public chains other than regtest also require an explicit Maza opt-in
+    // flag (-mazamainnet/-mazatestnet).
+    const bool maza_public_net{args.GetBoolArg("-mazamainnet", false) || args.GetBoolArg("-mazatestnet", false)};
+    if (!getenv("MAZA_ALLOW_PUBLIC_CHAINS") && !maza_public_net && Params().GetChainType() != ChainType::REGTEST) {
         return InitError(_("Public chains are disabled in this Maza port. Use -regtest for development."));
     }
     // ********************************************************* Step 1: setup

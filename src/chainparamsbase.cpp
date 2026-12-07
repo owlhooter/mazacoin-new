@@ -17,6 +17,8 @@ void SetupChainParamsBaseOptions(ArgsManager& argsman)
     argsman.AddArg("-regtest", "Enter regression test mode, which uses a special chain in which blocks can be solved instantly. "
                  "This is intended for regression testing tools and app development. Equivalent to -chain=regtest.", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-mazaregtest", "Use the experimental Maza regression chain with -regtest (requires -networkactive=0 for the node).", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
+    argsman.AddArg("-mazamainnet", "Use the Maza public mainnet chain parameters (message starts, ports, seeds and address prefixes from legacy Maza 0.16.4).", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
+    argsman.AddArg("-mazatestnet", "Use the Maza public testnet chain parameters.", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-testactivationheight=name@height.", "Set the activation height of 'name' (segwit, bip34, dersig, cltv, csv). (test-only)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-testnet", "Use the testnet3 chain. Equivalent to -chain=test. Support for testnet3 is deprecated and will be removed in an upcoming release. Consider moving to testnet4 now by using -testnet4.", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-testnet4", "Use the testnet4 chain. Equivalent to -chain=testnet4.", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
@@ -61,5 +63,13 @@ void SelectBaseParams(const ChainType chain)
     gArgs.SelectConfigNetwork(ChainTypeToString(chain));
     if (chain == ChainType::REGTEST && gArgs.GetBoolArg("-mazaregtest", false)) {
         globalChainBaseParams = std::make_unique<CBaseChainParams>("mazaregtest", 19443);
+    }
+    // Maza public networks (explicit opt-in flags; RPC ports match legacy
+    // Maza 0.16.4 defaults: main 12832, testnet 11832).
+    if (chain == ChainType::MAIN && gArgs.GetBoolArg("-mazamainnet", false)) {
+        globalChainBaseParams = std::make_unique<CBaseChainParams>("", 12832);
+    }
+    if (chain == ChainType::TESTNET && gArgs.GetBoolArg("-mazatestnet", false)) {
+        globalChainBaseParams = std::make_unique<CBaseChainParams>("testnet3", 11832);
     }
 }
