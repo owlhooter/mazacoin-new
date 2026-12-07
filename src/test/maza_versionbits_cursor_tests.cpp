@@ -1,7 +1,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include "maza_versionbits_replay.h"
+#include <test/maza_versionbits_replay.h>
 
 #include <chain.h>
 #include <versionbits.h>
@@ -17,7 +17,7 @@ using namespace maza::test;
 using enum ReplayState;
 
 namespace {
-#include "maza_cursor_oracle_params.inc"
+#include <maza_cursor_oracle_params.inc>
 
 constexpr std::array LEGACY{Consensus::DEPLOYMENT_CSV, Consensus::DEPLOYMENT_SEGWIT,
                             Consensus::DEPLOYMENT_MINOTAURX};

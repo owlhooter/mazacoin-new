@@ -31,7 +31,11 @@
  */
  
 #ifndef MAC_OSX
+/* -fpermissive is a C++-only flag; a diagnostic pragma for it makes
+ * C compilations fail under -Werror (sph_* are compiled as C). */
+#if defined(__cplusplus)
 #pragma GCC diagnostic ignored "-fpermissive"
+#endif
 #endif
 
 #include <stddef.h>

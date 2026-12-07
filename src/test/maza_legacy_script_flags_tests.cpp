@@ -11,7 +11,7 @@ enum class State { DEFINED, STARTED, LOCKED_IN, ACTIVE, FAILED };
 using enum State;
 
 #ifdef MAZA_FLAGS_ORACLE
-#include "maza_legacy_script_flags_oracle.inc"
+#include <maza_legacy_script_flags_oracle.inc>
 #else
 #include <test/util/maza_legacy_script_flags.h>
 static script_verify_flags Select(int height, Heights h, State csv, State segwit)

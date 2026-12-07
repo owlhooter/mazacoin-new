@@ -77,7 +77,10 @@
  */
 
 #ifndef MAC_OSX
+/* -fpermissive is a C++-only flag; guard it so C builds stay -Werror clean. */
+#if defined(__cplusplus)
 #pragma GCC diagnostic ignored "-fpermissive"
+#endif
 #endif
  
 #ifdef _MSC_VER

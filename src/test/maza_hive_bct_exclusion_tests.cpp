@@ -9,7 +9,7 @@
 #include <vector>
 
 #ifdef MAZA_BCT_EXCLUSION_ORACLE
-#include "maza_hive_bct_exclusion_oracle.inc"
+#include <maza_hive_bct_exclusion_oracle.inc>
 #else
 #include <test/util/maza_hive_bct_script.h>
 // Input is a Hive candidate's ordered, otherwise validated transactions.

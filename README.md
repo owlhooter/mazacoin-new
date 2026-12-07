@@ -31,7 +31,7 @@ optional tools and GUI targets are outside this branding pass.
 
 ## Contributing and license
 
-Report port issues at the [Maza issue tracker](https://github.com/owlhooter/mazacoin-new/issues).
+Report port issues at the [Maza issue tracker](https://github.com/MazaCoin/maza/issues).
 See [CONTRIBUTING.md](CONTRIBUTING.md) and the [developer notes](doc/developer-notes.md)
 for the inherited development conventions.
 

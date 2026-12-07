@@ -20,7 +20,7 @@ struct CapResult {
 };
 
 #ifdef MAZA_CAP_ORACLE
-#include "maza_hive_coinbase_cap_oracle.inc"
+#include <maza_hive_coinbase_cap_oracle.inc>
 #else
 static CapResult CheckCap(const CapInput& in)
 {

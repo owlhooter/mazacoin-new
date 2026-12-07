@@ -74,7 +74,12 @@ def find_included_cpps():
     # See:
     # - https://doc.qt.io/qt-6/moc.html
     # - https://cmake.org/cmake/help/latest/prop_tgt/AUTOMOC.html
-    return [i for i in included_cpps if not re.match(r"src/qt/[^:]+\.cpp:#include <moc_[^<>:]+\.cpp>$", i)]
+    # Exception: the documented single-file Hive signature fixture, included by
+    # src/test/util/maza_hive_block_gate.h with main() renamed (see the comment
+    # in that header). Maza test-only fixture, no production code involved.
+    return [i for i in included_cpps
+            if not re.match(r"src/qt/[^:]+\.cpp:#include <moc_[^<>:]+\.cpp>$", i)
+            and i != "src/test/util/maza_hive_block_gate.h:#include <test/maza_hive_signature_tests.cpp>"]
 
 
 def find_extra_boosts():

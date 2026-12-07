@@ -1,7 +1,7 @@
 // Distributed under the MIT software license, see COPYING.
 #include <test/util/maza_hive_bee_count.h>
 #ifdef MAZA_BEE_COUNT_ORACLE
-#include "maza_hive_bee_count_oracle.inc"
+#include <maza_hive_bee_count_oracle.inc>
 #endif
 
 #include <cstdio>
