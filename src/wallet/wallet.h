@@ -85,6 +85,10 @@ struct bilingual_str;
 namespace wallet {
 struct WalletContext;
 
+/** Maza: range check bounded by the active network's max_money cap instead of
+ * Bitcoin's MAX_MONEY; see receive.cpp for rationale. */
+bool WalletMoneyRange(CAmount n);
+
 //! Explicitly delete the wallet.
 //! Blocks the current thread until the wallet is destructed.
 void WaitForDeleteWallet(std::shared_ptr<CWallet>&& wallet);

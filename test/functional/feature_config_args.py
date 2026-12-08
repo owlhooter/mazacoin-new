@@ -513,8 +513,6 @@ class ConfArgsTest(BitcoinTestFramework):
 
     def test_testnet3_deprecation_msg(self):
         self.log.info("Test testnet3 deprecation warning")
-        t3_warning_log = "Warning: Support for testnet3 is deprecated and will be removed in an upcoming release. Consider switching to testnet4."
-
         # Maza port: the public-chains startup gate (init.cpp AppInitBasicSetup)
         # refuses every non-regtest chain, so neither testnet3 nor testnet4 can
         # start and the upstream deprecation-warning path is unreachable.
