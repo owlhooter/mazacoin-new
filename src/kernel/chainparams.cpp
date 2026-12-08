@@ -174,7 +174,7 @@ public:
             consensus.maza.pow_split1 = 0.001;
             consensus.maza.pow_split2 = 0.0005;
         }
-        consensus.maza.hive_activation_height = mainnet ? 2128895 : 630580;
+        consensus.maza.hive_activation_height = mainnet ? 2128895 : 630579;
         // Live Hive block-gate parameters (P0-2e). Scripts pinned from the
         // legacy 0.16.4 bee-creation/donation addresses (see
         // maza_chainparams_tests.cpp CheckHiveAddresses); SMA/age/cost values
