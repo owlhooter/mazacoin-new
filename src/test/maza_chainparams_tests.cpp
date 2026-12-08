@@ -65,7 +65,7 @@ void CheckMazaChain(ChainType type, const uint256& expected_hash, const MessageS
         Check(consensus.maza.pow_split1 == 0.001 && consensus.maza.pow_split2 == 0.0005, "testnet PoW splits");
     }
     Check(consensus.maza.min_hive_weight == 2 && consensus.maza.max_pow_weight == 5, "Hive weight bounds");
-    Check(consensus.maza.hive_activation_height == (type == ChainType::MAIN ? 2128895 : 630580),
+    Check(consensus.maza.hive_activation_height == (type == ChainType::MAIN ? 2128895 : 630579),
           "audit-pinned Hive weighting activation height");
     // Live Hive block-gate parameters (P0-2e), pinned from legacy 0.16.4.
     Check(HexStr(consensus.maza.hive_gate.bee_creation_script) ==
@@ -120,10 +120,10 @@ int main()
                   std::vector<std::string>{"node.mazacoin.org", "seed.mazanode.com"}, "Maza 0.16.4 mainnet seeds");
         Check(CChainParams::MazaPublic(ChainType::TESTNET)->DNSSeeds() ==
                   std::vector<std::string>{"mazatest.cryptoadhd.com", "testnet.seed.mazanode.com"}, "Maza 0.16.4 testnet seeds");
-        constexpr int64_t start{1827532800}; // 2027-11-30 00:00:00 UTC
+        constexpr int64_t start{1807142400}; // 2027-04-08 00:00:00 UTC
         for (const ChainType chain : {ChainType::MAIN, ChainType::TESTNET}) {
             Check(CChainParams::MazaPublic(chain)->MazaTaprootSignallingStart() == start,
-                  "Maza Taproot/Tapscript signalling starts one year from 2026-11-30");
+                  "Maza Taproot/Tapscript signalling starts 4 months out (2027-04-08)");
         }
         Check(!CChainParams::Main()->MazaTaprootSignallingStart(), "upstream main parameters have no Maza deployment schedule");
         Check(!CChainParams::TestNet()->MazaTaprootSignallingStart(), "upstream test parameters have no Maza deployment schedule");
