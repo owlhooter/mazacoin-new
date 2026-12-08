@@ -1,8 +1,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef BITCOIN_MAZA_VERSIONBITS_REPLAY_H
-#define BITCOIN_MAZA_VERSIONBITS_REPLAY_H
+#ifndef BITCOIN_CONSENSUS_MAZA_VERSIONBITS_REPLAY_H
+#define BITCOIN_CONSENSUS_MAZA_VERSIONBITS_REPLAY_H
 
 #include <array>
 #include <cstddef>
@@ -57,4 +57,4 @@ private:
 };
 } // namespace maza
 
-#endif // BITCOIN_MAZA_VERSIONBITS_REPLAY_H
+#endif // BITCOIN_CONSENSUS_MAZA_VERSIONBITS_REPLAY_H

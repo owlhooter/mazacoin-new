@@ -21,8 +21,13 @@ add_library(bitcoinkernel
   ../arith_uint256.cpp
   ../chain.cpp
   ../coins.cpp
+  ../common/bloom.cpp
   ../compressor.cpp
   ../consensus/merkle.cpp
+  ../consensus/maza_hive_chainwork.cpp
+  ../consensus/maza_hive_proof_decode.cpp
+  ../consensus/maza_hive_sma.cpp
+  ../consensus/maza_versionbits_replay.cpp
   ../consensus/tx_check.cpp
   ../consensus/tx_verify.cpp
   ../dbwrapper.cpp
@@ -31,6 +36,8 @@ add_library(bitcoinkernel
   ../flatfile.cpp
   ../hash.cpp
   ../logging.cpp
+  ../merkleblock.cpp
+  ../maza_pow_validation.cpp
   ../node/blockstorage.cpp
   ../node/chainstate.cpp
   ../node/utxo_snapshot.cpp
@@ -69,6 +76,7 @@ add_library(bitcoinkernel
   ../util/hasher.cpp
   ../util/moneystr.cpp
   ../util/rbf.cpp
+  ../util/strencodings.cpp
   ../util/signalinterrupt.cpp
   ../util/syserror.cpp
   ../util/thread.cpp
@@ -103,6 +111,7 @@ target_link_libraries(bitcoinkernel
     core_interface
     kernel_warn_interface
     secp256k1_objs
+    maza_minotaur
     $<$<PLATFORM_ID:Windows>:bcrypt>
     $<TARGET_NAME_IF_EXISTS:USDT::headers>
     Boost::headers

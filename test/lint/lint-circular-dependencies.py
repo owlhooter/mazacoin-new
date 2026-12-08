@@ -23,6 +23,10 @@ EXPECTED_CIRCULAR_DEPENDENCIES = (
     "kernel/coinstats -> validation -> kernel/coinstats",
     "versionbits -> versionbits_impl -> versionbits",
 
+    # Maza: chain.cpp dispatches proof computation into the maza hive
+    # chainwork module, whose implementation walks CBlockIndex (chain.h).
+    "chain -> consensus/maza_hive_chainwork -> chain",
+
     # Temporary, removed in followup https://github.com/bitcoin/bitcoin/pull/24230
     "index/base -> node/context -> net_processing -> index/blockfilterindex -> index/base",
 )
