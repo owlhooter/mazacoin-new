@@ -10,8 +10,8 @@
 #include <utilstrencodings.h>
 #else
 #include <script/solver.h>
-#include <test/util/maza_hive_bct_script.h>
-#include <test/util/maza_hive_coinbase.h>
+#include <consensus/maza_hive_bct_script.h>
+#include <consensus/maza_hive_coinbase.h>
 #include <util/strencodings.h>
 #endif
 
@@ -91,7 +91,7 @@ bool MatchesBctHoney(const CScript& payout, const CScript& bct, const CScript& c
     return CScript::IsBCTScript(bct, creation, &honey) && ExtractDestination(payout, coinbase_dest) &&
            boost::get<CKeyID>(&coinbase_dest) && ExtractDestination(honey, bct_dest) && coinbase_dest == bct_dest;
 #else
-    const auto honey = maza::test::BctHoneyScript(bct, creation);
+    const auto honey = maza::BctHoneyScript(bct, creation);
     std::optional<CKeyID> payout_key, bct_key;
     return honey && PayoutKey(payout, payout_key) == Binding::ACCEPT &&
            PayoutKey(CScript(honey->begin(), honey->end()), bct_key) == Binding::ACCEPT && payout_key == bct_key;
@@ -204,7 +204,7 @@ int main()
         if (bytes.size() < 144 || bytes[0] != OP_RETURN || bytes[1] != OP_BEE) return false;
         const Bytes recovered_sig(bytes.begin() + 79, bytes.begin() + 144);
 #else
-        const auto decoded = maza::test::DecodeHiveCoinbase(immutable, 4520000, maza::test::HiveProofNetwork::MAINNET);
+        const auto decoded = maza::DecodeHiveCoinbase(immutable, 4520000, maza::HiveProofNetwork::MAINNET);
         if (!decoded) return false;
         const Bytes recovered_sig(decoded->compact_signature.begin(), decoded->compact_signature.end());
 #endif

@@ -2,12 +2,12 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <test/maza_versionbits_replay.h>
+#include <consensus/maza_versionbits_replay.h>
 
 #include <algorithm>
 #include <array>
 
-namespace maza::test {
+namespace maza {
 namespace {
 struct Schedule {
     uint32_t bit, start, timeout;
@@ -127,4 +127,4 @@ ReplayResult ReplayVersionBitsCursor::Next(ReplayDeployment deployment) const
 {
     return m_results.at(static_cast<std::size_t>(deployment));
 }
-} // namespace maza::test
+} // namespace maza

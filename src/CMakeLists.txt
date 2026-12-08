@@ -123,6 +123,9 @@ add_library(bitcoin_common STATIC EXCLUDE_FROM_ALL
   kernel/chainparams.cpp
   key.cpp
   key_io.cpp
+  maza_pow_validation.cpp
+  consensus/maza_hive_proof_decode.cpp
+  consensus/maza_versionbits_replay.cpp
   merkleblock.cpp
   musig.cpp
   net_permissions.cpp
@@ -151,6 +154,7 @@ target_link_libraries(bitcoin_common
     core_interface
     bitcoin_consensus
     bitcoin_util
+    maza_minotaur
     univalue
     secp256k1
     $<TARGET_NAME_IF_EXISTS:USDT::headers>

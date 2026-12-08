@@ -1,6 +1,6 @@
 // Distributed under the MIT software license, see COPYING.
-#ifndef BITCOIN_TEST_UTIL_MAZA_HIVE_BEE_COUNT_H
-#define BITCOIN_TEST_UTIL_MAZA_HIVE_BEE_COUNT_H
+#ifndef BITCOIN_CONSENSUS_MAZA_HIVE_BEE_COUNT_H
+#define BITCOIN_CONSENSUS_MAZA_HIVE_BEE_COUNT_H
 
 #include <consensus/amount.h>
 
@@ -9,7 +9,7 @@
 #include <cstdint>
 #include <limits>
 
-namespace maza::test {
+namespace maza {
 struct BeeCostParams {
     bool allow_min_difficulty;
     int halving_interval;
@@ -51,6 +51,6 @@ inline BeeCountResult CheckBeeCount(VerifiedBct bct, uint32_t nonce, const BeeCo
     const auto count = static_cast<uint32_t>(bct.effective_value / cost);
     return {cost, count, nonce < count ? BeeCountStatus::ACCEPT : BeeCountStatus::NONCE_OUT_OF_RANGE};
 }
-} // namespace maza::test
+} // namespace maza
 
-#endif // BITCOIN_TEST_UTIL_MAZA_HIVE_BEE_COUNT_H
+#endif // BITCOIN_CONSENSUS_MAZA_HIVE_BEE_COUNT_H

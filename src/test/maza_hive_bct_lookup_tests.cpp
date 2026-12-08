@@ -1,5 +1,5 @@
 // Distributed under the MIT software license, see COPYING.
-#include <test/util/maza_hive_bct_lookup.h>
+#include <consensus/maza_hive_bct_lookup.h>
 #ifdef MAZA_BCT_ORACLE
 #include <maza_bct_oracle.inc>
 #endif
@@ -8,7 +8,7 @@
 #include <cstdlib>
 #include <string>
 
-using namespace maza::test;
+using namespace maza;
 
 int main()
 {

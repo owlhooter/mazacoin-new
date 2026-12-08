@@ -5,12 +5,34 @@
 #ifndef BITCOIN_MAZA_POW_VALIDATION_H
 #define BITCOIN_MAZA_POW_VALIDATION_H
 
+#include <consensus/params.h>
+
+#include <optional>
+
 class CBlockHeader;
 class CBlockIndex;
 enum class ChainType;
 
 namespace maza {
 enum class MiningEra { HISTORICAL_SHA256, LWMA };
+
+/** Outcome of the live-path proof check for a Maza public-chain header. */
+enum class LiveProofStatus {
+    VALID,
+    /** Hive marker candidate: the Hive block gate (P0-2e) is not wired into
+     *  the live path yet; callers must fail closed, not accept. */
+    HIVE_PENDING,
+    INVALID,
+};
+
+/**
+ * Live proof-of-work check for Maza public chains (consensus.maza.enabled).
+ * Non-Hive headers verify the legacy independent proof hash (double-SHA256
+ * before the hash-switch time or for algorithm byte 0, MinotaurX for byte 1)
+ * against the legacy larger PoW limit, mirroring CheckArchivedHeaderPoW.
+ * No difficulty, timestamp, Hive or ancestry checks are performed here.
+ */
+LiveProofStatus CheckLiveHeaderProof(const CBlockHeader& header, const Consensus::Params& params);
 
 enum class HeaderPoWResult {
     VALID,

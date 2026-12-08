@@ -1,7 +1,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <test/maza_versionbits_replay.h>
+#include <consensus/maza_versionbits_replay.h>
 
 #include <array>
 #include <cstdio>
@@ -11,10 +11,10 @@
 #include <string_view>
 
 namespace {
-using maza::test::ReplayDeployment;
-using maza::test::ReplayNetwork;
-using maza::test::ReplayState;
-using maza::test::ReplayVersionBitsCursor;
+using maza::ReplayDeployment;
+using maza::ReplayNetwork;
+using maza::ReplayState;
+using maza::ReplayVersionBitsCursor;
 
 struct Column {
     ReplayDeployment deployment;

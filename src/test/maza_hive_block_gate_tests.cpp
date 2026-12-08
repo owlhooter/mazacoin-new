@@ -4,7 +4,7 @@
 // active-UTXO probes of outputs 0 and 1 without a drill, and a reindex-like
 // null-tip walk that drills exactly once into the bee-creation block. This
 // fixture carries no historical bytes and is not a consensus prefix validator.
-#include <test/util/maza_hive_block_gate.h>
+#include <consensus/maza_hive_block_gate.h>
 
 #include <arith_uint256.h>
 #include <consensus/amount.h>
@@ -21,10 +21,15 @@
 #include <set>
 #include <vector>
 
-using namespace maza::test;
+using namespace maza;
 
 namespace {
 
+// Local fixture helper for the moved gate (legacy PayToPublicKeyHash shape).
+CScript PayToKeyHash(const std::vector<unsigned char>& id)
+{
+    return CScript() << OP_DUP << OP_HASH160 << id << OP_EQUALVERIFY << OP_CHECKSIG;
+}
 
 // Synthetic branch heights: parent 904, candidate 905, creation 105 — deep in
 // the mainnet bee gestation while the SMA stays on the Hive limit because the

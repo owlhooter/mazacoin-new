@@ -1,7 +1,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <test/maza_versionbits_replay.h>
+#include <consensus/maza_versionbits_replay.h>
 
 #include <chain.h>
 #include <versionbits.h>
@@ -13,7 +13,7 @@
 #include <cstdlib>
 #include <deque>
 
-using namespace maza::test;
+using namespace maza;
 using enum ReplayState;
 
 namespace {

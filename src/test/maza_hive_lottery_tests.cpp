@@ -8,9 +8,9 @@
 arith_uint256 LotteryHash(const std::string&, const std::string&, uint32_t);
 bool LotteryPass(const arith_uint256&, uint32_t);
 #else
-#include <test/util/maza_hive_lottery.h>
-using maza::test::LotteryHash;
-using maza::test::LotteryPass;
+#include <consensus/maza_hive_lottery.h>
+using maza::LotteryHash;
+using maza::LotteryPass;
 #endif
 
 int main()

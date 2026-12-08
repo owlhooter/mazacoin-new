@@ -1,15 +1,15 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef BITCOIN_TEST_MAZA_VERSIONBITS_REPLAY_H
-#define BITCOIN_TEST_MAZA_VERSIONBITS_REPLAY_H
+#ifndef BITCOIN_MAZA_VERSIONBITS_REPLAY_H
+#define BITCOIN_MAZA_VERSIONBITS_REPLAY_H
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
 
-namespace maza::test {
+namespace maza {
 enum class ReplayNetwork { MAINNET, TESTNET };
 enum class ReplayDeployment { CSV, SEGWIT, MINOTAURX };
 enum class ReplayState { DEFINED, STARTED, LOCKED_IN, ACTIVE, FAILED };
@@ -55,6 +55,6 @@ private:
     std::array<std::size_t, 3> m_votes{};
     std::array<ReplayResult, 3> m_results{}; // zero-initialized to DEFINED at genesis
 };
-} // namespace maza::test
+} // namespace maza
 
-#endif // BITCOIN_TEST_MAZA_VERSIONBITS_REPLAY_H
+#endif // BITCOIN_MAZA_VERSIONBITS_REPLAY_H

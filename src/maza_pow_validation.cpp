@@ -16,6 +16,16 @@
 #include <cstdint>
 
 namespace maza {
+LiveProofStatus CheckLiveHeaderProof(const CBlockHeader& header, const Consensus::Params& params)
+{
+    if (header.nNonce == params.maza.hive_nonce_marker) return LiveProofStatus::HIVE_PENDING;
+    const auto pow_hash{LegacyHeaderPoWHash(header, static_cast<uint32_t>(params.maza.pow_fork_time))};
+    if (!pow_hash) return LiveProofStatus::INVALID;
+    const auto target{DeriveTarget(header.nBits, params.maza.max_pow_target)};
+    if (!target) return LiveProofStatus::INVALID;
+    return UintToArith256(*pow_hash) <= *target ? LiveProofStatus::VALID : LiveProofStatus::INVALID;
+}
+
 HeaderPoWResult CheckArchivedHeaderPoW(const CBlockHeader& header, const CBlockIndex* previous, ChainType chain, MiningEra era)
 {
     using enum HeaderPoWResult;

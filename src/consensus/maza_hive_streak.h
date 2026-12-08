@@ -1,10 +1,10 @@
 // Distributed under the MIT software license, see COPYING.
-#ifndef BITCOIN_TEST_UTIL_MAZA_HIVE_STREAK_H
-#define BITCOIN_TEST_UTIL_MAZA_HIVE_STREAK_H
+#ifndef BITCOIN_CONSENSUS_MAZA_HIVE_STREAK_H
+#define BITCOIN_CONSENSUS_MAZA_HIVE_STREAK_H
 
 #include <chain.h>
 
-namespace maza::test {
+namespace maza {
 /** Only the deployment and consecutive-Hive gates for a public Maza Hive candidate.
  * The deployment state is for the parent's child, not the parent itself. */
 inline bool HiveStreakAllowsChild(const CBlockIndex& parent, bool active_for_child)
@@ -19,6 +19,6 @@ inline bool HiveStreakAllowsChild(const CBlockIndex& parent, bool active_for_chi
     }
     return false;
 }
-} // namespace maza::test
+} // namespace maza
 
-#endif // BITCOIN_TEST_UTIL_MAZA_HIVE_STREAK_H
+#endif // BITCOIN_CONSENSUS_MAZA_HIVE_STREAK_H

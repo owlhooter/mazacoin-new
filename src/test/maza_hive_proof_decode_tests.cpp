@@ -1,6 +1,6 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
-#include <test/maza_hive_proof_decode.h>
+#include <consensus/maza_hive_proof_decode.h>
 
 #include <cstdio>
 #include <string_view>
@@ -8,12 +8,12 @@
 #include <vector>
 
 #ifdef MAZA_HIVE_LEGACY_ORACLE
-std::vector<unsigned char> LegacySerializeHiveProof(const maza::test::HiveProofFields& fields);
+std::vector<unsigned char> LegacySerializeHiveProof(const maza::HiveProofFields& fields);
 #endif
 
 int main()
 {
-    using namespace maza::test;
+    using namespace maza;
     using enum HiveProofNetwork;
     const std::string id{"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"};
     HiveProofFields fields{0xfedcba98, 0x87654321, true, id, {}};

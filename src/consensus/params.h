@@ -6,6 +6,7 @@
 #ifndef BITCOIN_CONSENSUS_PARAMS_H
 #define BITCOIN_CONSENSUS_PARAMS_H
 
+#include <consensus/amount.h>
 #include <script/verify_flags.h>
 #include <uint256.h>
 
@@ -91,6 +92,15 @@ struct Params {
     int nSubsidyHalvingInterval;
     /** Maza's initial 5000-to-1000 subsidy reduction; unset for Bitcoin rules. */
     std::optional<int> maza_subsidy_reduction_height;
+    /**
+     * Consensus money-supply cap used by the live transaction validation path
+     * (CheckTransaction output range, CheckTxInputs input range, ConnectBlock
+     * coinbase limit). Upstream default 21M COIN; Maza public networks use
+     * 2,400,000,000 * COIN (legacy Maza 0.16.4 src/amount.h:27). Always pass
+     * this explicitly at consensus call sites; the MAX_MONEY constant remains
+     * the upstream fallback only.
+     */
+    CAmount max_money{21'000'000 * COIN};
     /**
      * Maza public-network consensus parameters. Inert (enabled=false) for
      * upstream chains. Values are audit-pinned from the 32.1 chain validation

@@ -1,7 +1,7 @@
 // Distributed under the MIT software license, see COPYING.
 #include <consensus/maza_header_context.h>
 #include <kernel/chainparams.h>
-#include <test/maza_versionbits_replay.h>
+#include <consensus/maza_versionbits_replay.h>
 #include <test/util/maza_legacy_script_flags.h>
 #include <util/chaintype.h>
 
@@ -10,6 +10,7 @@
 
 int main()
 {
+    using namespace maza;
     using namespace maza::test;
     using enum maza::HeaderContextResult;
     constexpr auto testnet = ReplayNetwork::TESTNET;

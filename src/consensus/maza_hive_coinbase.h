@@ -1,11 +1,11 @@
 // Distributed under the MIT software license, see COPYING.
-#ifndef BITCOIN_TEST_UTIL_MAZA_HIVE_COINBASE_H
-#define BITCOIN_TEST_UTIL_MAZA_HIVE_COINBASE_H
+#ifndef BITCOIN_CONSENSUS_MAZA_HIVE_COINBASE_H
+#define BITCOIN_CONSENSUS_MAZA_HIVE_COINBASE_H
 
 #include <primitives/transaction.h>
-#include <test/maza_hive_proof_decode.h>
+#include <consensus/maza_hive_proof_decode.h>
 
-namespace maza::test {
+namespace maza {
 /** Select the proof bytes from the actual candidate coinbase. No signature,
  * reward, witness commitment, or creation-transaction lookup is implied. */
 inline std::optional<HiveProofFields> DecodeHiveCoinbase(const CTransaction& tx, uint32_t height, HiveProofNetwork network)
@@ -14,6 +14,6 @@ inline std::optional<HiveProofFields> DecodeHiveCoinbase(const CTransaction& tx,
     const auto& proof = tx.vout.front().scriptPubKey;
     return DecodeHiveProofScript({proof.data(), proof.size()}, height, network);
 }
-} // namespace maza::test
+} // namespace maza
 
-#endif // BITCOIN_TEST_UTIL_MAZA_HIVE_COINBASE_H
+#endif // BITCOIN_CONSENSUS_MAZA_HIVE_COINBASE_H

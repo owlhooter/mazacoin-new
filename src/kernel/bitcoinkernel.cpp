@@ -1547,7 +1547,7 @@ int btck_transaction_check(const btck_Transaction* tx, btck_TxValidationState* v
 {
     auto& state = btck_TxValidationState::get(validation_state);
     state = TxValidationState{};
-    const bool ok = CheckTransaction(*btck_Transaction::get(tx), state);
+    const bool ok = CheckTransaction(*btck_Transaction::get(tx), state, MAX_MONEY);
     return ok ? 1 : 0;
 }
 

@@ -1,5 +1,5 @@
 // Distributed under the MIT software license, see COPYING.
-#include <test/util/maza_hive_challenge.h>
+#include <consensus/maza_hive_challenge.h>
 
 #include <tinyformat.h>
 
@@ -37,7 +37,7 @@ int main()
             for (int offset : {0, 13, 173, 471, 1363, 12103}) {
                 if (h >= offset) expected += HashText(h - offset, fork && h - offset >= FORK);
             }
-            if (maza::test::HiveChallenge(tip) != expected) {
+            if (maza::HiveChallenge(tip) != expected) {
                 std::fprintf(stderr, "wrong challenge at height %d, fork=%d\n", h, int(fork));
                 return 1;
             }
@@ -45,10 +45,10 @@ int main()
     }
     // A truncated link or a missing sampled hash cannot stand in for a real branch.
     chain[0].phashBlock = nullptr;
-    if (maza::test::HiveChallenge(chain[13])) return 1;
+    if (maza::HiveChallenge(chain[13])) return 1;
     chain[13].pprev = nullptr;
-    if (maza::test::HiveChallenge(chain[13])) return 1;
+    if (maza::HiveChallenge(chain[13])) return 1;
     chain[13].pprev = &chain[11];
-    if (maza::test::HiveChallenge(chain[13])) return 1;
+    if (maza::HiveChallenge(chain[13])) return 1;
     return 0;
 }

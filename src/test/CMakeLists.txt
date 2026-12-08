@@ -22,7 +22,7 @@ add_executable(test_maza_lwma maza_lwma_tests.cpp)
 target_link_libraries(test_maza_lwma PRIVATE core_interface bitcoin_node)
 add_test(NAME maza_lwma COMMAND test_maza_lwma)
 
-add_executable(test_maza_pow_validation maza_pow_validation_tests.cpp ../maza_pow_validation.cpp)
+add_executable(test_maza_pow_validation maza_pow_validation_tests.cpp)
 target_link_libraries(test_maza_pow_validation PRIVATE core_interface bitcoin_node maza_minotaur)
 add_test(NAME maza_pow_validation COMMAND test_maza_pow_validation)
 
@@ -34,8 +34,8 @@ add_executable(test_maza_hive_age maza_hive_age_tests.cpp)
 target_link_libraries(test_maza_hive_age PRIVATE core_interface)
 add_test(NAME maza_hive_age COMMAND test_maza_hive_age)
 
-add_executable(test_maza_hive_proof_decode maza_hive_proof_decode_tests.cpp maza_hive_proof_decode.cpp)
-target_link_libraries(test_maza_hive_proof_decode PRIVATE core_interface)
+add_executable(test_maza_hive_proof_decode maza_hive_proof_decode_tests.cpp)
+target_link_libraries(test_maza_hive_proof_decode PRIVATE core_interface bitcoin_common)
 add_test(NAME maza_hive_proof_decode COMMAND test_maza_hive_proof_decode)
 
 add_executable(test_maza_hive_bct_lookup maza_hive_bct_lookup_tests.cpp)
@@ -58,7 +58,7 @@ add_executable(test_maza_hive_challenge maza_hive_challenge_tests.cpp)
 target_link_libraries(test_maza_hive_challenge PRIVATE core_interface bitcoin_common)
 add_test(NAME maza_hive_challenge COMMAND test_maza_hive_challenge)
 
-add_executable(test_maza_hive_signature maza_hive_signature_tests.cpp maza_hive_proof_decode.cpp)
+add_executable(test_maza_hive_signature maza_hive_signature_tests.cpp)
 target_link_libraries(test_maza_hive_signature PRIVATE core_interface bitcoin_common)
 add_test(NAME maza_hive_signature COMMAND test_maza_hive_signature)
 
@@ -82,23 +82,23 @@ add_executable(test_maza_hive_chainwork maza_hive_chainwork_tests.cpp ../consens
 target_link_libraries(test_maza_hive_chainwork PRIVATE core_interface bitcoin_node)
 add_test(NAME maza_hive_chainwork COMMAND test_maza_hive_chainwork)
 
-add_executable(test_maza_hive_block_gate maza_hive_block_gate_tests.cpp maza_hive_proof_decode.cpp ../consensus/maza_hive_sma.cpp)
+add_executable(test_maza_hive_block_gate maza_hive_block_gate_tests.cpp ../consensus/maza_hive_sma.cpp)
 target_link_libraries(test_maza_hive_block_gate PRIVATE core_interface bitcoin_common maza_minotaur)
 add_test(NAME maza_hive_block_gate COMMAND test_maza_hive_block_gate)
 
-add_executable(test_maza_versionbits_replay maza_versionbits_replay_tests.cpp maza_versionbits_replay.cpp)
-target_link_libraries(test_maza_versionbits_replay PRIVATE core_interface)
+add_executable(test_maza_versionbits_replay maza_versionbits_replay_tests.cpp)
+target_link_libraries(test_maza_versionbits_replay PRIVATE core_interface bitcoin_common)
 add_test(NAME maza_versionbits_replay COMMAND test_maza_versionbits_replay)
 
 if(UNIX)
-  add_executable(maza-archive-pow maza_archive_pow.cpp maza_versionbits_replay.cpp ../maza_pow_validation.cpp)
+  add_executable(maza-archive-pow maza_archive_pow.cpp)
   target_link_libraries(maza-archive-pow PRIVATE core_interface bitcoin_node maza_minotaur)
   if(Python3_Interpreter_FOUND)
     add_test(NAME maza_archive_pow COMMAND "${Python3_EXECUTABLE}" -B
       "${PROJECT_SOURCE_DIR}/test/maza_archive_pow_tests.py" $<TARGET_FILE:maza-archive-pow>)
   endif()
-  add_executable(maza-deployment-report maza_deployment_report.cpp maza_versionbits_replay.cpp)
-  target_link_libraries(maza-deployment-report PRIVATE core_interface)
+  add_executable(maza-deployment-report maza_deployment_report.cpp)
+  target_link_libraries(maza-deployment-report PRIVATE core_interface bitcoin_common)
   if(Python3_Interpreter_FOUND)
     add_test(NAME maza_deployment_report COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/maza_deployment_report_test.py" $<TARGET_FILE:maza-deployment-report>)
@@ -113,7 +113,7 @@ add_executable(test_maza_script_execution maza_script_execution_tests.cpp)
 target_link_libraries(test_maza_script_execution PRIVATE core_interface bitcoin_common)
 add_test(NAME maza_script_execution COMMAND test_maza_script_execution)
 
-add_executable(test_maza_branch_rules maza_branch_rules_tests.cpp maza_versionbits_replay.cpp)
+add_executable(test_maza_branch_rules maza_branch_rules_tests.cpp)
 target_link_libraries(test_maza_branch_rules PRIVATE core_interface bitcoin_common)
 add_test(NAME maza_branch_rules COMMAND test_maza_branch_rules)
 

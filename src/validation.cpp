@@ -36,6 +36,7 @@
 #include <policy/rbf.h>
 #include <policy/settings.h>
 #include <policy/truc_policy.h>
+#include <maza_pow_validation.h>
 #include <pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -792,7 +793,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     // Alias what we need out of ws
     TxValidationState& state = ws.m_state;
 
-    if (!CheckTransaction(tx, state)) {
+    if (!CheckTransaction(tx, state, m_active_chainstate.m_chainman.GetConsensus().max_money)) {
         return false; // state filled in by CheckTransaction
     }
 
@@ -886,7 +887,8 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     }
 
     // The mempool holds txs for the next block, so pass height+1 to CheckTxInputs
-    if (!Consensus::CheckTxInputs(tx, state, m_view, m_active_chainstate.m_chain.Height() + 1, ws.m_base_fees)) {
+    if (!Consensus::CheckTxInputs(tx, state, m_view, m_active_chainstate.m_chain.Height() + 1, ws.m_base_fees,
+                                  m_active_chainstate.m_chainman.GetConsensus().max_money)) {
         return false; // state filled in by CheckTxInputs
     }
 
@@ -2308,6 +2310,7 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
 
     const auto time_start{SteadyClock::now()};
     const CChainParams& params{m_chainman.GetParams()};
+    const Consensus::Params& consensusParams{params.GetConsensus()};
 
     // Check it again in case a previous version let a bad block in
     // NOTE: We don't currently (re-)invoke ContextualCheckBlock() or
@@ -2536,7 +2539,7 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
         {
             CAmount txfee = 0;
             TxValidationState tx_state;
-            if (!Consensus::CheckTxInputs(tx, tx_state, view, pindex->nHeight, txfee)) {
+            if (!Consensus::CheckTxInputs(tx, tx_state, view, pindex->nHeight, txfee, consensusParams.max_money)) {
                 // Any transaction validation failure in ConnectBlock is a block consensus failure
                 state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
                               tx_state.GetRejectReason(),
@@ -2544,7 +2547,7 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
                 break;
             }
             nFees += txfee;
-            if (!MoneyRange(nFees)) {
+            if (nFees < 0 || nFees > consensusParams.max_money) {
                 state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-txns-accumulated-fee-outofrange",
                               "accumulated fee in the block out of range");
                 break;
@@ -2612,9 +2615,10 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
              Ticks<MillisecondsDouble>(m_chainman.time_connect) / m_chainman.num_blocks_total);
 
     CAmount blockReward = nFees + GetBlockSubsidy(pindex->nHeight, params.GetConsensus());
-    if (block.vtx[0]->GetValueOut() > blockReward && state.IsValid()) {
+    const CAmount cb_value_out = block.vtx[0]->GetValueOut(params.GetConsensus().max_money);
+    if (cb_value_out > blockReward && state.IsValid()) {
         state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-amount",
-                      strprintf("coinbase pays too much (actual=%d vs limit=%d)", block.vtx[0]->GetValueOut(), blockReward));
+                      strprintf("coinbase pays too much (actual=%d vs limit=%d)", cb_value_out, blockReward));
     }
     if (control) {
         auto parallel_result = control->Complete();
@@ -3841,6 +3845,21 @@ void ChainstateManager::ReceivedBlockTransactions(const CBlock& block, CBlockInd
 
 static bool CheckBlockHeader(const CBlockHeader& block, BlockValidationState& state, const Consensus::Params& consensusParams, bool fCheckPOW = true)
 {
+    if (fCheckPOW && consensusParams.maza.enabled) {
+        // Maza public chains verify the legacy independent proof hash, not
+        // double-SHA256 of the block hash. Hive marker candidates need the
+        // Hive block gate (P0-2e), which is not wired into the live path yet:
+        // fail closed rather than accept an unchecked proof.
+        switch (maza::CheckLiveHeaderProof(block, consensusParams)) {
+        case maza::LiveProofStatus::VALID:
+            return true;
+        case maza::LiveProofStatus::HIVE_PENDING:
+            return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "hive-gate-unwired",
+                                 "Hive marker block proof is not yet validated by the live path");
+        case maza::LiveProofStatus::INVALID:
+            return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "high-hash", "proof of work failed");
+        }
+    }
     // Check proof of work matches claimed amount
     if (fCheckPOW && !CheckProofOfWork(block.GetHash(), block.nBits, consensusParams))
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "high-hash", "proof of work failed");
@@ -3972,7 +3991,7 @@ bool CheckBlock(const CBlock& block, BlockValidationState& state, const Consensu
     // Must check for duplicate inputs (see CVE-2018-17144)
     for (const auto& tx : block.vtx) {
         TxValidationState tx_state;
-        if (!CheckTransaction(*tx, tx_state)) {
+        if (!CheckTransaction(*tx, tx_state, consensusParams.max_money)) {
             // CheckBlock() does context-free validation checks. The only
             // possible failures are consensus failures.
             assert(tx_state.GetResult() == TxValidationResult::TX_CONSENSUS);
@@ -4034,6 +4053,13 @@ void ChainstateManager::GenerateCoinbaseCommitment(CBlock& block, const CBlockIn
 
 bool HasValidProofOfWork(std::span<const CBlockHeader> headers, const Consensus::Params& consensusParams)
 {
+    if (consensusParams.maza.enabled) {
+        // Heuristic presync filter only: HIVE_PENDING is tolerated here because
+        // the authoritative per-header check (CheckBlockHeader) fails closed
+        // on Hive markers until the Hive gate is wired (P0-2e).
+        return std::ranges::all_of(headers,
+                                   [&](const auto& header) { return maza::CheckLiveHeaderProof(header, consensusParams) != maza::LiveProofStatus::INVALID; });
+    }
     return std::ranges::all_of(headers,
                                [&](const auto& header) { return CheckProofOfWork(header.GetHash(), header.nBits, consensusParams); });
 }

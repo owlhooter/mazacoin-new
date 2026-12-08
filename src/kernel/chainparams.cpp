@@ -127,6 +127,11 @@ public:
         consensus = {};
         consensus.nSubsidyHalvingInterval = 950000;
         consensus.maza_subsidy_reduction_height = mainnet ? 100000 : 10;
+        // Legacy Maza 0.16.4 src/amount.h:27: the consensus money cap is the
+        // 2.4B supply, not the upstream 21M. Without this the live path
+        // rejects real mainnet blocks (first seen: height 500428 output
+        // 26,646,229.20755 Maza in tx e0abf9f4... as bad-txns-vout-toolarge).
+        consensus.max_money = 2'400'000'000 * COIN;
         consensus.BIP34Height = mainnet ? 1 : 100;
         consensus.BIP34Hash = mainnet
             ? uint256{"000000003302fe58f139f1d45f3a0a67601d39e63b82bc4918f48b8cd5df6ab0"}

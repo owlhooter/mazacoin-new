@@ -17,6 +17,41 @@
 unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHeader *pblock, const Consensus::Params& params)
 {
     assert(pindexLast != nullptr);
+
+    // Maza public chains dispatch to the legacy retarget algorithms instead of
+    // the upstream interval rules. The retarget-era boundary is the MinotaurX
+    // activation, audit-pinned as hive_activation_height (last DGW block;
+    // its child is the first LWMA block): stream evidence at 2128895 (0x1a024e39,
+    // DGW) -> 2128896 (0x1e0fffff, LWMA limit). pow_fork_time drives only the
+    // proof-hash switch inside LegacyHeaderPoWHash, not the retarget era. Hive
+    // marker candidates use the Hive SMA difficulty, which is wired together
+    // with the Hive block gate (P0-2e); until then their expectation mismatches
+    // nBits and the exact-nBits check in ContextualCheckBlockHeader fails closed.
+    if (params.maza.enabled) {
+        const bool testnet{params.fPowAllowMinDifficultyBlocks};
+        if (pindexLast->nHeight + 1 > params.maza.hive_activation_height) {
+            const uint32_t algorithm{(static_cast<uint32_t>(pblock->nVersion) >> 16) & 0xffU};
+            if (algorithm > 1) {
+                // Unknown post-fork algorithm: return the legacy maximum so
+                // the exact-nBits check rejects the header.
+                return UintToArith256(params.maza.max_pow_target).GetCompact();
+            }
+            return maza::GetNextWorkRequiredLWMA(pindexLast, pblock->GetBlockTime(),
+                                                 algorithm == 0 ? maza::LWMAAlgorithm::SHA256D : maza::LWMAAlgorithm::MINOTAURX,
+                                                 testnet);
+        }
+        return maza::GetNextWorkRequiredSHA256(pindexLast, pblock->GetBlockTime(),
+                                               maza::SHA256DifficultyParams{
+                                             .pow_limit = params.powLimit,
+                                             .starting_target = params.maza.starting_target,
+                                             .target_spacing = params.nPowTargetSpacing,
+                                             .target_timespan = params.nPowTargetTimespan,
+                                             .dgw_height = params.maza.dgw_height,
+                                             .allow_min_difficulty = params.fPowAllowMinDifficultyBlocks,
+                                             .no_retargeting = params.fPowNoRetargeting,
+                                         });
+    }
+
     unsigned int nProofOfWorkLimit = UintToArith256(params.powLimit).GetCompact();
 
     // Only change once per difficulty adjustment interval
@@ -91,6 +126,12 @@ unsigned int CalculateNextWorkRequired(const CBlockIndex* pindexLast, int64_t nF
 // or decrease beyond the permitted limits.
 bool PermittedDifficultyTransition(const Consensus::Params& params, int64_t height, uint32_t old_nbits, uint32_t new_nbits)
 {
+    // Maza's own retarget algorithms (DGW, LWMA, Hive SMA) carry no upstream
+    // 4x transition constraint; the per-block exact-nBits check against the
+    // Maza retarget functions in ContextualCheckBlockHeader is authoritative
+    // and is audit-validated over the full history through 4510303.
+    if (params.maza.enabled) return true;
+
     if (params.fPowAllowMinDifficultyBlocks) return true;
 
     if (height % params.DifficultyAdjustmentInterval() == 0) {

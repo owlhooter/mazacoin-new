@@ -21,7 +21,7 @@ int main()
         for (auto value : values) mut.vout.emplace_back(value, CScript{});
         CTransaction tx{mut};
         TxValidationState state;
-        const bool bitcoin_ok{CheckTransaction(tx, state)};
+        const bool bitcoin_ok{CheckTransaction(tx, state, MAX_MONEY)};
         if (maza::CheckArchivedOutputAmounts(tx.vout) != expected || bitcoin_ok != bitcoin_reject.empty() ||
             state.GetRejectReason() != bitcoin_reject) {
             std::fprintf(stderr, "wrong output range decision, first value %lld, Bitcoin reason: %s\n",

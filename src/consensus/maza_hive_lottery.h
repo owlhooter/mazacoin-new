@@ -1,6 +1,6 @@
 // Distributed under the MIT software license, see COPYING.
-#ifndef BITCOIN_TEST_UTIL_MAZA_HIVE_LOTTERY_H
-#define BITCOIN_TEST_UTIL_MAZA_HIVE_LOTTERY_H
+#ifndef BITCOIN_CONSENSUS_MAZA_HIVE_LOTTERY_H
+#define BITCOIN_CONSENSUS_MAZA_HIVE_LOTTERY_H
 
 #include <arith_uint256.h>
 #include <crypto/maza_minotaur.h>
@@ -12,7 +12,7 @@
 #include <span>
 #include <string>
 
-namespace maza::test {
+namespace maza {
 // Only the legacy lottery input and hash; the caller assembles the challenge
 // and owns proof decoding and the txid canonicalization gate.
 inline arith_uint256 LotteryHash(const std::string& challenge, const std::string& txid_text, uint32_t nonce)
@@ -27,5 +27,5 @@ inline bool LotteryPass(const arith_uint256& hash, uint32_t parent_bits)
 {
     return hash < arith_uint256{}.SetCompact(parent_bits);
 }
-} // namespace maza::test
-#endif // BITCOIN_TEST_UTIL_MAZA_HIVE_LOTTERY_H
+} // namespace maza
+#endif // BITCOIN_CONSENSUS_MAZA_HIVE_LOTTERY_H

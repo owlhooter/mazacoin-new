@@ -1,8 +1,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://opensource.org/license/mit/.
 
-#ifndef BITCOIN_TEST_UTIL_MAZA_HIVE_BCT_LOOKUP_H
-#define BITCOIN_TEST_UTIL_MAZA_HIVE_BCT_LOOKUP_H
+#ifndef BITCOIN_CONSENSUS_MAZA_HIVE_BCT_LOOKUP_H
+#define BITCOIN_CONSENSUS_MAZA_HIVE_BCT_LOOKUP_H
 
 #include <primitives/transaction.h>
 
@@ -11,7 +11,7 @@
 #include <optional>
 #include <vector>
 
-namespace maza::test {
+namespace maza {
 struct BranchBlock {
     int height;
     const BranchBlock* prev;
@@ -124,6 +124,6 @@ inline BctResult LookupBct(const BctRequest& request, const BranchBlock& parent,
     if (bct.height != request.claimed_height) return {BctStatus::WRONG_HEIGHT, transaction != nullptr};
     return {BctStatus::FOUND, transaction != nullptr, bct};
 }
-} // namespace maza::test
+} // namespace maza
 
-#endif // BITCOIN_TEST_UTIL_MAZA_HIVE_BCT_LOOKUP_H
+#endif // BITCOIN_CONSENSUS_MAZA_HIVE_BCT_LOOKUP_H

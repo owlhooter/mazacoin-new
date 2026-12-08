@@ -16,6 +16,7 @@
 #include <kernel/messagestartchars.h>
 #include <kernel/notifications_interface.h>
 #include <kernel/types.h>
+#include <maza_pow_validation.h>
 #include <pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -145,7 +146,25 @@ bool BlockTreeDB::LoadBlockIndexGuts(const Consensus::Params& consensusParams, s
                 pindexNew->nStatus        = diskindex.nStatus;
                 pindexNew->nTx            = diskindex.nTx;
 
-                if (!CheckProofOfWork(pindexNew->GetBlockHash(), pindexNew->nBits, consensusParams)) {
+                bool pow_ok{false};
+                if (consensusParams.maza.enabled) {
+                    // Reconstruct the 80-byte header from index fields for the
+                    // legacy independent proof. Hive markers cannot be proven
+                    // here (their gate needs block/BCT context); they stay
+                    // trusted from initial validation, as upstream trusts
+                    // previously validated indexes.
+                    CBlockHeader header;
+                    header.nVersion = pindexNew->nVersion;
+                    header.hashPrevBlock = pindexNew->pprev ? pindexNew->pprev->GetBlockHash() : uint256{};
+                    header.hashMerkleRoot = pindexNew->hashMerkleRoot;
+                    header.nTime = pindexNew->nTime;
+                    header.nBits = pindexNew->nBits;
+                    header.nNonce = pindexNew->nNonce;
+                    pow_ok = maza::CheckLiveHeaderProof(header, consensusParams) != maza::LiveProofStatus::INVALID;
+                } else {
+                    pow_ok = CheckProofOfWork(pindexNew->GetBlockHash(), pindexNew->nBits, consensusParams);
+                }
+                if (!pow_ok) {
                     LogError("%s: CheckProofOfWork failed: %s\n", __func__, pindexNew->ToString());
                     return false;
                 }
@@ -1068,7 +1087,13 @@ bool BlockManager::ReadBlock(CBlock& block, const FlatFilePos& pos, const std::o
     const auto block_hash{block.GetHash()};
 
     // Check the header
-    if (!CheckProofOfWork(block_hash, block.nBits, GetConsensus())) {
+    bool pow_ok{false};
+    if (GetConsensus().maza.enabled) {
+        pow_ok = maza::CheckLiveHeaderProof(block, GetConsensus()) != maza::LiveProofStatus::INVALID;
+    } else {
+        pow_ok = CheckProofOfWork(block_hash, block.nBits, GetConsensus());
+    }
+    if (!pow_ok) {
         LogError("Errors in block header at %s while reading block", pos.ToString());
         return false;
     }

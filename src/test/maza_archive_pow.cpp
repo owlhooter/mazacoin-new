@@ -2,7 +2,7 @@
 #include <chain.h>
 #include <maza_pow_validation.h>
 #include <streams.h>
-#include <test/maza_versionbits_replay.h>
+#include <consensus/maza_versionbits_replay.h>
 #include <util/chaintype.h>
 
 #include <array>
@@ -13,7 +13,6 @@
 
 namespace {
 using namespace maza;
-using namespace maza::test;
 
 const char* Describe(HeaderPoWResult result)
 {

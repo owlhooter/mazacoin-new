@@ -29,7 +29,11 @@ class MazaRegtestSmoke(unittest.TestCase):
                 with open(Path(directory) / "console.log", "w+", encoding="utf-8") as log:
                     process = subprocess.Popen(
                         [DAEMON, f"-datadir={directory}", f"-chain={chain}", "-networkactive=0", "-listen=0",
-                         "-dnsseed=0", "-connect=0", "-natpmp=0", "-listenonion=0", "-printtoconsole"],
+                         "-dnsseed=0", "-connect=0", "-natpmp=0", "-listenonion=0",
+                         # -server=0: the launch probe needs no RPC, and binding the
+                         # default RPC port would clash with any concurrently running
+                         # Maza node on this host (e.g. a long-lived acceptance sync).
+                         "-server=0", "-printtoconsole"],
                         stdout=log, stderr=log,
                     )
                     try:

@@ -1,13 +1,13 @@
 // Distributed under the MIT software license, see COPYING.
-#ifndef BITCOIN_TEST_UTIL_MAZA_HIVE_CHALLENGE_H
-#define BITCOIN_TEST_UTIL_MAZA_HIVE_CHALLENGE_H
+#ifndef BITCOIN_CONSENSUS_MAZA_HIVE_CHALLENGE_H
+#define BITCOIN_CONSENSUS_MAZA_HIVE_CHALLENGE_H
 
 #include <chain.h>
 
 #include <optional>
 #include <string>
 
-namespace maza::test {
+namespace maza {
 /** Build the legacy Hive challenge from validated candidate-parent ancestry.
  * A genesis boundary is normal; missing ancestry needed for a sample is not. */
 inline std::optional<std::string> HiveChallenge(const CBlockIndex& parent)
@@ -28,6 +28,6 @@ inline std::optional<std::string> HiveChallenge(const CBlockIndex& parent)
     }
     return challenge;
 }
-} // namespace maza::test
+} // namespace maza
 
-#endif // BITCOIN_TEST_UTIL_MAZA_HIVE_CHALLENGE_H
+#endif // BITCOIN_CONSENSUS_MAZA_HIVE_CHALLENGE_H

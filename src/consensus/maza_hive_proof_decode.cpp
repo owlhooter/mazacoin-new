@@ -1,13 +1,13 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
-#include <test/maza_hive_proof_decode.h>
+#include <consensus/maza_hive_proof_decode.h>
 
 #include <crypto/common.h>
 
 #include <algorithm>
 #include <cstdlib>
 
-namespace maza::test {
+namespace maza {
 namespace {
 // Legacy script.h defines OP_BEE; it is not an upstream Bitcoin opcode.
 constexpr unsigned char OP_BEE_BYTE{0xbe};
@@ -42,4 +42,4 @@ std::optional<HiveProofFields> DecodeHiveProofScript(std::span<const unsigned ch
     std::ranges::copy(script.subspan<79, 65>(), result.compact_signature.begin());
     return result;
 }
-} // namespace maza::test
+} // namespace maza

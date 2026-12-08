@@ -167,7 +167,8 @@ int64_t GetTransactionSigOpCost(const CTransaction& tx, const CCoinsViewCache& i
     return nSigOps;
 }
 
-bool Consensus::CheckTxInputs(const CTransaction& tx, TxValidationState& state, const CCoinsViewCache& inputs, int nSpendHeight, CAmount& txfee)
+bool Consensus::CheckTxInputs(const CTransaction& tx, TxValidationState& state, const CCoinsViewCache& inputs, int nSpendHeight, CAmount& txfee,
+                              CAmount max_money)
 {
     // are the actual inputs available?
     if (!inputs.HaveInputs(tx)) {
@@ -189,16 +190,16 @@ bool Consensus::CheckTxInputs(const CTransaction& tx, TxValidationState& state, 
 
         // Check for negative or overflow input values
         nValueIn += coin.out.nValue;
-        if (!MoneyRange(coin.out.nValue) || !MoneyRange(nValueIn)) {
+        if (coin.out.nValue < 0 || coin.out.nValue > max_money || nValueIn < 0 || nValueIn > max_money) {
             return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-inputvalues-outofrange");
         }
     }
 
-    // `tx.GetValueOut()` won't throw in validation paths because output-range checks run first
+    // `tx.GetValueOut(max_money)` won't throw in validation paths because output-range checks run first
     // (`bad-txns-vout-negative`, `bad-txns-vout-toolarge`, `bad-txns-txouttotal-toolarge`):
     // * `MemPoolAccept::PreChecks`: `CheckTransaction()` is called before this method;
     // * `Chainstate::ConnectBlock`: `CheckTransaction()` is called via `CheckBlock()` before this method.
-    const CAmount value_out = tx.GetValueOut();
+    const CAmount value_out = tx.GetValueOut(max_money);
     if (nValueIn < value_out) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-in-belowout",
             strprintf("value in (%s) < value out (%s)", FormatMoney(nValueIn), FormatMoney(value_out)));
@@ -206,7 +207,7 @@ bool Consensus::CheckTxInputs(const CTransaction& tx, TxValidationState& state, 
 
     // Tally transaction fees
     const CAmount txfee_aux = nValueIn - value_out;
-    if (!MoneyRange(txfee_aux)) {
+    if (txfee_aux < 0 || txfee_aux > max_money) {
         // Unreachable, given the following preconditions:
         // * `value_out` comes from `tx.GetValueOut()`, which throws unless `MoneyRange(value_out)` and asserts `MoneyRange(nValueOut)` on return.
         // * `MoneyRange(nValueIn)` was enforced in the input loop.

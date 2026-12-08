@@ -3468,9 +3468,6 @@ void Discover()
 
 void CConnman::SetNetworkActive(bool active)
 {
-    if (m_params.GetConsensus().maza_subsidy_reduction_height) {
-        active = false;
-    }
     LogInfo("%s: %s\n", __func__, active);
 
     if (fNetworkActive == active) {

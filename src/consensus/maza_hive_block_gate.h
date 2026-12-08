@@ -1,6 +1,6 @@
 // Distributed under the MIT software license, see COPYING.
-#ifndef BITCOIN_TEST_UTIL_MAZA_HIVE_BLOCK_GATE_H
-#define BITCOIN_TEST_UTIL_MAZA_HIVE_BLOCK_GATE_H
+#ifndef BITCOIN_CONSENSUS_MAZA_HIVE_BLOCK_GATE_H
+#define BITCOIN_CONSENSUS_MAZA_HIVE_BLOCK_GATE_H
 
 // The reviewed offline block-aware Hive gate for one externally identified
 // candidate, assembled from the port's tested gate components in the order the
@@ -16,30 +16,24 @@
 // include <test/maza_hive_signature_tests.cpp> separately in any TU of an
 // executable that includes this header (the renamed main collides at link
 // time otherwise).
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-function"
-#define main maza_hive_signature_fixture_main
-#include <test/maza_hive_signature_tests.cpp>
-#undef main
-#pragma GCC diagnostic pop
-
 #include <chain.h>
 #include <consensus/maza_hive_age.h>
+#include <consensus/maza_hive_binding.h>
 #include <consensus/maza_hive_sma.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
-#include <test/util/maza_hive_bct_lookup.h>
-#include <test/util/maza_hive_bee_count.h>
-#include <test/util/maza_hive_challenge.h>
-#include <test/util/maza_hive_lottery.h>
-#include <test/util/maza_hive_streak.h>
+#include <consensus/maza_hive_bct_lookup.h>
+#include <consensus/maza_hive_bee_count.h>
+#include <consensus/maza_hive_challenge.h>
+#include <consensus/maza_hive_lottery.h>
+#include <consensus/maza_hive_streak.h>
 
 #include <attributes.h>
 
 #include <cstdint>
 #include <optional>
 
-namespace maza::test {
+namespace maza {
 
 struct HiveGateParams {
     HiveProofNetwork network;
@@ -167,6 +161,6 @@ inline HiveGateResult CheckArchivedHiveGate(const CBlock& block, const CBlockInd
     return {HiveGateStatus::ACCEPT, found.deep_drill};
 }
 
-} // namespace maza::test
+} // namespace maza
 
-#endif // BITCOIN_TEST_UTIL_MAZA_HIVE_BLOCK_GATE_H
+#endif // BITCOIN_CONSENSUS_MAZA_HIVE_BLOCK_GATE_H

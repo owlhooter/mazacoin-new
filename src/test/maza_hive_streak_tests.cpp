@@ -1,12 +1,12 @@
 // Distributed under the MIT software license, see COPYING.
-#include <test/util/maza_hive_streak.h>
+#include <consensus/maza_hive_streak.h>
 
 #include <array>
 #include <cstdio>
 
 int main()
 {
-    using maza::test::HiveStreakAllowsChild;
+    using maza::HiveStreakAllowsChild;
     std::array<CBlockIndex, 5> chain{};
     for (int i = 0; i < 5; ++i) {
         chain[i].nHeight = i;

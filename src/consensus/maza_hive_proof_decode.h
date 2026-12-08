@@ -1,7 +1,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
-#ifndef BITCOIN_TEST_MAZA_HIVE_PROOF_DECODE_H
-#define BITCOIN_TEST_MAZA_HIVE_PROOF_DECODE_H
+#ifndef BITCOIN_CONSENSUS_MAZA_HIVE_PROOF_DECODE_H
+#define BITCOIN_CONSENSUS_MAZA_HIVE_PROOF_DECODE_H
 
 #include <array>
 #include <cstdint>
@@ -9,7 +9,7 @@
 #include <span>
 #include <string>
 
-namespace maza::test {
+namespace maza {
 enum class HiveProofNetwork { MAINNET, TESTNET, REGTEST };
 
 struct HiveProofFields {
@@ -25,6 +25,6 @@ struct HiveProofFields {
  * or proof. candidate_height is the height of the containing block (not its parent).
  */
 std::optional<HiveProofFields> DecodeHiveProofScript(std::span<const unsigned char> script, uint32_t candidate_height, HiveProofNetwork network);
-} // namespace maza::test
+} // namespace maza
 
-#endif // BITCOIN_TEST_MAZA_HIVE_PROOF_DECODE_H
+#endif // BITCOIN_CONSENSUS_MAZA_HIVE_PROOF_DECODE_H
