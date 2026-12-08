@@ -123,7 +123,7 @@ public:
         }
         const bool mainnet{chain == ChainType::MAIN};
         m_chain_type = chain;
-        m_maza_taproot_signalling_start = 1827532800; // 2027-11-30 00:00:00 UTC
+        m_maza_taproot_signalling_start = 1807142400; // 2027-04-08 00:00:00 UTC (operator: 4 months out)
         consensus = {};
         consensus.nSubsidyHalvingInterval = 950000;
         consensus.maza_subsidy_reduction_height = mainnet ? 100000 : 10;
