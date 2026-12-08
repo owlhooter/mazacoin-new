@@ -2350,10 +2350,14 @@ static bool CheckLiveHiveGate(const CBlock& block, const CBlockIndex& index,
     // above by the window check). LookupBct walks .prev to the claim.
     std::deque<maza::BranchBlock> branch;
     const int drill_floor{std::min(pindexPrev->nHeight, static_cast<int>(proof->claimed_bct_height))};
-    maza::BranchBlock* prev_bb{nullptr};
+    // Build parent-first, then link each element's prev to the next-LOWER
+    // element: LookupBct walks parent.prev downward to the claimed height.
+    // (Deque element references are stable across push_back.)
     for (const CBlockIndex* p{pindexPrev}; p && p->nHeight >= drill_floor; p = p->pprev) {
-        branch.emplace_back(maza::BranchBlock{p->nHeight, prev_bb});
-        prev_bb = &branch.back();
+        branch.emplace_back(maza::BranchBlock{p->nHeight, nullptr});
+    }
+    for (size_t i{0}; i + 1 < branch.size(); ++i) {
+        branch[i].prev = &branch[i + 1];
     }
 
     const auto read_active{[&](const uint256& txid, unsigned int out) -> std::optional<maza::ActiveCoin> {
