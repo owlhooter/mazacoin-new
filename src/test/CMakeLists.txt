@@ -74,15 +74,15 @@ add_executable(test_maza_hive_streak maza_hive_streak_tests.cpp)
 target_link_libraries(test_maza_hive_streak PRIVATE core_interface bitcoin_common)
 add_test(NAME maza_hive_streak COMMAND test_maza_hive_streak)
 
-add_executable(test_maza_hive_sma maza_hive_sma_tests.cpp ../consensus/maza_hive_sma.cpp)
-target_link_libraries(test_maza_hive_sma PRIVATE core_interface bitcoin_node)
+add_executable(test_maza_hive_sma maza_hive_sma_tests.cpp)
+target_link_libraries(test_maza_hive_sma PRIVATE core_interface bitcoin_common bitcoin_node)
 add_test(NAME maza_hive_sma COMMAND test_maza_hive_sma)
 
 add_executable(test_maza_hive_chainwork maza_hive_chainwork_tests.cpp ../consensus/maza_hive_chainwork.cpp)
 target_link_libraries(test_maza_hive_chainwork PRIVATE core_interface bitcoin_node)
 add_test(NAME maza_hive_chainwork COMMAND test_maza_hive_chainwork)
 
-add_executable(test_maza_hive_block_gate maza_hive_block_gate_tests.cpp ../consensus/maza_hive_sma.cpp)
+add_executable(test_maza_hive_block_gate maza_hive_block_gate_tests.cpp)
 target_link_libraries(test_maza_hive_block_gate PRIVATE core_interface bitcoin_common maza_minotaur)
 add_test(NAME maza_hive_block_gate COMMAND test_maza_hive_block_gate)
 

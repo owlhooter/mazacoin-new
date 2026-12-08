@@ -67,6 +67,27 @@ void CheckMazaChain(ChainType type, const uint256& expected_hash, const MessageS
     Check(consensus.maza.min_hive_weight == 2 && consensus.maza.max_pow_weight == 5, "Hive weight bounds");
     Check(consensus.maza.hive_activation_height == (type == ChainType::MAIN ? 2128895 : 630580),
           "audit-pinned Hive weighting activation height");
+    // Live Hive block-gate parameters (P0-2e), pinned from legacy 0.16.4.
+    Check(HexStr(consensus.maza.hive_gate.bee_creation_script) ==
+              (type == ChainType::MAIN ? "76a914365f0c7a256dfaa12a5db732587a67c6c2f010f488ac"
+                                       : "76a914802519b33de6c341c7c1ed549213d9b70f853b7d88ac"),
+          "legacy Hive bee-creation script");
+    Check(HexStr(consensus.maza.hive_gate.donation_script) ==
+              (type == ChainType::MAIN ? "a914d98780a6ea5c0ae59b2bda0d028c981cca53481587"
+                                       : "76a9142d06221104ae184ef1027c013add7f314f63d32788ac"),
+          "legacy Hive community donation script");
+    Check(consensus.maza.hive_gate.contribution_factor == 10, "legacy Hive contribution factor");
+    Check(consensus.maza.hive_gate.bee_gestation_hours == (type == ChainType::MAIN ? 30 * 24 : 40) &&
+              consensus.maza.hive_gate.bee_lifespan_hours == (type == ChainType::MAIN ? 30 * 24 * 14 : 48 * 24 * 14),
+          "legacy Hive bee age limits");
+    Check(consensus.maza.hive_gate.bee_min_difficulty == (type != ChainType::MAIN) &&
+              consensus.maza.hive_gate.bee_halving_interval == 950000 &&
+              consensus.maza.hive_gate.bee_cost_factor == 2500 && consensus.maza.hive_gate.bee_min_cost == 10000,
+          "legacy Hive bee cost parameters");
+    Check(consensus.maza.hive_gate.hive_sma_pow_limit ==
+                  uint256{"0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"} &&
+              consensus.maza.hive_gate.hive_sma_window == 36 && consensus.maza.hive_gate.hive_sma_spacing == 2,
+          "legacy Hive SMA parameters");
     Check(consensus.defaultAssumeValid.IsNull() && consensus.nMinimumChainWork.IsNull(), "no trusted history until replay");
     Check(params->GetAvailableSnapshotHeights().empty(), "no AssumeUTXO snapshots until replay");
 }

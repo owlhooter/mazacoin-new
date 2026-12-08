@@ -130,6 +130,27 @@ struct Params {
         double pow_split2{0.0};
         /** First height whose own proof carries the Hive/PoW weighting (audit-pinned port convention). */
         int hive_activation_height{0};
+        /**
+         * Live Hive block-gate network parameters (P0-2e). Scripts are raw
+         * byte vectors to keep this header dependency-light; the live wiring
+         * converts them to CScript. Values are the pinned legacy 0.16.4
+         * network parameters (audit-validated against real markers
+         * 2129674..2140000+ through the promoted block gate).
+         */
+        struct HiveGate {
+            std::vector<unsigned char> bee_creation_script;
+            std::vector<unsigned char> donation_script;
+            int contribution_factor{0};
+            int bee_gestation_hours{0};
+            int bee_lifespan_hours{0};
+            bool bee_min_difficulty{false};
+            int bee_halving_interval{0};
+            CAmount bee_cost_factor{0};
+            CAmount bee_min_cost{0};
+            uint256 hive_sma_pow_limit;
+            uint32_t hive_sma_window{0};
+            uint32_t hive_sma_spacing{0};
+        } hive_gate;
     } maza;
     /**
      * Hashes of blocks that

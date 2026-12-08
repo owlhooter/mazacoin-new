@@ -324,7 +324,7 @@ void TestCoinsView(FuzzedDataProvider& fuzzed_data_provider, CCoinsViewCache& co
                     return;
                 }
                 TxValidationState dummy;
-                if (!CheckTransaction(transaction, dummy)) {
+                if (!CheckTransaction(transaction, dummy, MAX_MONEY)) {
                     // It is not allowed to call CheckTxInputs if CheckTransaction failed
                     return;
                 }

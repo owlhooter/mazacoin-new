@@ -175,6 +175,27 @@ public:
             consensus.maza.pow_split2 = 0.0005;
         }
         consensus.maza.hive_activation_height = mainnet ? 2128895 : 630580;
+        // Live Hive block-gate parameters (P0-2e). Scripts pinned from the
+        // legacy 0.16.4 bee-creation/donation addresses (see
+        // maza_chainparams_tests.cpp CheckHiveAddresses); SMA/age/cost values
+        // are the audit-validated direct-gate parameters for real markers.
+        auto& hive{consensus.maza.hive_gate};
+        consensus.maza.hive_gate.bee_creation_script = ParseHex(mainnet
+            ? "76a914365f0c7a256dfaa12a5db732587a67c6c2f010f488ac"
+            : "76a914802519b33de6c341c7c1ed549213d9b70f853b7d88ac");
+        consensus.maza.hive_gate.donation_script = ParseHex(mainnet
+            ? "a914d98780a6ea5c0ae59b2bda0d028c981cca53481587"
+            : "76a9142d06221104ae184ef1027c013add7f314f63d32788ac");
+        hive.contribution_factor = 10;
+        hive.bee_gestation_hours = mainnet ? 30 * 24 : 40;
+        hive.bee_lifespan_hours = mainnet ? 30 * 24 * 14 : 48 * 24 * 14;
+        hive.bee_min_difficulty = !mainnet;
+        hive.bee_halving_interval = consensus.nSubsidyHalvingInterval;
+        hive.bee_cost_factor = 2500;
+        hive.bee_min_cost = 10000;
+        hive.hive_sma_pow_limit = uint256{"0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
+        hive.hive_sma_window = 36;
+        hive.hive_sma_spacing = 2;
 
         if (mainnet) {
             genesis = CreateMazaGenesisBlock(1390747675, 2091390249, 0x1e0ffff0);

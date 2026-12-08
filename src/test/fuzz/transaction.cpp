@@ -4,6 +4,7 @@
 
 #include <chainparams.h>
 #include <coins.h>
+#include <consensus/amount.h>
 #include <consensus/tx_check.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
@@ -54,7 +55,7 @@ FUZZ_TARGET(transaction, .init = initialize_transaction)
 
     {
         TxValidationState state_with_dupe_check;
-        const bool res{CheckTransaction(tx, state_with_dupe_check)};
+        const bool res{CheckTransaction(tx, state_with_dupe_check, MAX_MONEY)};
         Assert(res == state_with_dupe_check.IsValid());
     }
 

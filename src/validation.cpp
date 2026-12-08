@@ -36,7 +36,10 @@
 #include <policy/rbf.h>
 #include <policy/settings.h>
 #include <policy/truc_policy.h>
+#include <consensus/maza_hive_block_gate.h>
+#include <consensus/maza_hive_coinbase.h>
 #include <maza_pow_validation.h>
+#include <merkleblock.h>
 #include <pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -2295,6 +2298,107 @@ script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
     return flags;
 }
 
+/** Live Hive block gate (P0-2e): the promoted audit-validated block gate fed
+ *  with live views. Runs only for Hive marker candidates (nonce marker) on
+ *  Maza public chains, at the block level where the coinbase proof and both
+ *  lookup views exist, replacing legacy's CheckHiveProof call in
+ *  CheckBlock/ConnectBlock. Pre-activation candidates are rejected by the
+ *  deployment/streak rule inside the gate (the real chain has no marker before
+ *  the MinotaurX activation: first marker 2129674 mainnet). The active reader
+ *  is the parent-state coin view; the disk reader models indexed block I/O and
+ *  partial-Merkle extraction per the LookupBct contract. */
+static bool CheckLiveHiveGate(const CBlock& block, const CBlockIndex& index,
+                              const CCoinsViewCache& view, const ChainstateManager& chainman,
+                              BlockValidationState& state)
+{
+    const CBlockIndex* pindexPrev{Assert(index.pprev)};
+    const Consensus::Params& consensusParams{chainman.GetParams().GetConsensus()};
+    const auto& gate_params{consensusParams.maza.hive_gate};
+
+    maza::HiveGateParams gate{};
+    gate.network = chainman.GetParams().GetChainType() == ChainType::MAIN
+                       ? maza::HiveProofNetwork::MAINNET
+                       : maza::HiveProofNetwork::TESTNET;
+    // first_active_parent_height is the pinned activation parent; the promoted
+    // activation gate proved it equals the legacy MinotaurX BIP9 boundary.
+    gate.first_active_parent_height = consensusParams.maza.hive_activation_height;
+    gate.hive_active = index.nHeight > consensusParams.maza.hive_activation_height;
+    gate.sma = {UintToArith256(gate_params.hive_sma_pow_limit),
+                consensusParams.maza.hive_nonce_marker,
+                gate_params.hive_sma_window, gate_params.hive_sma_spacing};
+    gate.creation = CScript{gate_params.bee_creation_script.begin(), gate_params.bee_creation_script.end()};
+    gate.donation = CScript{gate_params.donation_script.begin(), gate_params.donation_script.end()};
+    gate.contribution_factor = gate_params.contribution_factor;
+    gate.age = {gate_params.bee_gestation_hours, gate_params.bee_lifespan_hours};
+    gate.cost = {gate_params.bee_min_difficulty, gate_params.bee_halving_interval,
+                 gate_params.bee_cost_factor, gate_params.bee_min_cost};
+
+    const auto& coinbase{*Assert(block.vtx.front())};
+    const auto proof{maza::DecodeHiveCoinbase(coinbase, static_cast<uint32_t>(index.nHeight), gate.network)};
+    if (!proof) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-hive-proof", "hive proof decode failed");
+    }
+    // Bound the disk-drill ancestry by the bee-age window: a claimed creation
+    // deeper than gestation+lifespan can never pass the age check.
+    const int64_t max_depth_blocks{static_cast<int64_t>(gate_params.bee_gestation_hours + gate_params.bee_lifespan_hours) * 3600 /
+                                   consensusParams.nPowTargetSpacing};
+    if (static_cast<int64_t>(proof->claimed_bct_height) < pindexPrev->nHeight - max_depth_blocks) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-hive-proof", "hive BCT creation outside bee age window");
+    }
+
+    // BranchBlock ancestry from the parent down to the claimed height (bounded
+    // above by the window check). LookupBct walks .prev to the claim.
+    std::deque<maza::BranchBlock> branch;
+    const int drill_floor{std::min(pindexPrev->nHeight, static_cast<int>(proof->claimed_bct_height))};
+    maza::BranchBlock* prev_bb{nullptr};
+    for (const CBlockIndex* p{pindexPrev}; p && p->nHeight >= drill_floor; p = p->pprev) {
+        branch.emplace_back(maza::BranchBlock{p->nHeight, prev_bb});
+        prev_bb = &branch.back();
+    }
+
+    const auto read_active{[&](const uint256& txid, unsigned int out) -> std::optional<maza::ActiveCoin> {
+        const Coin& coin{view.AccessCoin(COutPoint(Txid::FromUint256(txid), out))};
+        if (coin.IsSpent()) return std::nullopt;
+        return maza::ActiveCoin{coin.out, static_cast<uint32_t>(coin.nHeight)};
+    }};
+    const auto read_disk{[&](const maza::BranchBlock& branch_index, const uint256& txid) -> maza::DiskBlock {
+        maza::DiskBlock result;
+        // Walk the parent ancestry to the claimed height (the BranchBlock
+        // chain covers it; bound the walk the same way).
+        const CBlockIndex* p{pindexPrev};
+        while (p && p->nHeight > branch_index.height) p = p->pprev;
+        if (!p || p->nHeight != branch_index.height) {
+            result.status = maza::DiskStatus::UNREADABLE;
+            return result;
+        }
+        CBlock disk_block;
+        if (!chainman.m_blockman.ReadBlock(disk_block, *p)) {
+            result.status = maza::DiskStatus::UNREADABLE;
+            return result;
+        }
+        result.status = maza::DiskStatus::READ;
+        result.header_merkle_root = disk_block.hashMerkleRoot;
+        CMerkleBlock partial{disk_block, std::set<Txid>{Txid::FromUint256(txid)}};
+        std::vector<Txid> matches;
+        std::vector<unsigned int> positions;
+        result.extracted_merkle_root = partial.txn.ExtractMatches(matches, positions);
+        result.matches.reserve(matches.size());
+        for (const auto& match : matches) result.matches.push_back(match.ToUint256());
+        result.transactions.reserve(disk_block.vtx.size());
+        for (const auto& tx : disk_block.vtx) {
+            result.transactions.push_back({tx->GetHash().ToUint256(), tx->vout});
+        }
+        return result;
+    }};
+
+    const auto outcome{maza::CheckArchivedHiveGate(block, *pindexPrev, branch.front(), gate, read_active, read_disk)};
+    if (outcome.status != maza::HiveGateStatus::ACCEPT) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-hive-proof",
+                             strprintf("hive gate rejected candidate (status %d)", static_cast<int>(outcome.status)));
+    }
+    return true;
+}
+
 
 /** Apply the effects of this block (with given index) on the UTXO set represented by coins.
  *  Validity checks that depend on the UTXO set are also done; ConnectBlock()
@@ -2334,6 +2438,17 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
         }
         LogError("%s: Consensus::CheckBlock: %s\n", __func__, state.ToString());
         return false;
+    }
+
+    // Maza public chains: validate Hive marker candidates against the live
+    // Hive block gate (P0-2e). Legacy enforced its CheckHiveProof where the
+    // block body and UTXO views exist; the header-only path defers here.
+    if (consensusParams.maza.enabled && pindex->pprev &&
+        block.nNonce == consensusParams.maza.hive_nonce_marker) {
+        if (!CheckLiveHiveGate(block, *pindex, view, m_chainman, state)) {
+            LogError("%s: Maza live Hive gate: %s\n", __func__, state.ToString());
+            return false;
+        }
     }
 
     // verify that the view's current state corresponds to the previous block
@@ -2614,7 +2729,14 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
              Ticks<SecondsDouble>(m_chainman.time_connect),
              Ticks<MillisecondsDouble>(m_chainman.time_connect) / m_chainman.num_blocks_total);
 
-    CAmount blockReward = nFees + GetBlockSubsidy(pindex->nHeight, params.GetConsensus());
+    // Maza public chains (audit-pinned legacy rule, ledger replay through
+    // 4510303 + legacy-hive fixture): Hive marker blocks may pay the PoW
+    // subsidy plus a 50% Hive reward, i.e. up to subsidy * 3/2 total.
+    CAmount subsidy{GetBlockSubsidy(pindex->nHeight, params.GetConsensus())};
+    if (params.GetConsensus().maza.enabled && block.nNonce == params.GetConsensus().maza.hive_nonce_marker) {
+        subsidy += subsidy / 2;
+    }
+    CAmount blockReward = nFees + subsidy;
     const CAmount cb_value_out = block.vtx[0]->GetValueOut(params.GetConsensus().max_money);
     if (cb_value_out > blockReward && state.IsValid()) {
         state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-amount",
@@ -3848,14 +3970,15 @@ static bool CheckBlockHeader(const CBlockHeader& block, BlockValidationState& st
     if (fCheckPOW && consensusParams.maza.enabled) {
         // Maza public chains verify the legacy independent proof hash, not
         // double-SHA256 of the block hash. Hive marker candidates need the
-        // Hive block gate (P0-2e), which is not wired into the live path yet:
-        // fail closed rather than accept an unchecked proof.
+        // Hive block gate (P0-2e), which needs the block body (coinbase proof,
+        // BCT lookups) and UTXO/disk views: the header-only path defers the
+        // proof check to the live gate in Chainstate::ConnectBlock, which
+        // fails closed for every Hive marker candidate.
         switch (maza::CheckLiveHeaderProof(block, consensusParams)) {
         case maza::LiveProofStatus::VALID:
             return true;
         case maza::LiveProofStatus::HIVE_PENDING:
-            return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "hive-gate-unwired",
-                                 "Hive marker block proof is not yet validated by the live path");
+            return true; // Deferred to the block-level live Hive gate.
         case maza::LiveProofStatus::INVALID:
             return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "high-hash", "proof of work failed");
         }
@@ -4125,8 +4248,32 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
 
     // Check proof of work
     const Consensus::Params& consensusParams = chainman.GetConsensus();
-    if (block.nBits != GetNextWorkRequired(pindexPrev, &block, consensusParams))
+    // Maza public chains: Hive marker candidates claim the Hive SMA nBits over
+    // the parent branch, not the LWMA/SHA-256 retarget of GetNextWorkRequired.
+    // Their proof itself is body-dependent and enforced fail-closed by the
+    // live Hive block gate in Chainstate::ConnectBlock (P0-2e).
+    const bool hive_candidate{consensusParams.maza.enabled &&
+                              block.nNonce == consensusParams.maza.hive_nonce_marker};
+    if (hive_candidate) {
+        const auto& gate_params{consensusParams.maza.hive_gate};
+        maza::HiveGateParams gate{};
+        gate.network = chainman.GetParams().GetChainType() == ChainType::MAIN
+                           ? maza::HiveProofNetwork::MAINNET
+                           : maza::HiveProofNetwork::TESTNET;
+        gate.first_active_parent_height = consensusParams.maza.hive_activation_height;
+        gate.hive_active = nHeight > consensusParams.maza.hive_activation_height;
+        gate.sma = {UintToArith256(gate_params.hive_sma_pow_limit),
+                    consensusParams.maza.hive_nonce_marker,
+                    gate_params.hive_sma_window, gate_params.hive_sma_spacing};
+        if (gate.hive_active &&
+            block.nBits != maza::GetNextHiveWorkRequiredSMA(pindexPrev, gate.sma, gate.first_active_parent_height)) {
+            return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-diffbits", "incorrect proof of work");
+        }
+        // Inactive (pre-activation) candidates fall through to the body-level
+        // gate, whose deployment/streak rule rejects them.
+    } else if (block.nBits != GetNextWorkRequired(pindexPrev, &block, consensusParams)) {
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-diffbits", "incorrect proof of work");
+    }
 
     // Check timestamp against prev
     if (block.GetBlockTime() <= pindexPrev->GetMedianTimePast())
@@ -4150,6 +4297,20 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
     }
 
     // Reject blocks with outdated version
+    // Maza (legacy-faithful, audit-pinned in consensus/maza_header_context.h):
+    // once MinotaurX is ACTIVE the nVersion field carries the block type, not
+    // version bits: top byte must be 0 and the type nibble (v>>16)&0xff < 2.
+    // Real mainnet block 2128896 (first LWMA block, bits 1e0fffff) carries
+    // nVersion=0x00000000 and is valid on the legacy chain.
+    if (consensusParams.maza.enabled && pindexPrev->nHeight >= consensusParams.maza.hive_activation_height) {
+        const auto bits = static_cast<uint32_t>(block.nVersion);
+        if ((bits & 0xff000000U) != 0)
+            return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, strprintf("bad-version(0x%08x)", block.nVersion),
+                                 strprintf("rejected nVersion=0x%08x block (Maza Minotaur era: version bits are retired)", block.nVersion));
+        if (((bits >> 16) & 0xffU) >= 2)
+            return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, strprintf("bad-version(0x%08x)", block.nVersion),
+                                 strprintf("rejected nVersion=0x%08x block (Maza Minotaur era: unknown block type)", block.nVersion));
+    } else
     if ((block.nVersion < 2 && DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_HEIGHTINCB)) ||
         (block.nVersion < 3 && DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_DERSIG)) ||
         (block.nVersion < 4 && DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_CLTV))) {
@@ -5810,6 +5971,9 @@ util::Result<void> ChainstateManager::PopulateAndValidateSnapshot(
     // that nothing else will be referencing the newly created snapshot_chainstate yet.
     CCoinsViewCache& coins_cache = *WITH_LOCK(::cs_main, return &snapshot_chainstate.CoinsTip());
 
+    // Maza networks carry coins above the Bitcoin MAX_MONEY cap (P0-3), so the
+    // snapshot coin range check must use the active network's max_money.
+    const CAmount snapshot_max_money = GetConsensus().max_money;
     uint256 base_blockhash = metadata.m_base_blockhash;
 
     CBlockIndex* snapshot_start_block = WITH_LOCK(::cs_main, return m_blockman.LookupBlockIndex(base_blockhash));
@@ -5867,7 +6031,10 @@ util::Result<void> ChainstateManager::PopulateAndValidateSnapshot(
                     return util::Error{Untranslated(strprintf("Bad snapshot data after deserializing %d coins",
                               coins_count - coins_left))};
                 }
-                if (!MoneyRange(coin.out.nValue)) {
+                // Maza legacy outputs may exceed the Bitcoin MAX_MONEY supply cap
+                // (P0-3): bound the snapshot check by the network's max_money
+                // instead of the upstream constant.
+                if (coin.out.nValue < 0 || coin.out.nValue > snapshot_max_money) {
                     return util::Error{Untranslated(strprintf("Bad snapshot data after deserializing %d coins - bad tx out value",
                               coins_count - coins_left))};
                 }
