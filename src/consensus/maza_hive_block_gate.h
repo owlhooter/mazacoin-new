@@ -19,6 +19,7 @@
 #include <chain.h>
 #include <consensus/maza_hive_age.h>
 #include <consensus/maza_hive_binding.h>
+#include <consensus/maza_hive_coinbase.h>
 #include <consensus/maza_hive_sma.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -126,7 +127,7 @@ inline HiveGateResult CheckArchivedHiveGate(const CBlock& block, const CBlockInd
         return {HiveGateStatus::LOTTERY_FAILED};
     }
 
-    const Bytes signature{proof->compact_signature.begin(), proof->compact_signature.end()};
+    const std::vector<unsigned char> signature{proof->compact_signature.begin(), proof->compact_signature.end()};
     if (CheckBinding(coinbase.vout[1].scriptPubKey, ChallengeHash(*challenge), signature) != Binding::ACCEPT) {
         return {HiveGateStatus::BAD_SIGNATURE};
     }
