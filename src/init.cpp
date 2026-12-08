@@ -1051,6 +1051,9 @@ bool AppInitParameterInteraction(const ArgsManager& args)
         if (args.GetBoolArg("-reindex-chainstate", false)) {
             return InitError(_("Prune mode is incompatible with -reindex-chainstate. Use full -reindex instead."));
         }
+        if (chainparams.GetConsensus().maza.enabled) {
+            return InitError(_("Prune mode is incompatible with Maza consensus: the Hive block gate drills historical BCT data from full block storage, which pruning deletes. Disable -prune."));
+        }
     }
 
     // If -forcednsseed is set to true, ensure -dnsseed has not been set to false
