@@ -11,6 +11,10 @@
 #include <wallet/wallet.h>
 
 namespace wallet {
+/** Maza: range check bounded by the active network's max_money cap instead of
+ * Bitcoin's MAX_MONEY; see receive.cpp for rationale. */
+bool WalletMoneyRange(CAmount n);
+
 bool InputIsMine(const CWallet& wallet, const CTxIn& txin) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
 
 /** Returns whether all of the inputs belong to the wallet*/

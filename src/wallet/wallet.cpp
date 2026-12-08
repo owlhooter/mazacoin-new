@@ -63,6 +63,7 @@
 #include <util/translation.h>
 #include <wallet/coincontrol.h>
 #include <wallet/context.h>
+#include <wallet/receive.h>
 #include <wallet/crypter.h>
 #include <wallet/db.h>
 #include <wallet/external_signer_scriptpubkeyman.h>
@@ -1737,7 +1738,7 @@ CAmount CWallet::GetDebit(const CTransaction& tx) const
     for (const CTxIn& txin : tx.vin)
     {
         nDebit += GetDebit(txin);
-        if (!MoneyRange(nDebit))
+        if (!WalletMoneyRange(nDebit))
             throw std::runtime_error(std::string(__func__) + ": value out of range");
     }
     return nDebit;

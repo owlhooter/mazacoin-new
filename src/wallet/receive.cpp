@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <consensus/amount.h>
+#include <chainparams.h>
 #include <consensus/consensus.h>
 #include <util/check.h>
 #include <wallet/receive.h>
@@ -10,6 +11,15 @@
 #include <wallet/wallet.h>
 
 namespace wallet {
+// Maza: the wallet layer must bound amounts by the active network's cap
+// (chainparams max_money, 2.4B COIN), not Bitcoin's MAX_MONEY (21M COIN) from
+// consensus/amount.h. Consensus paths already use max_money (P0-3); never
+// change consensus/amount.h.
+bool WalletMoneyRange(CAmount n)
+{
+    return n >= 0 && n <= Params().GetConsensus().max_money;
+}
+
 bool InputIsMine(const CWallet& wallet, const CTxIn& txin)
 {
     AssertLockHeld(wallet.cs_wallet);
@@ -31,7 +41,7 @@ bool AllInputsMine(const CWallet& wallet, const CTransaction& tx)
 
 CAmount OutputGetCredit(const CWallet& wallet, const CTxOut& txout)
 {
-    if (!MoneyRange(txout.nValue))
+    if (!WalletMoneyRange(txout.nValue))
         throw std::runtime_error(std::string(__func__) + ": value out of range");
     LOCK(wallet.cs_wallet);
     return (wallet.IsMine(txout) ? txout.nValue : 0);
@@ -43,7 +53,7 @@ CAmount TxGetCredit(const CWallet& wallet, const CTransaction& tx)
     for (const CTxOut& txout : tx.vout)
     {
         nCredit += OutputGetCredit(wallet, txout);
-        if (!MoneyRange(nCredit))
+        if (!WalletMoneyRange(nCredit))
             throw std::runtime_error(std::string(__func__) + ": value out of range");
     }
     return nCredit;
@@ -79,7 +89,7 @@ bool OutputIsChange(const CWallet& wallet, const CTxOut& txout)
 CAmount OutputGetChange(const CWallet& wallet, const CTxOut& txout)
 {
     AssertLockHeld(wallet.cs_wallet);
-    if (!MoneyRange(txout.nValue))
+    if (!WalletMoneyRange(txout.nValue))
         throw std::runtime_error(std::string(__func__) + ": value out of range");
     return (OutputIsChange(wallet, txout) ? txout.nValue : 0);
 }
@@ -91,7 +101,7 @@ CAmount TxGetChange(const CWallet& wallet, const CTransaction& tx)
     for (const CTxOut& txout : tx.vout)
     {
         nChange += OutputGetChange(wallet, txout);
-        if (!MoneyRange(nChange))
+        if (!WalletMoneyRange(nChange))
             throw std::runtime_error(std::string(__func__) + ": value out of range");
     }
     return nChange;
