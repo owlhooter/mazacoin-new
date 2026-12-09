@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <chain.h>
+#include <chainparams.h>
 #include <clientversion.h>
 #include <core_io.h>
 #include <hash.h>
@@ -164,6 +165,15 @@ static UniValue ProcessDescriptorImport(CWallet& wallet, const UniValue& data, c
         auto parsed_descs = Parse(descriptor, keys, error, /* require_checksum = */ true);
         if (parsed_descs.empty()) {
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, error);
+        }
+        // Refuse taproot descriptors on Maza chains: no taproot deployment exists
+        // (signalling window opens 2027-04-08), so tr()/rawtr() outputs cannot be spent.
+        if (Params().GetConsensus().maza.enabled) {
+            for (const auto& parsed_desc : parsed_descs) {
+                if (parsed_desc->GetOutputType() == OutputType::BECH32M) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "Taproot (bech32m) descriptors are not available on Maza chains until taproot activates.");
+                }
+            }
         }
         std::optional<bool> internal;
         if (data.exists("internal")) {
