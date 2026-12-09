@@ -10,6 +10,7 @@
 #include <addresstype.h>
 #include <blockfilter.h>
 #include <chain.h>
+#include <chainparams.h>
 #include <coins.h>
 #include <common/args.h>
 #include <common/messages.h>
@@ -2637,9 +2638,26 @@ bool CWallet::TopUpKeyPool(unsigned int kpSize)
     return res;
 }
 
+namespace {
+// Maza: taproot (bech32m) destination generation is refused on Maza public
+// chains (consensus.maza.enabled, i.e. mainnet/testnet) while the port has no
+// taproot deployment — coins sent to a taproot output before activation could
+// not be spent under the port's script-verify schedule (P1 checklist:
+// restrict Taproot wallet/descriptor generation until activation). Upstream
+// chains, including regtest, are unaffected.
+std::optional<util::Error> MazaTaprootUnavailableError(const OutputType type)
+{
+    if (type == OutputType::BECH32M && Params().GetConsensus().maza.enabled) {
+        return util::Error{_("Error: Taproot (bech32m) addresses are not available on Maza chains until taproot activates.")};
+    }
+    return std::nullopt;
+}
+} // namespace
+
 util::Result<CTxDestination> CWallet::GetNewDestination(const OutputType type, const std::string& label)
 {
     LOCK(cs_wallet);
+    if (auto err = MazaTaprootUnavailableError(type)) return *err;
     auto spk_man = GetScriptPubKeyMan(type, /*internal=*/false);
     if (!spk_man) {
         return util::Error{strprintf(_("Error: No %s addresses available."), FormatOutputType(type))};
@@ -2719,6 +2737,7 @@ std::set<std::string> CWallet::ListAddrBookLabels(const std::optional<AddressPur
 
 util::Result<CTxDestination> ReserveDestination::GetReservedDestination(bool internal)
 {
+    if (auto err = MazaTaprootUnavailableError(type)) return *err;
     m_spk_man = pwallet->GetScriptPubKeyMan(type, internal);
     if (!m_spk_man) {
         return util::Error{strprintf(_("Error: No %s addresses available."), FormatOutputType(type))};

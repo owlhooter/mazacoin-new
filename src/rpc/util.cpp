@@ -6,6 +6,7 @@
 
 #include <arith_uint256.h>
 #include <chain.h>
+#include <chainparams.h>
 #include <common/args.h>
 #include <common/messages.h>
 #include <common/types.h>
@@ -262,6 +263,13 @@ CTxDestination AddAndGetMultisigDestination(const int required, const std::vecto
 
     if (type == OutputType::LEGACY && script_out.size() > MAX_SCRIPT_ELEMENT_SIZE) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, (strprintf("redeemScript exceeds size limit: %d > %d", script_out.size(), MAX_SCRIPT_ELEMENT_SIZE)));
+    }
+
+    // Maza: taproot multisig destinations are refused on Maza public chains
+    // while the port has no taproot deployment (see CWallet destination guard
+    // in wallet.cpp). Upstream chains, including regtest, are unaffected.
+    if (type == OutputType::BECH32M && Params().GetConsensus().maza.enabled) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Taproot (bech32m) multisig addresses are not available on Maza chains until taproot activates.");
     }
 
     // Make the address
