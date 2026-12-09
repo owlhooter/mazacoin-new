@@ -754,5 +754,47 @@ BOOST_FIXTURE_TEST_CASE(RemoveTxs, TestChain100Setup)
     TestUnloadWallet(std::move(wallet));
 }
 
+//! R5 (Maza): native SegWit must be the default receive and change address type.
+//! Maza chains have no taproot deployment (signalling starts 2027-04-08 and
+//! BECH32M generation/imports are refused on Maza chains), so the only valid
+//! default witness type is BECH32 (P2WPKH). This pins the upstream defaults
+//! the port relies on so a future edit cannot silently move Maza defaults to
+//! legacy or taproot.
+BOOST_FIXTURE_TEST_CASE(maza_segwit_defaults, TestChain100Setup)
+{
+    // Default receive address type is native SegWit (BIP-173).
+    BOOST_CHECK_EQUAL(static_cast<int>(DEFAULT_ADDRESS_TYPE), static_cast<int>(OutputType::BECH32));
+
+    m_args.ForceSetArg("-unsafesqlitesync", "1");
+    WalletContext context;
+    context.args = &m_args;
+    context.chain = m_node.chain.get();
+    auto wallet = TestCreateWallet(context);
+    BOOST_CHECK_EQUAL(static_cast<int>(wallet->m_default_address_type), static_cast<int>(OutputType::BECH32));
+
+    // Default change type for native-SegWit recipients is native SegWit.
+    std::vector<CRecipient> recipients{
+        CRecipient{WitnessV0KeyHash{uint160{}}, CENT, /*subtract_fee=*/false}};
+    BOOST_CHECK_EQUAL(static_cast<int>(wallet->TransactionChangeType(/*change_type=*/std::nullopt, recipients)),
+                      static_cast<int>(OutputType::BECH32));
+    // An explicit -changetype is always honoured.
+    BOOST_CHECK_EQUAL(static_cast<int>(wallet->TransactionChangeType(OutputType::P2SH_SEGWIT, recipients)),
+                      static_cast<int>(OutputType::P2SH_SEGWIT));
+    // BECH32M change is only selected for taproot recipients (impossible on
+    // Maza chains: generation and imports are refused there); with only
+    // witness-v0 recipients it must never be chosen.
+    BOOST_CHECK_NE(static_cast<int>(wallet->TransactionChangeType(/*change_type=*/std::nullopt, recipients)),
+                   static_cast<int>(OutputType::BECH32M));
+
+    // Default transaction version matches Maza legacy (0.16.4) wallets: v2.
+    // Relay policy caps standardness at v2 as well (TX_MAX_STANDARD_VERSION,
+    // src/policy/policy.h) for 0.16.4 peer compat.
+    BOOST_CHECK_EQUAL(static_cast<int>(CTransaction::CURRENT_VERSION), 2);
+    CCoinControl default_cc;
+    BOOST_CHECK_EQUAL(default_cc.m_version, CTransaction::CURRENT_VERSION);
+
+    TestUnloadWallet(std::move(wallet));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace wallet

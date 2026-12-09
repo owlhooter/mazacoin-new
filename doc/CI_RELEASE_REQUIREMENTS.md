@@ -1,0 +1,72 @@
+# MAZA CORE 32.1 — MANDATORY CI AND RELEASE QUALITY REQUIREMENTS
+EOF-gated operator directive, 2026-12-08 evening. BINDING. The objective is not simply
+green CI indicators: demonstrate that Maza Core 32.1 is secure, consensus-compatible,
+operationally stable, and backward-compatible while preserving the existing Maza
+blockchain and introducing modern wallet functionality.
+
+1. Preserve all applicable upstream Bitcoin Core 32.1 security, unit, functional,
+   fuzz, lint, and sanitizer tests.
+2. Update upstream tests where necessary to reflect legitimate Maza-specific
+   consensus, monetary, networking, and wallet behavior.
+3. Add comprehensive regression tests for EVERY Maza-specific consensus
+   modification: SHA-256d, MinotaurX, Hive mining, difficulty adjustments,
+   chainwork, historical activation rules, BCT security corrections, monetary limits.
+4. Compatibility with Maza Core 0.16.3 and 0.16.4 through automated mixed-version
+   interoperability tests.
+5. Verify native SegWit receiving/change addresses, transaction version 2 defaults,
+   legacy wallet migration, and restrictions on premature Taproot usage.
+6. Do not disable, remove, bypass, weaken, or artificially mark tests as successful
+   merely to obtain passing CI results.
+7. Modifications to expected consensus results must be justified using authoritative
+   legacy source code and independently verified historical blockchain data.
+8. Resolve all compilation errors, test failures, sanitizer findings, and applicable
+   static-analysis findings.
+9. Require successful CI checks before merging changes into the main development
+   branch. Require all applicable platform checks before tagging a release.
+10. Perform full historical mainnet AND testnet blockchain replay, comparing block
+    hashes, cumulative chainwork, canonical UTXO records, and activation boundaries
+    against Maza 0.16.4.
+11. Maintain a documented compatibility matrix: Linux, Windows, macOS, supported
+    architectures, legacy clients, wallet formats, mining algorithms.
+12. Report all test results accurately, distinguishing passed, failed, skipped, and
+    unexecuted tests. An unexecuted test must never be represented as passed.
+
+## Current compliance map (2026-12-08, fresh-verified vs 558298e092)
+R1 upstream tests preserved — PARTIAL: all 31 maza_* units + upstream suites run in CI;
+   baseline reds are runner-env issues (missing cc1obj etc.), not removals. No test
+   deletion/weakening in the diff history.
+R2 upstream tests updated for Maza behavior — PARTIAL: monetary/fuzz updates done
+   (MAX_MONEY sweep + coins_view.cpp:327 fix); broader sweep not audited item-by-item.
+R3 regression tests for every Maza consensus change — PARTIAL: BIP9/Hive/BCT/oracle
+   tests exist (ctest 31/31); gaps: SHA-256d edge cases, difficulty adjustment history
+   vectors, provisional-vs-validated chainwork unit, 1350s future-time unit.
+R4 0.16.3/0.16.4 mixed-version interop — PARTIAL (updated 2026-12-09): live 0.16.4 testnet
+   interop smoke PASS x2 (byte-identical assertions, $E/interop-legacy-node.py + promoted
+   logs $E/interop-legacy-node{,-run2}.log): ported mazad v1-handshakes the legacy
+   MazaCore:0.16.4 node in BOTH directions, replays genesis..886451 from legacy-served
+   blocks with zero rejects, block hashes equal at 0/630579/630580/630648/tip. Gaps:
+   0.16.3 untested (no 0.16.3 node/binary), no repo-level automated mixed-version test
+   for CI, relay/reorg scenarios untested.
+   Sequenced by operator AFTER mainnet sync frontier passes 4510097.
+R5 SegWit/tx-v2/wallet-migration/taproot-restriction verification — PARTIAL: wallet
+   migration 18/18 PASS; native-SegWit defaults, taproot wallet restriction, tx-v2
+   default verification NOT IMPLEMENTED.
+R6 no test weakening — IN FORCE (standing).
+R7 consensus-expectation justifications — PRACTICED (legacy-node comparison for
+   activation heights; audit cap evidence) — needs formal per-change justification docs.
+R8 resolve all comp errors/failures/sanitizers — IN PROGRESS: CI run 48105489768;
+   lint+tidy green; remaining reds attributed to baseline runner-env.
+R9 CI green before merge/tag — IN FORCE (FF-only pushes; RC tag operator-signed).
+R10 full mainnet+testnet replay vs 0.16.4 (hashes/chainwork/UTXO/boundaries) —
+   PARTIAL: testnet full IBD done; mainnet replay stalled at 2129674 (resuming);
+   canonical UTXO + chainwork comparison not yet executed.
+R11 documented compatibility matrix — NOT STARTED (doc/maza-port.md stale).
+R12 accurate test reporting (passed/failed/skipped/unexecuted) — IN FORCE; hourly
+   report now distinguishes done/partial/open; CI watcher reports baseline vs new reds.
+
+## Enforcement
+- The dev checklist (/opt/data/maza-32.1-handoff-checklist.md) is the work queue; the
+  hourly report surfaces done/partial/open every cycle.
+- Sequencing directive (operator): taproot window 4 months (2027-04-08, P0-2k pending
+  rebuild) -> mainnet sync resume -> 0.16.x compat campaign after sync passes 4510097.
+- RC tag remains operator-gated: green CI + sync frontier + operator sign-off.
