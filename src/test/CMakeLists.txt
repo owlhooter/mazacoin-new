@@ -94,6 +94,10 @@ add_executable(test_maza_hive_bct_collector maza_hive_bct_collector_tests.cpp)
 target_link_libraries(test_maza_hive_bct_collector PRIVATE core_interface maza_minotaur)
 add_test(NAME maza_hive_bct_collector COMMAND test_maza_hive_bct_collector)
 
+add_executable(test_maza_hive_busybees maza_hive_busybees_tests.cpp)
+target_link_libraries(test_maza_hive_busybees PRIVATE core_interface maza_minotaur)
+add_test(NAME maza_hive_busybees COMMAND test_maza_hive_busybees)
+
 add_executable(test_maza_versionbits_replay maza_versionbits_replay_tests.cpp)
 target_link_libraries(test_maza_versionbits_replay PRIVATE core_interface bitcoin_common)
 add_test(NAME maza_versionbits_replay COMMAND test_maza_versionbits_replay)
