@@ -133,7 +133,10 @@ void BlockAssembler::resetBlock()
 
 std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
 {
-    return CreateNewBlockInternal(std::nullopt, std::nullopt);
+    // Maza: Hive template requests ride through BlockCreateOptions, so the
+    // Mining interface (getblocktemplate Hive mode) selects the Hive path
+    // without changing the interface signature.
+    return CreateNewBlockInternal(m_options.hive_proof_script, m_options.hive_payout_script);
 }
 
 std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& hive_proof_script,

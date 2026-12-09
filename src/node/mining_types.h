@@ -85,6 +85,17 @@ struct BlockCreateOptions {
      */
     CScript coinbase_output_script{CScript() << OP_TRUE};
     /**
+     * Maza: When set, create a Hive block template instead of a PoW block:
+     * the coinbase carries the Hive proof script as vout[0] (value 0) and the
+     * honey payout as vout[1] (150% block subsidy + fees); the template takes
+     * the Hive SMA difficulty and the Hive nonce marker. Mirrors legacy
+     * BlockAssembler::CreateNewBlock(scriptPubKeyIn, fMineWitnessTx,
+     * hiveProofScript). Fails when Hive is not enabled at the next height.
+     */
+    std::optional<CScript> hive_proof_script{};
+    /** Maza: honey payout script for Hive templates (requires hive_proof_script). */
+    std::optional<CScript> hive_payout_script{};
+    /**
      * Whether to call TestBlockValidity() at the end of CreateNewBlock().
      * Should only be disabled for tests / benchmarks.
      */

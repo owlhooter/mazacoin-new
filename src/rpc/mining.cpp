@@ -669,6 +669,11 @@ static RPCMethod getblocktemplate()
                 }},
                 {"longpollid", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "delay processing request until the result would vary significantly from the \"longpollid\" of a prior template"},
                 {"data", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "proposed block data to check, encoded in hexadecimal; valid only for mode=\"proposal\""},
+                {"hive", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "Maza: request a Hive block template instead of a PoW template",
+                {
+                    {"proof_script", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "hex-encoded Hive proof script (OP_RETURN OP_BEE <nonce><bctheight><flag><txid><sig>)"},
+                    {"payout_script", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "hex-encoded honey payout script for coinbase vout[1]"},
+                }},
             },
             },
         },
@@ -728,6 +733,7 @@ static RPCMethod getblocktemplate()
                 {RPCResult::Type::STR, "bits", "compressed target of next block"},
                 {RPCResult::Type::NUM, "height", "The height of the next block"},
                 {RPCResult::Type::STR_HEX, "signet_challenge", /*optional=*/true, "Only on signet"},
+                {RPCResult::Type::BOOL, "hivemined", /*optional=*/true, "true if the template is a Maza Hive block (proof coinbase)"},
                 {RPCResult::Type::STR_HEX, "default_witness_commitment", /*optional=*/true, "a valid witness commitment for the unmodified block template"},
             }},
         },
@@ -744,6 +750,10 @@ static RPCMethod getblocktemplate()
     std::string strMode = "template";
     UniValue lpval = NullUniValue;
     std::set<std::string> setClientRules;
+    // Maza: Hive template request (optional). The proof and payout scripts are
+    // passed through BlockCreateOptions to the BlockAssembler Hive path.
+    std::optional<CScript> hive_proof_script;
+    std::optional<CScript> hive_payout_script;
     if (!request.params[0].isNull())
     {
         const UniValue& oparam = request.params[0].get_obj();
@@ -788,6 +798,26 @@ static RPCMethod getblocktemplate()
                 const UniValue& v = aClientRules[i];
                 setClientRules.insert(v.get_str());
             }
+        }
+
+        // Maza: Hive: optional Hive template request.
+        const UniValue& hiveval = oparam.find_value("hive");
+        if (!hiveval.isNull()) {
+            if (!hiveval.isObject()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "hive must be an object");
+            }
+            const UniValue& proofval = hiveval.find_value("proof_script");
+            const UniValue& payoutval = hiveval.find_value("payout_script");
+            if (!proofval.isStr() || !payoutval.isStr()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "hive requires hex proof_script and payout_script strings");
+            }
+            const auto proof_bytes{ParseHex(proofval.get_str())};
+            const auto payout_bytes{ParseHex(payoutval.get_str())};
+            if (proof_bytes.empty() || payout_bytes.empty()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "hive scripts must be non-empty hex");
+            }
+            hive_proof_script = CScript(proof_bytes.begin(), proof_bytes.end());
+            hive_payout_script = CScript(payout_bytes.begin(), payout_bytes.end());
         }
     }
 
@@ -891,8 +921,17 @@ static RPCMethod getblocktemplate()
     static CBlockIndex* pindexPrev;
     static int64_t time_start;
     static std::unique_ptr<BlockTemplate> block_template;
+    // Maza: Hive: cache whether the last template was a Hive request and which
+    // scripts it carried, so a Hive template is never returned to a non-Hive
+    // caller (mirrors the legacy lastPowType cache-refresh condition).
+    static std::string last_hive_key;
+    std::string hive_key;
+    if (hive_proof_script) {
+        hive_key = HexStr(*hive_proof_script) + HexStr(*hive_payout_script);
+    }
     if (!pindexPrev || pindexPrev->GetBlockHash() != tip ||
-        (mempool.GetTransactionsUpdated() != nTransactionsUpdatedLast && GetTime() - time_start > 5))
+        (mempool.GetTransactionsUpdated() != nTransactionsUpdatedLast && GetTime() - time_start > 5) ||
+        last_hive_key != hive_key)
     {
         // Clear pindexPrev so future calls make a new block, despite any failures from here on
         pindexPrev = nullptr;
@@ -906,19 +945,28 @@ static RPCMethod getblocktemplate()
         // a delay to each getblocktemplate call. This differs from typical
         // long-lived IPC usage, where the overhead is paid only when creating
         // the initial template.
-        block_template = miner.createNewBlock({}, /*cooldown=*/false);
+        node::BlockCreateOptions create_options{};
+        if (hive_proof_script) {
+            create_options.hive_proof_script = *hive_proof_script;
+            create_options.hive_payout_script = *hive_payout_script;
+        }
+        block_template = miner.createNewBlock(create_options, /*cooldown=*/false);
         CHECK_NONFATAL(block_template);
-
 
         // Need to update only after we know createNewBlock succeeded
         pindexPrev = pindexPrevNew;
+        last_hive_key = hive_key;
     }
     CHECK_NONFATAL(pindexPrev);
     CBlock block{block_template->getBlock()};
 
     // Update nTime
     UpdateTime(&block, consensusParams, pindexPrev);
-    block.nNonce = 0;
+    // Maza: Hive: keep the Hive nonce marker for Hive templates; only PoW
+    // templates start with a zero nonce.
+    if (!hive_proof_script) {
+        block.nNonce = 0;
+    }
 
     // NOTE: If at some point we support pre-segwit miners post-segwit-activation, this needs to take segwit support into consideration
     const bool fPreSegWit = !DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_SEGWIT);
@@ -1029,7 +1077,9 @@ static RPCMethod getblocktemplate()
     result.pushKV("previousblockhash", block.hashPrevBlock.GetHex());
     result.pushKV("transactions", std::move(transactions));
     result.pushKV("coinbaseaux", std::move(aux));
-    result.pushKV("coinbasevalue", block.vtx[0]->vout[0].nValue);
+    result.pushKV("coinbasevalue", hive_proof_script
+                                       ? block.vtx[0]->vout[1].nValue  // Maza: Hive: honey payout
+                                       : block.vtx[0]->vout[0].nValue);
     result.pushKV("longpollid", tip.GetHex() + ToString(nTransactionsUpdatedLast));
     result.pushKV("target", hashTarget.GetHex());
     result.pushKV("mintime", GetMinimumTime(pindexPrev, consensusParams.DifficultyAdjustmentInterval()));
@@ -1054,6 +1104,10 @@ static RPCMethod getblocktemplate()
 
     if (consensusParams.signet_blocks) {
         result.pushKV("signet_challenge", HexStr(consensusParams.signet_challenge));
+    }
+
+    if (hive_proof_script) {
+        result.pushKV("hivemined", true); // Maza: Hive template marker
     }
 
     if (auto coinbase{block_template->getCoinbaseTx()}; coinbase.required_outputs.size() > 0) {
