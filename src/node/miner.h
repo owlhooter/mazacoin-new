@@ -85,12 +85,22 @@ public:
     /** Construct a new block template */
     std::unique_ptr<CBlockTemplate> CreateNewBlock();
 
+    /** Maza: Construct a Hive block template. The coinbase carries the Hive
+     * proof script as vout[0] (value 0) and the honey payout as vout[1]
+     * (150% block subsidy + fees). Mirrors legacy BlockAssembler::
+     * CreateNewBlock(scriptPubKeyIn, fMineWitnessTx, hiveProofScript). */
+    std::unique_ptr<CBlockTemplate> CreateNewBlock(const CScript& hive_proof_script,
+                                                   const CScript& payout_script);
+
     /** The number of transactions in the last assembled block (excluding coinbase transaction) */
     inline static std::optional<int64_t> m_last_block_num_txs{};
     /** The weight of the last assembled block (including reserved weight for block header, txs count and coinbase tx) */
     inline static std::optional<int64_t> m_last_block_weight{};
 
 private:
+    std::unique_ptr<CBlockTemplate> CreateNewBlockInternal(std::optional<CScript> hive_proof_script,
+                                                           std::optional<CScript> payout_script);
+
     const BlockCreateOptions m_options;
 
     // utility functions

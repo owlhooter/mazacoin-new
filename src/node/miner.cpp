@@ -11,6 +11,7 @@
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
 #include <consensus/merkle.h>
+#include <consensus/maza_hive_sma.h>
 #include <consensus/params.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
@@ -132,6 +133,20 @@ void BlockAssembler::resetBlock()
 
 std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
 {
+    return CreateNewBlockInternal(std::nullopt, std::nullopt);
+}
+
+std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& hive_proof_script,
+                                                               const CScript& payout_script)
+{
+    return CreateNewBlockInternal(hive_proof_script, payout_script);
+}
+
+// Maza: When hive_proof_script is set, create a Hive block instead of a PoW
+// block (legacy Maza 0.16.4 miner.cpp CreateNewBlock Hive path).
+std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlockInternal(std::optional<CScript> hive_proof_script,
+                                                                       std::optional<CScript> payout_script)
+{
     const auto time_start{SteadyClock::now()};
 
     resetBlock();
@@ -148,7 +163,25 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
     assert(pindexPrev != nullptr);
     nHeight = pindexPrev->nHeight + 1;
 
-    pblock->nVersion = m_chainstate.m_chainman.m_versionbitscache.ComputeBlockVersion(pindexPrev, chainparams.GetConsensus());
+    const Consensus::Params& consensus{chainparams.GetConsensus()};
+    // Maza: Hive: Make sure Hive is enabled if a Hive block is requested.
+    // Legacy gates on IsMinotaurXEnabled (BIP9 deployment ACTIVE); the port's
+    // audit-pinned boundary for that deployment is hive_activation_height
+    // (first Minotaur/LWMA block = activation height + 1).
+    if (hive_proof_script &&
+        (!consensus.maza.enabled || nHeight <= consensus.maza.hive_activation_height)) {
+        throw std::runtime_error("Error: The Hive is not yet enabled on the network");
+    }
+
+    pblock->nVersion = m_chainstate.m_chainman.m_versionbitscache.ComputeBlockVersion(pindexPrev, consensus);
+    // Maza: Minotaur era: version bits are retired (top byte must be 0 and
+    // the type nibble (v>>16)&0xff must be < 2; see ContextualCheckBlockHeader).
+    // Templates carry block type 0 (SHA256D) in bits 16-23 for non-Hive
+    // candidates; Hive candidates take the Hive SMA difficulty and the nonce
+    // marker below instead of a PoW type.
+    if (consensus.maza.enabled && nHeight > consensus.maza.hive_activation_height) {
+        pblock->nVersion = 0;
+    }
     // -regtest only: allow overriding block.nVersion with
     // -blockversion=N to test forking scenarios
     if (chainparams.MineBlocksOnDemand()) {
@@ -182,13 +215,27 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
     coinbaseTx.vin[0].nSequence = CTxIn::MAX_SEQUENCE_NONFINAL; // Make sure timelock is enforced.
     coinbase_tx.sequence = coinbaseTx.vin[0].nSequence;
 
-    // Add an output that spends the full coinbase reward.
-    coinbaseTx.vout.resize(1);
-    coinbaseTx.vout[0].scriptPubKey = m_options.coinbase_output_script;
-    // Block subsidy + fees
-    const CAmount block_reward{nFees + GetBlockSubsidy(nHeight, chainparams.GetConsensus())};
-    coinbaseTx.vout[0].nValue = block_reward;
-    coinbase_tx.block_reward_remaining = block_reward;
+    if (hive_proof_script) {
+        // Maza: Hive: vout[0] carries the Hive proof script (value 0);
+        // vout[1] is the honey payout. Hive rewards are 150% of the base
+        // block reward (legacy MinotaurX+Hive1.2).
+        coinbaseTx.vout.resize(2);
+        coinbaseTx.vout[0].scriptPubKey = *hive_proof_script;
+        coinbaseTx.vout[0].nValue = 0;
+        coinbaseTx.vout[1].scriptPubKey = *payout_script;
+        CAmount hive_reward{nFees + GetBlockSubsidy(nHeight, consensus)};
+        hive_reward += hive_reward >> 1;
+        coinbaseTx.vout[1].nValue = hive_reward;
+        coinbase_tx.block_reward_remaining = hive_reward;
+    } else {
+        // Add an output that spends the full coinbase reward.
+        coinbaseTx.vout.resize(1);
+        coinbaseTx.vout[0].scriptPubKey = m_options.coinbase_output_script;
+        // Block subsidy + fees
+        const CAmount block_reward{nFees + GetBlockSubsidy(nHeight, chainparams.GetConsensus())};
+        coinbaseTx.vout[0].nValue = block_reward;
+        coinbase_tx.block_reward_remaining = block_reward;
+    }
 
     // Start the coinbase scriptSig with the block height as required by BIP34.
     // Mining clients are expected to append extra data to this prefix, so
@@ -232,8 +279,22 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
     // Fill in header
     pblock->hashPrevBlock  = pindexPrev->GetBlockHash();
     UpdateTime(pblock, chainparams.GetConsensus(), pindexPrev);
-    pblock->nBits          = GetNextWorkRequired(pindexPrev, pblock, chainparams.GetConsensus());
-    pblock->nNonce         = 0;
+    // Maza: Hive: Choose the Hive SMA nBits and set the nonce marker for
+    // hivemined blocks; the proof itself is body-dependent and enforced by
+    // the live Hive block gate in ConnectBlock (P0-2e).
+    if (hive_proof_script) {
+        const auto& gate_params{consensus.maza.hive_gate};
+        pblock->nBits = maza::GetNextHiveWorkRequiredSMA(
+            pindexPrev,
+            maza::HiveSmaParams{UintToArith256(gate_params.hive_sma_pow_limit),
+                                consensus.maza.hive_nonce_marker,
+                                gate_params.hive_sma_window, gate_params.hive_sma_spacing},
+            consensus.maza.hive_activation_height);
+        pblock->nNonce = consensus.maza.hive_nonce_marker;
+    } else {
+        pblock->nBits          = GetNextWorkRequired(pindexPrev, pblock, chainparams.GetConsensus());
+        pblock->nNonce         = 0;
+    }
 
     if (m_options.test_block_validity) {
         if (BlockValidationState state{TestBlockValidity(m_chainstate, *pblock, /*check_pow=*/false, /*check_merkle_root=*/false)}; !state.IsValid()) {
