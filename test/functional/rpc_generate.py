@@ -7,7 +7,7 @@
 from concurrent.futures import ThreadPoolExecutor
 
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import MiniWallet, MiniWalletMode
 from test_framework.util import (
     assert_equal,
     assert_raises_rpc_error,
@@ -17,6 +17,9 @@ from test_framework.util import (
 class RPCGenerateTest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 1
+        self.setup_clean_chain = True
+        self.bind_to_localhost_only = False
+        self.extra_args = [["-listen=0"]]
 
     def run_test(self):
         self.test_generatetoaddress()
@@ -24,15 +27,17 @@ class RPCGenerateTest(BitcoinTestFramework):
         self.test_generateblock()
 
     def test_generatetoaddress(self):
-        self.generatetoaddress(self.nodes[0], 1, 'mneYUmWYsuk7kySiURxCi3AGxrAqZxLgPZ')
+        self.generatetoaddress(self.nodes[0], 1, 'yTT32v9uU9BXUYVEBbcSmg46DUeC95CHMb')
         assert_raises_rpc_error(-5, "Invalid address", self.generatetoaddress, self.nodes[0], 1, '3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy')
 
     def test_generateblock(self):
         node = self.nodes[0]
-        miniwallet = MiniWallet(node)
+        # Fund a non-Taproot fixture with 25 mature coinbase outputs.
+        miniwallet = MiniWallet(node, mode=MiniWalletMode.RAW_P2PK)
+        self.generate(miniwallet, 124)
 
         self.log.info('Mine an empty block to address and return the hex')
-        address = miniwallet.get_address()
+        address = 'rmaza1qft5p2uhsdcdc3l2ua4ap5qqfg4pjaqlp250x7us7a8qqhrxrxfsqqgzncz'
         generated_block = self.generateblock(node, output=address, transactions=[], submit=False)
         node.submitblock(hexdata=generated_block['hex'])
         assert_equal(generated_block['hash'], node.getbestblockhash())
@@ -51,7 +56,7 @@ class RPCGenerateTest(BitcoinTestFramework):
 
         self.log.info('Generate an empty block to a combo descriptor with compressed pubkey')
         combo_key = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'
-        combo_address = 'bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080'
+        combo_address = 'rmaza1qw508d6qejxtdg4y5r3zarvary0c5xw7kypxf6n'
         hash = self.generateblock(node, 'combo(' + combo_key + ')', [])['hash']
         block = node.getblock(hash, 2)
         assert_equal(len(block['tx']), 1)
@@ -59,7 +64,7 @@ class RPCGenerateTest(BitcoinTestFramework):
 
         self.log.info('Generate an empty block to a combo descriptor with uncompressed pubkey')
         combo_key = '0408ef68c46d20596cc3f6ddf7c8794f71913add807f1dc55949fa805d764d191c0b7ce6894c126fce0babc6663042f3dde9b0cf76467ea315514e5a6731149c67'
-        combo_address = 'mkc9STceoCcjoXEXe6cm66iJbmjM6zR9B2'
+        combo_address = 'yRQdzcG1PS49X6H3MGH19jc7rQChjq9Ein'
         hash = self.generateblock(node, 'combo(' + combo_key + ')', [])['hash']
         block = node.getblock(hash, 2)
         assert_equal(len(block['tx']), 1)
@@ -67,17 +72,17 @@ class RPCGenerateTest(BitcoinTestFramework):
 
         # Generate some extra mempool transactions to verify they don't get mined
         for _ in range(10):
-            miniwallet.send_self_transfer(from_node=node)
+            miniwallet.send_self_transfer(from_node=node, confirmed_only=True)
 
         self.log.info('Generate block with txid')
-        txid = miniwallet.send_self_transfer(from_node=node)['txid']
+        txid = miniwallet.send_self_transfer(from_node=node, confirmed_only=True)['txid']
         hash = self.generateblock(node, address, [txid])['hash']
         block = node.getblock(hash, 1)
         assert_equal(len(block['tx']), 2)
         assert_equal(block['tx'][1], txid)
 
         self.log.info('Generate block with raw tx')
-        rawtx = miniwallet.create_self_transfer()['hex']
+        rawtx = miniwallet.create_self_transfer(confirmed_only=True)['hex']
         hash = self.generateblock(node, address, [rawtx])['hash']
 
         block = node.getblock(hash, 1)
@@ -95,7 +100,7 @@ class RPCGenerateTest(BitcoinTestFramework):
             list(threads.map(generate_50_blocks, rpcs))
 
         self.log.info('Fail to generate block with out of order txs')
-        txid1 = miniwallet.send_self_transfer(from_node=node)['txid']
+        txid1 = miniwallet.send_self_transfer(from_node=node, confirmed_only=True)['txid']
         utxo1 = miniwallet.get_utxo(txid=txid1)
         rawtx2 = miniwallet.create_self_transfer(utxo_to_spend=utxo1)['hex']
         assert_raises_rpc_error(-25, 'TestBlockValidity failed: bad-txns-inputs-missingorspent', self.generateblock, node, address, [rawtx2, txid1])

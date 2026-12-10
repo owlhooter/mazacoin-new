@@ -28,6 +28,13 @@ unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHead
     // with the Hive block gate (P0-2e); until then their expectation mismatches
     // nBits and the exact-nBits check in ContextualCheckBlockHeader fails closed.
     if (params.maza.enabled) {
+        // Regtest runs Maza consensus with legacy regtest difficulty semantics:
+        // no retargeting, every block at the genesis 0x207fffff bits (legacy
+        // 0.16.4 CRegTestParams fPowNoRetargeting). Without this the LWMA path
+        // returns its hard-coded SHA limit (0x00000fffff...), which is far
+        // harder than the regtest genesis target and makes template mining
+        // fail ~half the time even at 1M tries.
+        if (params.fPowNoRetargeting) return pindexLast->nBits;
         const bool testnet{params.fPowAllowMinDifficultyBlocks};
         if (pindexLast->nHeight + 1 > params.maza.hive_activation_height) {
             const uint32_t algorithm{(static_cast<uint32_t>(pblock->nVersion) >> 16) & 0xffU};

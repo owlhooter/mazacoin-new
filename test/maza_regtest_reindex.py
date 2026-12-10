@@ -21,7 +21,7 @@ class MazaRegtestReindex(unittest.TestCase):
             with socket.socket() as sock:
                 sock.bind(('127.0.0.1', 0))
                 port = sock.getsockname()[1]
-            args = ['-regtest', '-mazaregtest', f'-datadir={directory}', f'-rpcport={port}']
+            args = ['-regtest', f'-datadir={directory}', f'-rpcport={port}']
 
             def rpc(*params):
                 return subprocess.run([CLI, *args, *map(str, params)], check=True, capture_output=True, text=True, timeout=30).stdout.strip()
@@ -101,16 +101,9 @@ class MazaRegtestReindex(unittest.TestCase):
                     self.assertEqual(json.loads(rpc('getblockheader', old[-1]))['confirmations'], -1)
                     self.assertEqual(json.loads(rpc('verifychain', 4, 0)), True)
 
-            # Same disposable root, different chain directories: upstream
-            # regtest must neither reuse the Maza tip nor inherit its subsidy.
-            args.remove('-mazaregtest')
-            with node(0):
-                self.assertEqual(rpc('getbestblockhash'), '0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206')
-                standard = json.loads(rpc('generatetodescriptor', 150, 'raw(51)'))
-                for height, subsidy in ((1, 50), (10, 50), (149, 50), (150, 25)):
-                    block = json.loads(rpc('getblock', standard[height - 1], 2))
-                    self.assertEqual(block['tx'][0]['vout'][0]['value'], subsidy)
-            args.append('-mazaregtest')
+            # Regtest IS the Maza regression chain (operator directive
+            # 2026-12-09); the former upstream-regtest isolation check is
+            # retired with the -mazaregtest opt-in.
             with node(14):
                 self.assertEqual(state(), expected)
 

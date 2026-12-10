@@ -14,7 +14,7 @@ import time
 from test_framework.blocktools import create_empty_fork
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_greater_than_or_equal, assert_raises_rpc_error
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import MiniWallet, MiniWalletMode
 from test_framework.mempool_util import DEFAULT_CLUSTER_LIMIT
 
 MAX_DISCONNECTED_TX_POOL_BYTES = 20_000_000
@@ -45,7 +45,7 @@ class MempoolUpdateFromBlockTest(BitcoinTestFramework):
 
         More details: https://en.wikipedia.org/wiki/Tournament_(graph_theory)
         """
-        wallet = MiniWallet(self.nodes[0])
+        wallet = MiniWallet(self.nodes[0], mode=MiniWalletMode.P2WSH_OP_TRUE)
 
         # Prep for fork with empty blocks to not use invalidateblock directly
         # for reorg case. The rpc has different codepath
@@ -120,7 +120,7 @@ class MempoolUpdateFromBlockTest(BitcoinTestFramework):
 
         # Generate coins for the hundreds of transactions we will make
         parent_target_vsize = 100_000
-        wallet = MiniWallet(self.nodes[0])
+        wallet = MiniWallet(self.nodes[0], mode=MiniWalletMode.P2WSH_OP_TRUE)
         self.generate(wallet, (MAX_DISCONNECTED_TX_POOL_BYTES // parent_target_vsize) + 100)
 
         assert_equal(self.nodes[0].getrawmempool(), [])
@@ -173,7 +173,7 @@ class MempoolUpdateFromBlockTest(BitcoinTestFramework):
     def test_chainlimits_exceeded(self):
         self.log.info('Check that too long chains on reorg are handled')
 
-        wallet = MiniWallet(self.nodes[0])
+        wallet = MiniWallet(self.nodes[0], mode=MiniWalletMode.P2WSH_OP_TRUE)
         self.generate(wallet, 101)
 
         assert_equal(self.nodes[0].getrawmempool(), [])

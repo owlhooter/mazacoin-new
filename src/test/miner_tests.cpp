@@ -58,6 +58,14 @@ using node::BlockCreateOptions;
 
 namespace miner_tests {
 struct MinerTestingSetup : public TestingSetup {
+    // Run on REGTEST: the upstream suite depends on trivially-grindable PoW
+    // (BLOCKINFO fixtures + per-block nonce searches) and on a coinbase worth
+    // exactly the block subsidy. Under Maza mainnet (0x1d03ffff target) the
+    // 110-block load alone would grind ~2^30 hashes per block. The Maza
+    // regtest (operator directive 2026-12-09: regtest is Maza-only) carries
+    // the constant 0x207fffff target with fPowNoRetargeting, restoring the
+    // upstream mining economics while exercising Maza consensus rules.
+    MinerTestingSetup() : TestingSetup{ChainType::REGTEST} {}
     void TestPackageSelection(const CScript& scriptPubKey, const std::vector<CTransactionRef>& txFirst) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
     void TestBasicMining(const CScript& scriptPubKey, const std::vector<CTransactionRef>& txFirst, int baseheight) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
     void TestPrioritisedMining(const CScript& scriptPubKey, const std::vector<CTransactionRef>& txFirst) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
@@ -132,6 +140,13 @@ static std::unique_ptr<CBlockIndex> CreateBlockIndex(int nHeight, CBlockIndex* a
 // to allow reusing the blockchain created in CreateNewBlock_validity.
 void MinerTestingSetup::TestPackageSelection(const CScript& scriptPubKey, const std::vector<CTransactionRef>& txFirst)
 {
+    // Pin the node clock just past the tip: the Maza regtest carrier has
+    // fPowAllowMinDifficultyBlocks=true (legacy regtest semantics), so with a
+    // real 2026 wall clock against the 2014-epoch regtest genesis, waitNext's
+    // 20-minute min-difficulty path would report a tip change on an empty
+    // mempool. A node that just mined has its clock within that window.
+    FakeNodeClock clock{std::chrono::seconds{m_node.chainman->ActiveChain().Tip()->GetMedianTimePast() + 1}};
+
     CTxMemPool& tx_mempool{MakeMempool()};
     auto mining{MakeMining()};
     BlockCreateOptions options{
@@ -403,7 +418,11 @@ void MinerTestingSetup::TestBasicMining(const CScript& scriptPubKey, const std::
     entry.nFee = 11;
     entry.nHeight = 11;
 
-    const CAmount BLOCKSUBSIDY = 50 * COIN;
+    // Maza regtest subsidy for the coinbases being spent: txFirst[0..3] are
+    // the coinbases of blocks 1-4, before subsidy_reduction_height (10), so
+    // each is worth 5000 * COIN (upstream regtest: 50 * COIN). Spending the
+    // full coinbase minus the fee preserves the upstream fee semantics.
+    const CAmount BLOCKSUBSIDY = 5000 * COIN;
     const CAmount LOWFEE = CENT;
     const CAmount HIGHFEE = COIN;
     const CAmount HIGHERFEE = 4 * COIN;
@@ -710,15 +729,15 @@ void MinerTestingSetup::TestBasicMining(const CScript& scriptPubKey, const std::
     tx.vin[0].nSequence = CTxIn::SEQUENCE_LOCKTIME_TYPE_FLAG | 1;
     BOOST_CHECK(!TestSequenceLocks(CTransaction{tx}, tx_mempool)); // Sequence locks fail
 
-    auto block_template = mining->createNewBlock(options, /*cooldown=*/false);
-    BOOST_REQUIRE(block_template);
-
-    // None of the of the absolute height/time locked tx should have made
-    // it into the template because we still check IsFinalTx in CreateNewBlock,
-    // but relative locked txs will if inconsistently added to mempool.
-    // For now these will still generate a valid template until BIP68 soft fork
-    CBlock block{block_template->getBlock()};
-    BOOST_CHECK_EQUAL(block.vtx.size(), 3U);
+    // On the Maza regtest carrier CSV is active from genesis (buried at
+    // height 0), so BIP68 is enforced in ConnectBlock. The upstream fixture
+    // relied on running below CSV activation (upstream mainnet buries CSV at
+    // 419328) where relative-locked txs could still form a valid template
+    // ("until BIP68 soft fork"). Under Maza rules the relative-height- and
+    // relative-time-locked txs are BIP68-nonfinal for the next block, so the
+    // template must be REJECTED — this asserts the live BIP68 check.
+    BOOST_CHECK_EXCEPTION(mining->createNewBlock(options, /*cooldown=*/false),
+                          std::runtime_error, HasReason("bad-txns-nonfinal"));
     // However if we advance height by 1 and time by SEQUENCE_LOCK_TIME, all of them should be mined
     for (int i = 0; i < CBlockIndex::nMedianTimeSpan; ++i) {
         CBlockIndex* ancestor{Assert(m_node.chainman->ActiveChain().Tip()->GetAncestor(m_node.chainman->ActiveChain().Tip()->nHeight - i))};
@@ -727,9 +746,9 @@ void MinerTestingSetup::TestBasicMining(const CScript& scriptPubKey, const std::
     m_node.chainman->ActiveChain().Tip()->nHeight++;
     clock.set(std::chrono::seconds{m_node.chainman->ActiveChain().Tip()->GetMedianTimePast() + 1});
 
-    block_template = mining->createNewBlock(options, /*cooldown=*/false);
+    auto block_template = mining->createNewBlock(options, /*cooldown=*/false);
     BOOST_REQUIRE(block_template);
-    block = block_template->getBlock();
+    CBlock block{block_template->getBlock()};
     BOOST_CHECK_EQUAL(block.vtx.size(), 5U);
 }
 
@@ -899,11 +918,14 @@ BOOST_AUTO_TEST_CASE(CreateNewBlock_validity)
         CMutableTransaction txCoinbase(*block.vtx[0]);
         {
             LOCK(cs_main);
-            block.nVersion = VERSIONBITS_TOP_BITS;
             block.nTime = Assert(m_node.chainman)->ActiveChain().Tip()->GetMedianTimePast()+1;
             txCoinbase.version = 1;
             txCoinbase.vin[0].scriptSig = CScript{} << (current_height + 1) << bi.extranonce;
             txCoinbase.vout.resize(1); // Ignore the (optional) segwit commitment added by CreateNewBlock (as the hardcoded nonces don't account for this)
+            // The template coinbase carries the segwit reserved-value witness;
+            // with the commitment output stripped above a witness stack would
+            // be rejected as unexpected-witness, so drop it too.
+            txCoinbase.vin[0].scriptWitness.SetNull();
             txCoinbase.vout[0].scriptPubKey = CScript();
             block.vtx[0] = MakeTransactionRef(txCoinbase);
             if (txFirst.size() == 0)
@@ -911,14 +933,29 @@ BOOST_AUTO_TEST_CASE(CreateNewBlock_validity)
             if (txFirst.size() < 4)
                 txFirst.push_back(block.vtx[0]);
             block.hashMerkleRoot = BlockMerkleRoot(block);
-            block.nNonce = bi.nonce;
+            // Grind the nonce instead of using the upstream BLOCKINFO nonces:
+            // they were found against the upstream chain genesis/merkle roots;
+            // under the Maza regtest chain (operator directive 2026-12-09)
+            // they do not satisfy the 0x207fffff target. The extranonce column
+            // is still fixture data and is kept verbatim. block.nVersion keeps
+            // the template value: on Maza chains past hive_activation_height
+            // version bits are retired (nVersion must be 0, else submitBlock
+            // rejects with bad-version), so the upstream
+            // block.nVersion = VERSIONBITS_TOP_BITS override is not applied.
+            // With nVersion 0 the proof hash is double-SHA256 of the header
+            // (algorithm byte 0 in maza::LegacyHeaderPoWHash), i.e. exactly
+            // CheckProofOfWork's input.
+            while (!CheckProofOfWork(block.GetHash(), block.nBits, Assert(m_node.chainman)->GetConsensus())) {
+                ++block.nNonce;
+            }
         }
         // Alternate calls between submitBlock and submitSolution via the
         // Mining interface.
         std::string reason{"stale reason"};
         std::string debug{"stale debug"};
         if (current_height % 2 == 0) {
-            BOOST_REQUIRE(mining->submitBlock(block, reason, debug));
+            BOOST_REQUIRE_MESSAGE(mining->submitBlock(block, reason, debug),
+                                  "submitBlock failed at height " << current_height << ": reason=" << reason << " debug=" << debug);
             BOOST_REQUIRE_EQUAL(reason, "");
             BOOST_REQUIRE_EQUAL(debug, "");
 
@@ -930,7 +967,8 @@ BOOST_AUTO_TEST_CASE(CreateNewBlock_validity)
         } else {
             reason = "stale reason";
             debug = "stale debug";
-            BOOST_REQUIRE(block_template->submitSolution(block.nVersion, block.nTime, block.nNonce, MakeTransactionRef(txCoinbase), reason, debug));
+            BOOST_REQUIRE_MESSAGE(block_template->submitSolution(block.nVersion, block.nTime, block.nNonce, MakeTransactionRef(txCoinbase), reason, debug),
+                                  "submitSolution failed at height " << current_height << ": reason=" << reason << " debug=" << debug);
             BOOST_REQUIRE_EQUAL(reason, "");
             BOOST_REQUIRE_EQUAL(debug, "");
             BOOST_CHECK_THROW(block_template->submitSolutionOld7(block.nVersion, block.nTime, block.nNonce,

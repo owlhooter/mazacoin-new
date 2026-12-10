@@ -145,12 +145,16 @@ BOOST_AUTO_TEST_CASE(gbt_hive_mode_wiring)
             return std::string(e.what()).find("hive scripts must be non-empty hex") != std::string::npos;
         });
 
-    // (3) A well-formed Hive request on a chain where Hive is not enabled
-    // (regtest) fails closed with the legacy gate error.
+    // (3) A well-formed Hive request now reaches the live Hive gate on regtest
+    // (regtest IS the Maza regression chain with immediate activation,
+    // operator directive 2026-12-09). A wallet-free fixture has no real BCT,
+    // so the fabricated proof is rejected by the gate through
+    // TestBlockValidity (bad-hive-proof) - the wiring itself is what this
+    // pins; full positive acceptance needs a chain with a real BCT.
     BOOST_CHECK_EXCEPTION(
         CallGBT(HiveRequest(MakeHiveProofScriptHex(1), "51")), std::runtime_error,
         [](const std::runtime_error& e) {
-            return std::string(e.what()).find("The Hive is not yet enabled") != std::string::npos;
+            return std::string(e.what()).find("bad-hive-proof") != std::string::npos;
         });
 
     // (4) The failed Hive request must not poison the gbt template cache: a

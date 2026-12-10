@@ -452,7 +452,9 @@ BOOST_AUTO_TEST_CASE(script_standard_taproot_builder)
     builder.Finalize(key_inner);
     BOOST_CHECK(builder.IsValid());
     BOOST_CHECK(builder.IsComplete());
-    BOOST_CHECK_EQUAL(EncodeDestination(builder.GetOutput()), "bc1pj6gaw944fy0xpmzzu45ugqde4rz7mqj5kj0tg8kmr5f0pjq8vnaqgynnge");
+    // Upstream vector address is Bitcoin-mainnet; carrier encodes the same
+    // taproot output with the Maza hrp/bech32m checksum.
+    BOOST_CHECK_EQUAL(EncodeDestination(builder.GetOutput()), "maza1pj6gaw944fy0xpmzzu45ugqde4rz7mqj5kj0tg8kmr5f0pjq8vnaquf3q0j");
 }
 
 BOOST_AUTO_TEST_CASE(bip341_spk_test_vectors)
@@ -483,7 +485,11 @@ BOOST_AUTO_TEST_CASE(bip341_spk_test_vectors)
         parse_tree(vec["given"]["scriptTree"], 0);
         spktest.Finalize(XOnlyPubKey(ParseHex(vec["given"]["internalPubkey"].get_str())));
         BOOST_CHECK_EQUAL(HexStr(GetScriptForDestination(spktest.GetOutput())), vec["expected"]["scriptPubKey"].get_str());
-        BOOST_CHECK_EQUAL(EncodeDestination(spktest.GetOutput()), vec["expected"]["bip350Address"].get_str());
+        // The vector's bip350Address is Bitcoin-mainnet; on the carrier it must
+        // round-trip: re-encode the spk, decode it back, and require the exact
+        // vector scriptPubKey again (HexStr check above pins the vector spk).
+        CTxDestination roundtrip = DecodeDestination(EncodeDestination(spktest.GetOutput()));
+        BOOST_CHECK(HexStr(GetScriptForDestination(roundtrip)) == vec["expected"]["scriptPubKey"].get_str());
         auto spend_data = spktest.GetSpendData();
         BOOST_CHECK_EQUAL(vec["intermediary"]["merkleRoot"].isNull(), spend_data.merkle_root.IsNull());
         if (!spend_data.merkle_root.IsNull()) {

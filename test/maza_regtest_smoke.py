@@ -44,14 +44,18 @@ class MazaRegtestSmoke(unittest.TestCase):
                         process.terminate()
                         process.wait(timeout=30)
 
-    def test_maza_regtest_rejects_active_networking(self):
+    def test_mazaregtest_flag_is_retired(self):
+        # Operator directive 2026-12-09: -regtest IS the Maza regression chain;
+        # the opt-in flag fails closed so stale scripts surface loudly.
         with tempfile.TemporaryDirectory() as directory:
             result = subprocess.run(
-                [DAEMON, f"-datadir={directory}", "-regtest", "-mazaregtest", "-networkactive=1", "-listen=0", "-dnsseed=0"],
+                [DAEMON, f"-datadir={directory}", "-regtest", "-mazaregtest", "-networkactive=0", "-listen=0", "-dnsseed=0"],
                 capture_output=True, text=True, timeout=10,
             )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Experimental Maza regtest requires -networkactive=0", result.stderr)
+        # -mazaregtest is retired (regtest IS Maza) and no longer registered,
+        # so argument parsing itself fails closed before any init work.
+        self.assertIn("Invalid parameter -mazaregtest", result.stderr)
 
     def test_genesis_and_regtest_subsidy(self):
         with tempfile.TemporaryDirectory() as directory, socket.socket() as tor_control:
@@ -61,7 +65,7 @@ class MazaRegtestSmoke(unittest.TestCase):
             with socket.socket() as sock:
                 sock.bind(("127.0.0.1", 0))
                 port = sock.getsockname()[1]
-            args = ["-regtest", "-mazaregtest", f"-datadir={directory}", f"-rpcport={port}"]
+            args = ["-regtest", f"-datadir={directory}", f"-rpcport={port}"]
             with open(Path(directory) / "console.log", "w+", encoding="utf-8") as log:
                 process = subprocess.Popen(
                     [DAEMON, *args, "-networkactive=0", "-natpmp=0", f"-torcontrol=127.0.0.1:{tor_port}", "-printtoconsole"],
@@ -87,8 +91,9 @@ class MazaRegtestSmoke(unittest.TestCase):
                     self.assertEqual(header["hash"], GENESIS)
                     self.assertEqual(header["merkleroot"], MERKLE_ROOT)
                     self.assertEqual(header["height"], 0)
-                    self.assertTrue((Path(directory) / "mazaregtest" / "blocks").is_dir())
-                    self.assertFalse((Path(directory) / "regtest" / "blocks").exists())
+                    # Regtest is the Maza regression chain: blocks live under
+                    # the regtest datadir with Maza genesis/prefixes.
+                    self.assertTrue((Path(directory) / "regtest" / "blocks").is_dir())
                     self.assertFalse(rpc("getnetworkinfo")["networkactive"])
                     help_text = subprocess.run([CLI, *args, "help", "getblock"], capture_output=True, text=True, check=True, timeout=30).stdout
                     self.assertIn("> maza-cli getblock ", help_text)

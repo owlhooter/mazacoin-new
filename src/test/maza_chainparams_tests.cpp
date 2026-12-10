@@ -128,12 +128,17 @@ int main()
         Check(!CChainParams::Main()->MazaTaprootSignallingStart(), "upstream main parameters have no Maza deployment schedule");
         Check(!CChainParams::TestNet()->MazaTaprootSignallingStart(), "upstream test parameters have no Maza deployment schedule");
         Check(!CChainParams::RegTest()->MazaTaprootSignallingStart(), "upstream regtest has no Maza deployment schedule");
-        Check(!CChainParams::RegTest(CChainParams::RegTestOptions{.maza = true})->MazaTaprootSignallingStart(),
-              "experimental Maza regtest remains independent of public signalling");
-        // Upstream chains keep the Maza consensus struct inert.
+        // Upstream chains keep the Maza consensus struct inert; regtest IS the
+        // Maza regression chain (operator directive 2026-12-09).
         Check(!CChainParams::Main()->GetConsensus().maza.enabled, "upstream main Maza struct inert");
         Check(!CChainParams::TestNet()->GetConsensus().maza.enabled, "upstream test Maza struct inert");
-        Check(!CChainParams::RegTest()->GetConsensus().maza.enabled, "upstream regtest Maza struct inert");
+        Check(CChainParams::RegTest()->GetConsensus().maza.enabled, "regtest runs Maza consensus by default");
+        Check(CChainParams::RegTest()->GetConsensus().hashGenesisBlock ==
+                  uint256{"57939ce0a96bf42965fee5956528a456d0edfb879b8bd699bcbb4786d27b979d"},
+              "regtest genesis is legacy Maza 0.16.4 regtest genesis");
+        Check(CChainParams::RegTest()->GetConsensus().maza.hive_activation_height == 0,
+              "regtest Hive activation is immediate (legacy convention)");
+        Check(CChainParams::RegTest()->GetDefaultPort() == 11444, "regtest P2P port is legacy Maza 11444");
         Check(CChainParams::Main()->GetDefaultPort() == 8333, "upstream main parameters unchanged");
         Check(CChainParams::TestNet()->GetDefaultPort() == 18333, "upstream test parameters unchanged");
         bool unsupported_chain_rejected{false};

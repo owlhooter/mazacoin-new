@@ -356,6 +356,38 @@ if(BUILD_DAEMON)
   endif()
   install_binary_component(bitcoind) # The upstream man page describes bitcoind.
 endif()
+
+# Test-only loopback transport daemon for multi-node functional tests
+# (doc/HIVE_PRUNING_SPEC.md-era regtest hermeticity keeps the ordinary daemon
+# on listen=0; this binary relaxes ONLY the framework's explicit numeric
+# loopback binds, see MAZA_LOOPBACK_TEST_TRANSPORT in init.cpp). Off by
+# default; never installed and never part of a release.
+option(MAZA_LOOPBACK_TEST_DAEMON "Build mazad-loopback-test test-only transport daemon" OFF)
+if(MAZA_LOOPBACK_TEST_DAEMON AND BUILD_DAEMON)
+  add_library(maza_loopback_init OBJECT EXCLUDE_FROM_ALL init.cpp)
+  target_compile_definitions(maza_loopback_init PRIVATE MAZA_LOOPBACK_TEST_TRANSPORT=1)
+  target_link_libraries(maza_loopback_init PRIVATE
+    core_interface
+    bitcoin_common
+    bitcoin_util
+    leveldb
+    minisketch
+    univalue
+    Boost::headers
+  )
+  add_executable(bitcoind-loopback-test
+    bitcoind.cpp
+    init/bitcoind.cpp
+    $<TARGET_OBJECTS:maza_loopback_init>
+  )
+  target_link_libraries(bitcoind-loopback-test
+    core_interface
+    bitcoin_node
+    $<TARGET_NAME_IF_EXISTS:bitcoin_wallet>
+  )
+  set_target_properties(bitcoind-loopback-test PROPERTIES OUTPUT_NAME "mazad-loopback-test")
+  target_compile_definitions(bitcoind-loopback-test PRIVATE MAZA_DAEMON_NAME="mazad-loopback-test")
+endif()
 if(ENABLE_IPC AND BUILD_DAEMON)
   add_executable(bitcoin-node
     bitcoind.cpp

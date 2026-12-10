@@ -22,10 +22,11 @@ import sys
 import tempfile
 import time
 
-from .address import create_deterministic_address_bcrt1_p2tr_op_true
 from . import coverage
 from .messages import CAddress
 from .p2p import NetworkThread
+from .script import CScript, OP_TRUE, sha256
+from .segwit_addr import encode_segwit_address
 from .test_node import TestNode
 from .util import (
     Binaries,
@@ -910,9 +911,14 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
 
         CACHE_NODE_ID = 0  # Use node 0 to create the cache for all other nodes
         cache_node_dir = get_datadir_path(self.options.cachedir, CACHE_NODE_ID)
+        cache_ready = cache_node_dir / ".maza-cache-ready"
         assert self.num_nodes <= MAX_NODES
 
-        if not os.path.isdir(cache_node_dir):
+        if not cache_ready.is_file():
+            # A failed builder can leave a datadir behind. Only reuse it
+            # after mining, shutdown, and cache cleanup all succeeded.
+            if cache_node_dir.is_dir():
+                shutil.rmtree(cache_node_dir)
             self.log.debug("Creating cache directory {}".format(cache_node_dir))
 
             initialize_datadir(self.options.cachedir, CACHE_NODE_ID, self.chain, self.disable_autoconnect)
@@ -946,7 +952,10 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             # block in the cache does not age too much (have an old tip age).
             # This is needed so that we are out of IBD when the test starts,
             # see the tip age check in IsInitialBlockDownload().
-            gen_addresses = [k.address for k in TestNode.PRIV_KEYS][:3] + [create_deterministic_address_bcrt1_p2tr_op_true()[0]]
+            # Keep the fourth share spendable without a wallet key. Maza
+            # regtest supports v0 P2WSH rather than a Taproot payout.
+            anyone_can_spend = encode_segwit_address("rmaza", 0, sha256(CScript([OP_TRUE])))
+            gen_addresses = [k.address for k in TestNode.PRIV_KEYS][:3] + [anyone_can_spend]
             assert_equal(len(gen_addresses), 4)
             for i in range(8):
                 self.generatetoaddress(
@@ -968,6 +977,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             for entry in cache_path.iterdir():
                 if entry.name not in ["chainstate", "blocks", "indexes"]:  # Only keep indexes, chainstate and blocks folders
                     entry.unlink()
+            cache_ready.touch()
 
         for i in range(self.num_nodes):
             self.log.debug("Copy cache directory {} to node {}".format(cache_node_dir, i))

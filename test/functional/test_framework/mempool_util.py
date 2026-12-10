@@ -27,6 +27,7 @@ from .util import (
 )
 from .wallet import (
     MiniWallet,
+    MiniWalletMode,
 )
 
 # Default for -minrelaytxfee in sat/kvB
@@ -55,7 +56,7 @@ def assert_mempool_contents(test_framework, node, expected=None, sync=True):
         assert tx.txid_hex in mempool
 
 
-def fill_mempool(test_framework, node, *, tx_sync_fun=None):
+def fill_mempool(test_framework, node, *, tx_sync_fun=None, wallet_mode=MiniWalletMode.ADDRESS_OP_TRUE):
     """Fill mempool until eviction.
 
     Allows for simpler testing of scenarios with floating mempoolminfee > minrelay
@@ -72,7 +73,7 @@ def fill_mempool(test_framework, node, *, tx_sync_fun=None):
     # Generate UTXOs to flood the mempool
     # 1 to create a tx initially that will be evicted from the mempool later
     # 75 transactions each with a fee rate higher than the previous one
-    ephemeral_miniwallet = MiniWallet(node, tag_name="fill_mempool_ephemeral_wallet")
+    ephemeral_miniwallet = MiniWallet(node, mode=wallet_mode, tag_name="fill_mempool_ephemeral_wallet")
     test_framework.generate(ephemeral_miniwallet, 1 + num_of_batches * tx_batch_size)
 
     # Mine enough blocks so that the UTXOs are allowed to be spent

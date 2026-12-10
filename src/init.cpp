@@ -793,13 +793,38 @@ static bool AppInitServers(NodeContext& node)
 // Parameter interaction based on rules
 void InitParameterInteraction(ArgsManager& args)
 {
-    if (args.GetChainType() == ChainType::REGTEST && args.GetBoolArg("-mazaregtest", false)) {
-        // These services are configured independently of -networkactive.
+    if (args.GetChainType() == ChainType::REGTEST) {
+        // Regtest is the Maza regression chain (operator directive
+        // 2026-12-09): keep it a hermetic, offline fixture. These services
+        // are configured independently of -networkactive.
         for (const char* option : {"-listen", "-listenonion", "-natpmp", "-discover", "-dnsseed",
                                   "-forcednsseed", "-i2pacceptincoming", "-privatebroadcast"}) {
             args.ForceSetArg(option, "0");
         }
     }
+#ifdef MAZA_LOOPBACK_TEST_TRANSPORT
+    // Test-only transport, never defined in release or CI builds (set only by
+    // the mazad-loopback-test target). The regtest default above keeps the
+    // chain hermetic; this permits exactly the functional-test framework's
+    // explicit numeric loopback binds so multi-node tests can relay blocks.
+    if (args.GetChainType() == ChainType::REGTEST) {
+        const std::vector<std::string> binds = args.GetArgs("-bind");
+        args.ForceSetArg("-connect", "0");
+        args.ForceSetArg("-dns", "0");
+        // Accept exactly one explicit numeric loopback bind (the framework's
+        // TEST_RUNNER_PORT_MIN-assigned ports); anything else stays hermetic.
+        auto is_loopback_bind = [](const std::string& b) {
+            constexpr std::string_view prefix = "127.0.0.1:";
+            return b.starts_with(prefix) && !b.empty()
+                && std::all_of(b.begin() + prefix.size(), b.end(),
+                               [](char c) { return c >= '0' && c <= '9'; });
+        };
+        if (binds.size() == 1 && args.GetArgs("-whitebind").empty() && is_loopback_bind(binds.front())) {
+            args.ForceSetArg("-listen", "1");
+            LogInfo("loopback-test transport: -bind=%s -> setting -listen=1\n", binds.front());
+        }
+    }
+#endif
     // when specifying an explicit binding address, you want to listen on it
     // even when -connect or -proxy is specified
     if (!args.GetArgs("-bind").empty()) {
@@ -961,8 +986,11 @@ bool AppInitBasicSetup(const ArgsManager& args, std::atomic<int>& exit_status)
 bool AppInitParameterInteraction(const ArgsManager& args)
 {
     const CChainParams& chainparams = Params();
-    if (args.GetBoolArg("-mazaregtest", false) && args.GetBoolArg("-networkactive", true)) {
-        return InitError(_("Experimental Maza regtest requires -networkactive=0."));
+    if (args.GetBoolArg("-mazaregtest", false)) {
+        // Retired flag (operator directive 2026-12-09): regtest is Maza by
+        // default; the opt-in spelling is no longer meaningful. Fail closed
+        // so stale configs/scripts surface loudly instead of silently working.
+        return InitError(_("The -mazaregtest flag is retired: -regtest now selects the Maza regression chain by default. Remove the flag."));
     }
     // ********************************************************* Step 2: parameter interactions
 

@@ -3,7 +3,7 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING
 
 from test_framework.messages import (
     COIN,
@@ -18,6 +18,7 @@ from test_framework.util import (
 from test_framework.wallet import (
     DEFAULT_FEE,
     MiniWallet,
+    MiniWalletMode,
 )
 from test_framework import mempool_util
 
@@ -75,7 +76,7 @@ class PackageRBFTest(BitcoinTestFramework):
         self.ctr = 0
 
         self.log.info("Generate blocks to create UTXOs")
-        self.wallet = MiniWallet(self.nodes[0])
+        self.wallet = MiniWallet(self.nodes[0], mode=MiniWalletMode.P2WSH_OP_TRUE)
 
         # Make more than enough coins for the sum of all tests,
         # otherwise a wallet rescan is needed later
@@ -159,13 +160,20 @@ class PackageRBFTest(BitcoinTestFramework):
         self.log.info("Check replacement pays for incremental bandwidth")
         _, placeholder_txns3 = self.create_simple_package(coin)
         package_3_size = sum([tx.get_vsize() for tx in placeholder_txns3])
-        incremental_sats_required = (Decimal(package_3_size * 0.1) / COIN).quantize(Decimal("0.00000001"))
-        incremental_sats_short = incremental_sats_required - Decimal("0.00000005")
+        satoshi = Decimal("0.00000001")
+        incremental_rate = node.getmempoolinfo()["incrementalrelayfee"]
+        incremental_sats_required = (package_3_size * incremental_rate / 1000).quantize(satoshi, rounding=ROUND_CEILING)
+        incremental_sats_short = incremental_sats_required - satoshi
         # Recreate the package with slightly higher fee once we know the size of the new package, but still short of required fee
         failure_package_hex3, failure_package_txns3 = self.create_simple_package(coin, parent_fee=DEFAULT_FEE, child_fee=DEFAULT_CHILD_FEE + incremental_sats_short)
         assert_equal(package_3_size, sum([tx.get_vsize() for tx in failure_package_txns3]))
         pkg_results3 = node.submitpackage(failure_package_hex3)
-        assert_equal(f"package RBF failed: insufficient anti-DoS fees, rejecting replacement {failure_package_txns3[1].txid_hex}, not enough additional fees to relay; {incremental_sats_short:.8f} < {incremental_sats_required:.8f}", pkg_results3["package_msg"])
+        # FormatMoney trims trailing zeros but leaves at least two decimal places.
+        def format_fee(fee):
+            whole, fractional = f"{fee:.8f}".split(".")
+            return f"{whole}.{fractional.rstrip('0').ljust(2, '0')}"
+
+        assert_equal(f"package RBF failed: insufficient anti-DoS fees, rejecting replacement {failure_package_txns3[1].txid_hex}, not enough additional fees to relay; {format_fee(incremental_sats_short)} < {format_fee(incremental_sats_required)}", pkg_results3["package_msg"])
         self.assert_mempool_contents(expected=package_txns1)
 
         success_package_hex3, success_package_txns3 = self.create_simple_package(coin, parent_fee=DEFAULT_FEE, child_fee=DEFAULT_CHILD_FEE + incremental_sats_required)
@@ -368,6 +376,7 @@ class PackageRBFTest(BitcoinTestFramework):
         package_hex1 = [parent1["hex"], child1["hex"]]
         fees_package1 = parent1["fee"] + child1["fee"]
         submitres1 = node.submitpackage(package_hex1)
+        self.log.debug("Initial TRUC package result: %s", submitres1)
         assert_equal(submitres1["package_msg"], "success")
         self.assert_mempool_contents([parent1["tx"], child1["tx"]])
 
@@ -384,7 +393,7 @@ class PackageRBFTest(BitcoinTestFramework):
         self.generate(node, 1)
 
     def test_child_conflicts_parent_mempool_ancestor(self):
-        fill_mempool(self, self.nodes[0], tx_sync_fun=self.no_op)
+        fill_mempool(self, self.nodes[0], tx_sync_fun=self.no_op, wallet_mode=MiniWalletMode.P2WSH_OP_TRUE)
         # Reset coins since we filled the mempool with current coins
         self.coins = self.wallet.get_utxos(mark_as_spent=False, confirmed_only=True)
 

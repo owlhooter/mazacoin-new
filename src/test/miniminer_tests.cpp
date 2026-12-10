@@ -576,9 +576,15 @@ BOOST_FIXTURE_TEST_CASE(miniminer_overlap, TestChain100Setup)
     BOOST_CHECK(miniminer_manual.IsReadyToCalculate());
     BOOST_CHECK(miniminer_pool.IsReadyToCalculate());
     for (const auto& sequences : {miniminer_manual.Linearize(), miniminer_pool.Linearize()}) {
-        // tx2 and tx4 selected first: high feerate with nothing to bump
-        BOOST_CHECK_EQUAL(Find(sequences, tx4->GetHash()), 0);
-        BOOST_CHECK_EQUAL(Find(sequences, tx2->GetHash()), 1);
+        // tx2 and tx4 selected first: high feerate with nothing to bump.
+        // Their feerates tie, and the tiebreak is by txid
+        // (mini_miner.cpp AncestorFeerateComparator), so which of the two is
+        // first depends on the fixture chain's coinbase outpoints (they
+        // differ between the upstream and Maza regtest fixtures). Pin both
+        // positions in txid order rather than a hardcoded winner.
+        const bool tx2_first{tx2->GetHash() < tx4->GetHash()};
+        BOOST_CHECK_EQUAL(Find(sequences, tx4->GetHash()), tx2_first ? 1 : 0);
+        BOOST_CHECK_EQUAL(Find(sequences, tx2->GetHash()), tx2_first ? 0 : 1);
 
         // tx5 + tx7 CPFP
         BOOST_CHECK_EQUAL(Find(sequences, tx5->GetHash()), 2);

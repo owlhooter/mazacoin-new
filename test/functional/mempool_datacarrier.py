@@ -17,7 +17,7 @@ from test_framework.util import (
     assert_equal,
     assert_raises_rpc_error,
 )
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import MiniWallet, MiniWalletMode
 
 from random import randbytes
 
@@ -49,7 +49,7 @@ class DataCarrierTest(BitcoinTestFramework):
             assert_raises_rpc_error(-26, "datacarrier", self.wallet.sendrawtransaction, from_node=node, tx_hex=tx_hex)
 
     def run_test(self):
-        self.wallet = MiniWallet(self.nodes[0])
+        self.wallet = MiniWallet(self.nodes[0], mode=MiniWalletMode.P2WSH_OP_TRUE)
 
         # Test that bare multisig is allowed by default. Do it here rather than create a new test for it.
         assert_equal(self.nodes[0].getmempoolinfo()["permitbaremultisig"], True)

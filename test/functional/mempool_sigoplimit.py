@@ -44,7 +44,7 @@ from test_framework.util import (
     assert_not_equal,
     assert_raises_rpc_error,
 )
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import MiniWallet, MiniWalletMode
 from test_framework.wallet_util import generate_keypair
 
 DEFAULT_BYTES_PER_SIGOP = 20  # default setting
@@ -240,7 +240,7 @@ class BytesPerSigOpTest(BitcoinTestFramework):
         self.generateblock(self.nodes[0], output="raw(42)", transactions=[nonstd_tx.serialize().hex()])
 
     def run_test(self):
-        self.wallet = MiniWallet(self.nodes[0])
+        self.wallet = MiniWallet(self.nodes[0], mode=MiniWalletMode.P2WSH_OP_TRUE)
 
         for bytes_per_sigop in (DEFAULT_BYTES_PER_SIGOP, 43, 81, 165, 327, 649, 1072):
             if bytes_per_sigop == DEFAULT_BYTES_PER_SIGOP:

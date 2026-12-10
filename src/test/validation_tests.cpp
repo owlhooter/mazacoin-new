@@ -15,6 +15,7 @@
 
 #include <string>
 
+#include <test/util/chainstate.h>
 #include <test/util/setup_common.h>
 
 #include <boost/test/unit_test.hpp>
@@ -47,15 +48,16 @@ static void TestBlockSubsidyHalvings(int nSubsidyHalvingInterval)
 
 BOOST_AUTO_TEST_CASE(block_subsidy_test)
 {
-    const auto chainParams = CreateChainParams(*m_node.args, ChainType::MAIN);
-    TestBlockSubsidyHalvings(chainParams->GetConsensus()); // As in main
-    TestBlockSubsidyHalvings(150); // As in regtest
+    // Testnet4 retains the upstream subsidy schedule; Maza mainnet does not.
+    const auto chainParams = CreateChainParams(*m_node.args, ChainType::TESTNET4);
+    TestBlockSubsidyHalvings(chainParams->GetConsensus());
+    TestBlockSubsidyHalvings(150); // Upstream regtest interval
     TestBlockSubsidyHalvings(1000); // Just another interval
 }
 
 BOOST_AUTO_TEST_CASE(subsidy_limit_test)
 {
-    const auto chainParams = CreateChainParams(*m_node.args, ChainType::MAIN);
+    const auto chainParams = CreateChainParams(*m_node.args, ChainType::TESTNET4);
     CAmount nSum = 0;
     for (int nHeight = 0; nHeight < 14000000; nHeight += 1000) {
         CAmount nSubsidy = GetBlockSubsidy(nHeight, chainParams->GetConsensus());
@@ -157,26 +159,27 @@ BOOST_AUTO_TEST_CASE(signet_parse_tests)
 }
 
 //! Test retrieval of valid assumeutxo values.
-BOOST_AUTO_TEST_CASE(test_assumeutxo)
+BOOST_FIXTURE_TEST_CASE(test_assumeutxo, MazaSnapshotChain100Setup)
 {
-    const auto params = CreateChainParams(*m_node.args, ChainType::REGTEST);
+    const auto& params = m_node.chainman->GetParams();
 
-    // These heights don't have assumeutxo configurations associated, per the contents
-    // of kernel/chainparams.cpp.
+    // Only height 110 is present in the test fixture.
     std::vector<int> bad_heights{0, 100, 111, 115, 209, 211};
 
     for (auto empty : bad_heights) {
-        const auto out = params->AssumeutxoForHeight(empty);
+        const auto out = params.AssumeutxoForHeight(empty);
         BOOST_CHECK(!out);
     }
 
-    const auto out110 = *params->AssumeutxoForHeight(110);
-    BOOST_CHECK_EQUAL(out110.hash_serialized.ToString(), "86e9a1205b418b16dde3a18a78c730e30137e28466bda5dbf6b33ab8fc05447c");
-    BOOST_CHECK_EQUAL(out110.m_chain_tx_count, 111U);
+    const auto out110 = params.AssumeutxoForHeight(110);
+    BOOST_REQUIRE(out110);
+    BOOST_CHECK_EQUAL(out110->hash_serialized.ToString(), "0cd7877d46b9ae3d1928149b2c6e6aeaf80eacb3465796bd52153e4c831bd2cb");
+    BOOST_CHECK_EQUAL(out110->m_chain_tx_count, 111U);
 
-    const auto out110_2 = *params->AssumeutxoForBlockhash(uint256{"135eec25a6fb277884e5824e7aa7d052c4868161c99a5122170b5266f86c273d"});
-    BOOST_CHECK_EQUAL(out110_2.hash_serialized.ToString(), "86e9a1205b418b16dde3a18a78c730e30137e28466bda5dbf6b33ab8fc05447c");
-    BOOST_CHECK_EQUAL(out110_2.m_chain_tx_count, 111U);
+    const auto out110_2 = params.AssumeutxoForBlockhash(uint256{"44c223b3cf37725d17a81bdb97bef2f44d33b1aa7e315143cd52320fcbc528ca"});
+    BOOST_REQUIRE(out110_2);
+    BOOST_CHECK_EQUAL(out110_2->hash_serialized.ToString(), "0cd7877d46b9ae3d1928149b2c6e6aeaf80eacb3465796bd52153e4c831bd2cb");
+    BOOST_CHECK_EQUAL(out110_2->m_chain_tx_count, 111U);
 }
 
 BOOST_AUTO_TEST_CASE(block_malleation)

@@ -21,6 +21,7 @@
 #include <util/time.h>
 #include <validation.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 
@@ -170,10 +171,10 @@ BOOST_FIXTURE_TEST_CASE(stale_tip_peer_management, OutboundTest)
         BOOST_CHECK(node->fDisconnect == false);
     }
 
-    clock += delta;
-
-    // Now tip should definitely be stale, and we should look for an extra
-    // outbound peer
+    // Pass both the stale-tip age and the 10-minute check interval. On
+    // Maza, three target spacings alone can elapse before the next check.
+    clock += std::max(delta, std::chrono::seconds{10min} + 1s);
+    // The stale tip should now trigger a search for an extra outbound peer.
     peerLogic->CheckForStaleTipAndEvictPeers();
     BOOST_CHECK(connman->GetTryNewOutboundPeer());
 

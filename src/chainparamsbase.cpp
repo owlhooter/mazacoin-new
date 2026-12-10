@@ -16,7 +16,6 @@ void SetupChainParamsBaseOptions(ArgsManager& argsman)
     argsman.AddArg("-chain=<chain>", "Use the chain <chain> (default: main). Allowed values: " LIST_CHAIN_NAMES, ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-regtest", "Enter regression test mode, which uses a special chain in which blocks can be solved instantly. "
                  "This is intended for regression testing tools and app development. Equivalent to -chain=regtest.", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::CHAINPARAMS);
-    argsman.AddArg("-mazaregtest", "Use the experimental Maza regression chain with -regtest (requires -networkactive=0 for the node).", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-mazamainnet", "Use the Maza public mainnet chain parameters (message starts, ports, seeds and address prefixes from legacy Maza 0.16.4).", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-mazatestnet", "Use the Maza public testnet chain parameters.", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-testactivationheight=name@height.", "Set the activation height of 'name' (segwit, bip34, dersig, cltv, csv). (test-only)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
@@ -52,7 +51,9 @@ std::unique_ptr<CBaseChainParams> CreateBaseChainParams(const ChainType chain)
     case ChainType::SIGNET:
         return std::make_unique<CBaseChainParams>("signet", 38332);
     case ChainType::REGTEST:
-        return std::make_unique<CBaseChainParams>("regtest", 18443);
+        // Operator directive 2026-12-09: regtest IS the Maza regression chain
+        // (legacy 0.16.4 regtest parameters, RPC port 11443).
+        return std::make_unique<CBaseChainParams>("regtest", 11443);
     }
     assert(false);
 }
@@ -61,9 +62,6 @@ void SelectBaseParams(const ChainType chain)
 {
     globalChainBaseParams = CreateBaseChainParams(chain);
     gArgs.SelectConfigNetwork(ChainTypeToString(chain));
-    if (chain == ChainType::REGTEST && gArgs.GetBoolArg("-mazaregtest", false)) {
-        globalChainBaseParams = std::make_unique<CBaseChainParams>("mazaregtest", 19443);
-    }
     // Maza public networks (explicit opt-in flags; RPC ports match legacy
     // Maza 0.16.4 defaults: main 12832, testnet 11832).
     if (chain == ChainType::MAIN && gArgs.GetBoolArg("-mazamainnet", false)) {

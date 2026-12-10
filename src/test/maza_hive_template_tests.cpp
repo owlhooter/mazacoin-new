@@ -66,10 +66,15 @@ CScript MakePayoutScript()
 
 } // namespace
 
-// The Hive gate must refuse a Hive template on a chain where Hive is not
-// enabled (regtest: consensus.maza.enabled == false). Fail-closed, before
-// any block assembly work happens.
-BOOST_AUTO_TEST_CASE(hive_template_refused_when_hive_not_enabled)
+// Regtest IS the Maza regression chain with immediate Hive activation
+// (operator directive 2026-12-09, legacy hiveCanonicalBctTxidHeight = 0), so
+// the Hive gate now ENGAGES on regtest. A wallet-free fixture cannot hold a
+// real mature BCT, so a fabricated proof reaches the live gate through
+// TestBlockValidity and is rejected there (fabricated txid loses the
+// lottery): full positive acceptance (template -> solve -> submit ->
+// CheckArchivedHiveGate) needs a chain with a real BCT and stays a named
+// checklist gap.
+BOOST_AUTO_TEST_CASE(hive_template_reaches_live_gate_on_maza_regtest)
 {
     const CScript proof{MakeHiveProofScript(1, 0)};
     const CScript payout{MakePayoutScript()};
@@ -78,14 +83,14 @@ BOOST_AUTO_TEST_CASE(hive_template_refused_when_hive_not_enabled)
                                    node::BlockCreateOptions{}};
     BOOST_CHECK_EXCEPTION(assembler.CreateNewBlock(proof, payout), std::runtime_error,
                           [](const std::runtime_error& e) {
-                              return std::string(e.what()).find("The Hive is not yet enabled") !=
+                              return std::string(e.what()).find("bad-hive-proof") !=
                                      std::string::npos;
                           });
 }
 
-// The non-Hive template path must be unchanged on a non-Maza chain:
-// single coinbase output, nonce 0, nBits from GetNextWorkRequired.
-BOOST_AUTO_TEST_CASE(pow_template_unchanged_on_non_maza_chain)
+// The non-Hive template path must be unchanged on a non-Maza chain
+// (testnet4): single coinbase output, nonce 0, nBits from GetNextWorkRequired.
+BOOST_FIXTURE_TEST_CASE(pow_template_unchanged_on_non_maza_chain, Testnet4Setup)
 {
     node::BlockCreateOptions options{};
     options.coinbase_output_script = MakePayoutScript();

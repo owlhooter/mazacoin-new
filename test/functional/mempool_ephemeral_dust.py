@@ -17,9 +17,7 @@ from test_framework.util import (
     assert_raises_rpc_error,
     assert_not_equal,
 )
-from test_framework.wallet import (
-    MiniWallet,
-)
+from test_framework.wallet import MiniWallet, MiniWalletMode
 from test_framework.blocktools import (
     create_empty_fork
 )
@@ -76,7 +74,7 @@ class EphemeralDustTest(BitcoinTestFramework):
     def run_test(self):
 
         node = self.nodes[0]
-        self.wallet = MiniWallet(node)
+        self.wallet = MiniWallet(node, mode=MiniWalletMode.P2WSH_OP_TRUE)
 
         self.test_normal_dust()
         self.test_sponsor_cycle()

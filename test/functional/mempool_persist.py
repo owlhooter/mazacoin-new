@@ -46,7 +46,7 @@ from test_framework.util import (
     assert_greater_than_or_equal,
     assert_raises_rpc_error,
 )
-from test_framework.wallet import MiniWallet, COIN
+from test_framework.wallet import MiniWallet, MiniWalletMode, COIN
 
 
 class MempoolPersistTest(BitcoinTestFramework):
@@ -56,7 +56,7 @@ class MempoolPersistTest(BitcoinTestFramework):
         self.uses_wallet = None
 
     def run_test(self):
-        self.mini_wallet = MiniWallet(self.nodes[2])
+        self.mini_wallet = MiniWallet(self.nodes[2], mode=MiniWalletMode.P2WSH_OP_TRUE)
         if self.is_wallet_compiled():
             self.nodes[2].createwallet(
                 wallet_name="watch",

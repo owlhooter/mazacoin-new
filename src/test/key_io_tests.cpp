@@ -20,13 +20,25 @@
 
 BOOST_FIXTURE_TEST_SUITE(key_io_tests, BasicTestingSetup)
 
-// Goal: check that parsed keys match test payload
+// Goal: check that parsed keys match test payload.
+// Carrier note: Maza chains use their own base58/bech32 prefixes (mainnet
+// WIF 0xE0, pubkey 50, hrp "maza"; regtest pubkey 140, hrp "rmaza"), so the
+// upstream-prefixed vectors in key_io_valid.json cannot all decode on one
+// Maza chain. The suite runs on the TESTNET4 carrier, whose prefixes
+// (pubkey 111 / script 196 / WIF 0xEF / hrp "tb") coincide with the
+// upstream testnet4 vectors; signet shares those prefixes and hrp entirely,
+// and upstream regtest shares the base58 prefixes (its bech32 "bcrt" hrp
+// differs). So, on the carrier: testnet4/signet vectors and regtest base58
+// vectors decode; Bitcoin-mainnet vectors (pubkey 0 / WIF 0x80) and regtest
+// bech32 vectors must NOT decode. No vector is dropped.
 BOOST_AUTO_TEST_CASE(key_io_valid_parse)
 {
     UniValue tests = read_json(json_tests::key_io_valid);
     CKey privkey;
     CTxDestination destination;
-    SelectParams(ChainType::MAIN);
+    // The carrier is selected once; per-vector SelectParams would otherwise
+    // map "regtest" to the Maza regtest chain, whose prefixes differ.
+    SelectParams(ChainType::TESTNET4);
 
     for (unsigned int idx = 0; idx < tests.size(); idx++) {
         const UniValue& test = tests[idx];
@@ -39,10 +51,20 @@ BOOST_AUTO_TEST_CASE(key_io_valid_parse)
         const std::vector<std::byte> exp_payload{ParseHex<std::byte>(test[1].get_str())};
         const UniValue &metadata = test[2].get_obj();
         bool isPrivkey = metadata.find_value("isPrivkey").get_bool();
-        SelectParams(ChainTypeFromString(metadata.find_value("chain").get_str()).value());
+        const std::string chain_str = metadata.find_value("chain").get_str();
         bool try_case_flip = metadata.find_value("tryCaseFlip").isNull() ? false : metadata.find_value("tryCaseFlip").get_bool();
+        const bool is_carrier = !(chain_str == "main"
+                                  || (chain_str == "regtest" && exp_base58string.rfind("bcrt", 0) == 0));
         if (isPrivkey) {
             bool isCompressed = metadata.find_value("isCompressed").get_bool();
+            if (!is_carrier) {
+                // Cross-prefix: another network's WIF must not decode here.
+                privkey = DecodeSecret(exp_base58string);
+                BOOST_CHECK_MESSAGE(!privkey.IsValid(), "cross-prefix privkey decoded:" + strTest);
+                destination = DecodeDestination(exp_base58string);
+                BOOST_CHECK_MESSAGE(!IsValidDestination(destination), "cross-prefix privkey decoded as pubkey:" + strTest);
+                continue;
+            }
             // Must be valid private key
             privkey = DecodeSecret(exp_base58string);
             BOOST_CHECK_MESSAGE(privkey.IsValid(), "!IsValid:" + strTest);
@@ -54,6 +76,14 @@ BOOST_AUTO_TEST_CASE(key_io_valid_parse)
             BOOST_CHECK_MESSAGE(!IsValidDestination(destination), "IsValid privkey as pubkey:" + strTest);
         } else {
             // Must be valid public key
+            if (!is_carrier) {
+                // Cross-prefix: another network's address must not decode here.
+                destination = DecodeDestination(exp_base58string);
+                BOOST_CHECK_MESSAGE(!IsValidDestination(destination), "cross-prefix pubkey decoded:" + strTest);
+                privkey = DecodeSecret(exp_base58string);
+                BOOST_CHECK_MESSAGE(!privkey.IsValid(), "cross-prefix pubkey decoded as privkey:" + strTest);
+                continue;
+            }
             destination = DecodeDestination(exp_base58string);
             CScript script = GetScriptForDestination(destination);
             BOOST_CHECK_MESSAGE(IsValidDestination(destination), "!IsValid:" + strTest);
@@ -98,7 +128,11 @@ BOOST_AUTO_TEST_CASE(key_io_valid_gen)
         std::vector<unsigned char> exp_payload = ParseHex(test[1].get_str());
         const UniValue &metadata = test[2].get_obj();
         bool isPrivkey = metadata.find_value("isPrivkey").get_bool();
-        SelectParams(ChainTypeFromString(metadata.find_value("chain").get_str()).value());
+        const std::string chain_str = metadata.find_value("chain").get_str();
+        SelectParams(ChainType::TESTNET4);
+        // Regeneration can only target the carrier chain (see note above);
+        // other chains' encodings are covered by the parse case's negatives.
+        if (chain_str != "testnet4" && chain_str != "signet") continue;
         if (isPrivkey) {
             bool isCompressed = metadata.find_value("isCompressed").get_bool();
             CKey key;
@@ -115,7 +149,7 @@ BOOST_AUTO_TEST_CASE(key_io_valid_gen)
         }
     }
 
-    SelectParams(ChainType::MAIN);
+    SelectParams(ChainType::TESTNET4);
 }
 
 
@@ -137,7 +171,7 @@ BOOST_AUTO_TEST_CASE(key_io_invalid)
         std::string exp_base58string = test[0].get_str();
 
         // must be invalid as public and as private key
-        for (const auto& chain : {ChainType::MAIN, ChainType::TESTNET, ChainType::SIGNET, ChainType::REGTEST}) {
+        for (const auto& chain : {ChainType::MAIN, ChainType::TESTNET, ChainType::TESTNET4, ChainType::SIGNET, ChainType::REGTEST}) {
             SelectParams(chain);
             destination = DecodeDestination(exp_base58string);
             BOOST_CHECK_MESSAGE(!IsValidDestination(destination), "IsValid pubkey in mainnet:" + strTest);

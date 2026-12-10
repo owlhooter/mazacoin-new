@@ -130,6 +130,8 @@ void SetupCommonTestArgs(ArgsManager& argsman)
 {
     argsman.AddArg("-testdatadir", strprintf("Custom data directory (default: %s<random_string>)", fs::PathToString(fs::temp_directory_path() / TEST_DIR_PATH_ELEMENT / "")),
                    ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-mazasnapshotfixture", "Enable the pinned Maza regtest test snapshot",
+                   ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST);
 }
 
 /** Test setup failure */
@@ -269,10 +271,35 @@ BasicTestingSetup::~BasicTestingSetup()
     gArgs.ForceSetArg("-datadir", fs::PathToString(m_path_root));
 }
 
+namespace {
+class MazaSnapshotTestParams final : public CChainParams
+{
+public:
+    explicit MazaSnapshotTestParams(const CChainParams& params) : CChainParams{params}
+    {
+        Assert(params.GetChainType() == ChainType::REGTEST && params.GetConsensus().maza.enabled);
+        // Deterministic TestChain100Setup followed by mineBlocks(10). These
+        // anchors are deliberately absent from the daemon's chain parameters.
+        m_assumeutxo_data = {{
+            .height = 110,
+            .hash_serialized = AssumeutxoHash{uint256{"0cd7877d46b9ae3d1928149b2c6e6aeaf80eacb3465796bd52153e4c831bd2cb"}},
+            .m_chain_tx_count = 111,
+            .blockhash = uint256{"44c223b3cf37725d17a81bdb97bef2f44d33b1aa7e315143cd52320fcbc528ca"},
+        }};
+    }
+};
+
+const CChainParams& SnapshotTestParams(const CChainParams& params)
+{
+    static const MazaSnapshotTestParams snapshot_params{params};
+    return snapshot_params;
+}
+} // namespace
+
 ChainTestingSetup::ChainTestingSetup(const ChainType chainType, TestOpts opts)
     : BasicTestingSetup(chainType, opts)
 {
-    const CChainParams& chainparams = Params();
+    const CChainParams& chainparams = m_node.args->GetBoolArg("-mazasnapshotfixture", false) ? SnapshotTestParams(Params()) : Params();
 
     // A task runner is required to prevent ActivateBestChain
     // from blocking due to queue overrun.
@@ -426,9 +453,14 @@ TestChain100Setup::TestChain100Setup(
 
     {
         LOCK(::cs_main);
+        // Regtest IS the Maza regression chain (operator directive
+        // 2026-12-09): the pinned 100-block tip is the Maza regtest chain
+        // mined by this fixture (legacy Maza genesis, 0x207fffff bits,
+        // maza_subsidy_reduction_height 10). Deterministic for this fixture's
+        // coinbase key and clock.
         assert(
             m_node.chainman->ActiveChain().Tip()->GetBlockHash().ToString() ==
-            "0ee6e270d6594249e548110619f7bd690695beb219b915da4a2e84e2b61ed60f");
+            "6c9126774050d9ae7f104d59107e54b7b4747bb48c5fd959ec53041b8c0947c8");
     }
 }
 

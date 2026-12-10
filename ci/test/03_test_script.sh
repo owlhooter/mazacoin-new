@@ -212,6 +212,12 @@ if [ "${RUN_GUI_TESTS:-false}" = "true" ]; then
 fi
 
 if [ "$RUN_FUNCTIONAL_TESTS" = "true" ]; then
+  if [ "${USE_MAZA_LOOPBACK_TEST_DAEMON:-false}" = "true" ]; then
+    export MAZA_LOOPBACK_TEST_BINARY="${BASE_BUILD_DIR}/bin/mazad-loopback-test"
+    test -x "$MAZA_LOOPBACK_TEST_BINARY"
+    export BITCOIND="${BASE_BUILD_DIR}/bin/mazad"
+    export BITCOINCLI="${BASE_BUILD_DIR}/bin/maza-cli"
+  fi
   # parses TEST_RUNNER_EXTRA as an array which allows for multiple arguments such as TEST_RUNNER_EXTRA='--exclude "rpc_bind.py --ipv6"'
   eval "TEST_RUNNER_EXTRA=($TEST_RUNNER_EXTRA)"
   LD_LIBRARY_PATH="${DEPENDS_DIR}/${HOST}/lib" \

@@ -24,7 +24,6 @@ from test_framework.messages import (
     CTxOut,
     MAX_BLOCK_WEIGHT,
     WITNESS_SCALE_FACTOR,
-    MAX_MONEY,
     SEQUENCE_FINAL,
     tx_from_hex,
 )
@@ -52,7 +51,7 @@ from test_framework.util import (
     assert_raises_rpc_error,
     sync_txindex,
 )
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import MiniWallet, MiniWalletMode
 from test_framework.wallet_util import generate_keypair
 
 
@@ -80,7 +79,7 @@ class MempoolAcceptanceTest(BitcoinTestFramework):
 
     def run_test(self):
         node = self.nodes[0]
-        self.wallet = MiniWallet(node)
+        self.wallet = MiniWallet(node, mode=MiniWalletMode.P2WSH_OP_TRUE)
 
         assert_equal(node.getmempoolinfo()['permitbaremultisig'], False)
 
@@ -101,10 +100,11 @@ class MempoolAcceptanceTest(BitcoinTestFramework):
         assert_raises_rpc_error(-22, 'TX decode failed', lambda: node.testmempoolaccept(rawtxs=['ff00baar']))
 
         self.log.info('A transaction already in the blockchain')
-        tx = self.wallet.create_self_transfer()['tx']  # Pick a random coin(base) to spend
+        coinbase = self.wallet.get_utxo()
+        tx = self.wallet.create_self_transfer(utxo_to_spend=coinbase)['tx']
         tx.vout.append(deepcopy(tx.vout[0]))
         tx.vout[0].nValue = int(0.3 * COIN)
-        tx.vout[1].nValue = int(49 * COIN)
+        tx.vout[1].nValue = int(COIN * (coinbase['value'] - Decimal('1.0')))
         raw_tx_in_block = tx.serialize().hex()
         txid_in_block = self.wallet.sendrawtransaction(from_node=node, tx_hex=raw_tx_in_block)
         self.generate(node, 1)
@@ -142,14 +142,16 @@ class MempoolAcceptanceTest(BitcoinTestFramework):
 
         self.log.info('A final transaction not in the mempool')
         output_amount = Decimal('0.025')
+        coinbase = self.wallet.get_utxo()
         tx = self.wallet.create_self_transfer(
+            utxo_to_spend=coinbase,
             sequence=SEQUENCE_FINAL,
             locktime=node.getblockcount() + 2000,  # Can be anything
         )['tx']
         tx.vout[0].nValue = int(output_amount * COIN)
         raw_tx_final = tx.serialize().hex()
         tx = tx_from_hex(raw_tx_final)
-        fee_expected = Decimal('50.0') - output_amount
+        fee_expected = coinbase['value'] - output_amount
         self.check_mempool_result(
             result_expected=[{'txid': tx.txid_hex, 'allowed': True, 'vsize_adjusted': tx.get_vsize(), 'vsize': tx.get_vsize(), 'vsize_bip141': tx.get_vsize(), 'fees': {'base': fee_expected}}],
             rawtxs=[tx.serialize().hex()],
@@ -187,7 +189,7 @@ class MempoolAcceptanceTest(BitcoinTestFramework):
 
         self.log.info('A transaction with missing inputs, that existed once in the past')
         tx = tx_from_hex(raw_tx_0)
-        tx.vin[0].prevout.n = 1  # Set vout to 1, to spend the other outpoint (49 coins) of the in-chain-tx we want to double spend
+        tx.vin[0].prevout.n = 1  # Spend the other outpoint of the in-chain transaction
         raw_tx_1 = tx.serialize().hex()
         txid_1 = node.sendrawtransaction(hexstring=raw_tx_1, maxfeerate=0)
         # Now spend both to "clearly hide" the outputs, ie. remove the coins from the utxo set by spending them
@@ -248,9 +250,10 @@ class MempoolAcceptanceTest(BitcoinTestFramework):
         )
 
         # The following two validations prevent overflow of the output amounts (see CVE-2010-5139).
+        maza_max_money = 2_400_000_000 * COIN
         self.log.info('A transaction with too large output value')
         tx = tx_from_hex(raw_tx_reference)
-        tx.vout[0].nValue = MAX_MONEY + 1
+        tx.vout[0].nValue = maza_max_money + 1
         self.check_mempool_result(
             result_expected=[{'txid': tx.txid_hex, 'allowed': False, 'reject-reason': 'bad-txns-vout-toolarge'}],
             rawtxs=[tx.serialize().hex()],
@@ -259,7 +262,7 @@ class MempoolAcceptanceTest(BitcoinTestFramework):
         self.log.info('A transaction with too large sum of output values')
         tx = tx_from_hex(raw_tx_reference)
         tx.vout = [tx.vout[0]] * 2
-        tx.vout[0].nValue = MAX_MONEY
+        tx.vout[0].nValue = maza_max_money
         self.check_mempool_result(
             result_expected=[{'txid': tx.txid_hex, 'allowed': False, 'reject-reason': 'bad-txns-txouttotal-toolarge'}],
             rawtxs=[tx.serialize().hex()],

@@ -197,6 +197,17 @@ public:
         hive.hive_sma_window = 36;
         hive.hive_sma_spacing = 2;
 
+        // Match upstream chain classes: TESTDUMMY is never active with no
+        // timeout. Without this, the BIP9Deployment default member
+        // initializers leave nTimeout = NEVER_ACTIVE (-2), which fails the
+        // versionbits deployment invariants.
+        consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].min_activation_height = 0; // No activation delay
+        consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].threshold = 1815; // 90%
+        consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].period = 2016;
+
         if (mainnet) {
             genesis = CreateMazaGenesisBlock(1390747675, 2091390249, 0x1e0ffff0);
             pchMessageStart = {0xf8, 0xb5, 0x03, 0xdf};
@@ -818,21 +829,67 @@ public:
 
         bech32_hrp = "bcrt";
 
-        if (opts.maza) {
-            genesis = CreateMazaGenesisBlock(1390748221, 4, 0x207fffff);
-            consensus.hashGenesisBlock = genesis.GetHash();
-            assert(consensus.hashGenesisBlock == uint256{"57939ce0a96bf42965fee5956528a456d0edfb879b8bd699bcbb4786d27b979d"});
+        // Operator directive 2026-12-09: regtest IS the Maza regression chain.
+        // Genesis/addresses/message-start/ports from legacy Maza 0.16.4
+        // CRegTestParams (genesis 57939ce0...b979d, p2p port 11444, RPC 11443);
+        // consensus values mirror the audit-pinned Maza testnet set, with Hive
+        // activation immediate (legacy hiveCanonicalBctTxidHeight = 0).
+        genesis = CreateMazaGenesisBlock(1390748221, 4, 0x207fffff);
+        consensus.hashGenesisBlock = genesis.GetHash();
+        assert(consensus.hashGenesisBlock == uint256{"57939ce0a96bf42965fee5956528a456d0edfb879b8bd699bcbb4786d27b979d"});
 
-            consensus.maza_subsidy_reduction_height = 10;
-            consensus.nPowTargetTimespan = 8 * 60;
-            consensus.nPowTargetSpacing = 2 * 60;
-            pchMessageStart = {0xfa, 0x0f, 0xa5, 0x5a};
-            nDefaultPort = 11444;
-            base58Prefixes[PUBKEY_ADDRESS] = {140};
-            base58Prefixes[SCRIPT_ADDRESS] = {19};
-            bech32_hrp = "rmaza";
-            vSeeds.clear();
-            m_assumeutxo_data.clear();
+        consensus.maza_subsidy_reduction_height = 10;
+        consensus.max_money = 2'400'000'000 * COIN; // legacy Maza money cap (amount.h:27)
+        consensus.nPowTargetTimespan = 8 * 60;
+        consensus.nPowTargetSpacing = 2 * 60;
+        // Legacy 0.16.4 CRegTestParams: no retargeting (every block at the
+        // genesis 0x207fffff bits) and min-difficulty allowed. Without these
+        // flags GetNextWorkRequired falls through to the Maza retarget path,
+        // which returns DGW-era bits (~1d03ffff) and makes regtest template
+        // mining ~2^29 times harder than the legacy convention.
+        consensus.fPowAllowMinDifficultyBlocks = true;
+        consensus.fPowNoRetargeting = true;
+        pchMessageStart = {0xfa, 0x0f, 0xa5, 0x5a};
+        nDefaultPort = 11444;
+        base58Prefixes[PUBKEY_ADDRESS] = {140};
+        base58Prefixes[SCRIPT_ADDRESS] = {19};
+        bech32_hrp = "rmaza";
+        vSeeds.clear();
+        m_assumeutxo_data.clear();
+        consensus.maza.enabled = true;
+        consensus.maza.pow_fork_time = 1639094400; // MinotaurX era from genesis (regtest times are recent)
+        consensus.maza.dgw_height = 4001;          // legacy 0.16.4 CRegTestParams nPowDGWHeight
+        consensus.maza.starting_target =
+            uint256{"00000003ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
+        consensus.maza.lwma_window = 90;
+        consensus.maza.lwma_target_spacing = 2 * 120;
+        consensus.maza.hive_nonce_marker = 192;
+        consensus.maza.min_hive_weight = 2;
+        consensus.maza.max_hive_weight = 10;
+        consensus.maza.max_pow_weight = 5;
+        consensus.maza.max_hive_difficulty = 0.002;
+        consensus.maza.pow_split1 = 0.001;
+        consensus.maza.pow_split2 = 0.0005;
+        consensus.maza.hive_activation_height = 0; // immediate (legacy regtest convention)
+        // Legacy regtest PoW limit (CRegTestParams powLimitSHA): the regtest
+        // genesis nBits 0x207fffff derives a target above the public networks'
+        // 0x000fffff... clamp, so the live proof check needs the larger limit.
+        consensus.maza.max_pow_target =
+            uint256{"7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
+        {
+            auto& hive{consensus.maza.hive_gate};
+            hive.bee_creation_script = ParseHex("76a914802519b33de6c341c7c1ed549213d9b70f853b7d88ac");
+            hive.donation_script = ParseHex("76a9142d06221104ae184ef1027c013add7f314f63d32788ac");
+            hive.contribution_factor = 10;
+            hive.bee_gestation_hours = 40;
+            hive.bee_lifespan_hours = 48 * 24 * 14;
+            hive.bee_min_difficulty = true;
+            hive.bee_halving_interval = consensus.nSubsidyHalvingInterval;
+            hive.bee_cost_factor = 2500;
+            hive.bee_min_cost = 10000;
+            hive.hive_sma_pow_limit = uint256{"0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
+            hive.hive_sma_window = 36;
+            hive.hive_sma_spacing = 2;
         }
 
         // Copied from Testnet4.

@@ -2294,6 +2294,18 @@ SigningResult CWallet::SignMessage(const std::string& message, const PKHash& pkh
     return SigningResult::PRIVATE_KEY_NOT_AVAILABLE;
 }
 
+namespace {
+// Maza chains have no Taproot deployment yet. Exclude BECH32M from automatic
+// change selection as well as refusing to generate destinations of that type.
+std::optional<util::Error> MazaTaprootUnavailableError(const OutputType type)
+{
+    if (type == OutputType::BECH32M && Params().GetConsensus().maza.enabled) {
+        return util::Error{_("Error: Taproot (bech32m) addresses are not available on Maza chains until taproot activates.")};
+    }
+    return std::nullopt;
+}
+} // namespace
+
 OutputType CWallet::TransactionChangeType(const std::optional<OutputType>& change_type, const std::vector<CRecipient>& vecSend) const
 {
     // If -changetype is specified, always use that change type.
@@ -2323,7 +2335,8 @@ OutputType CWallet::TransactionChangeType(const std::optional<OutputType>& chang
         }
     }
 
-    const bool has_bech32m_spkman(GetScriptPubKeyMan(OutputType::BECH32M, /*internal=*/true));
+    const bool has_bech32m_spkman = !MazaTaprootUnavailableError(OutputType::BECH32M) &&
+                                   GetScriptPubKeyMan(OutputType::BECH32M, /*internal=*/true);
     if (has_bech32m_spkman && any_tr) {
         // Currently tr is the only type supported by the BECH32M spkman
         return OutputType::BECH32M;
@@ -2637,22 +2650,6 @@ bool CWallet::TopUpKeyPool(unsigned int kpSize)
     }
     return res;
 }
-
-namespace {
-// Maza: taproot (bech32m) destination generation is refused on Maza public
-// chains (consensus.maza.enabled, i.e. mainnet/testnet) while the port has no
-// taproot deployment — coins sent to a taproot output before activation could
-// not be spent under the port's script-verify schedule (P1 checklist:
-// restrict Taproot wallet/descriptor generation until activation). Upstream
-// chains, including regtest, are unaffected.
-std::optional<util::Error> MazaTaprootUnavailableError(const OutputType type)
-{
-    if (type == OutputType::BECH32M && Params().GetConsensus().maza.enabled) {
-        return util::Error{_("Error: Taproot (bech32m) addresses are not available on Maza chains until taproot activates.")};
-    }
-    return std::nullopt;
-}
-} // namespace
 
 util::Result<CTxDestination> CWallet::GetNewDestination(const OutputType type, const std::string& label)
 {

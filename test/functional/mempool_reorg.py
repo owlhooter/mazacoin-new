@@ -21,7 +21,7 @@ from test_framework.p2p import (
 )
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import MiniWallet, MiniWalletMode
 from test_framework.blocktools import (
     create_empty_fork,
 )
@@ -122,7 +122,7 @@ class MempoolCoinbaseTest(BitcoinTestFramework):
             assert_equal(peer1.last_message["tx"], last_tx_received)
 
     def run_test(self):
-        self.wallet = MiniWallet(self.nodes[0])
+        self.wallet = MiniWallet(self.nodes[0], mode=MiniWalletMode.P2WSH_OP_TRUE)
         wallet = self.wallet
 
         # Prevent clock from moving blocks further forward in time

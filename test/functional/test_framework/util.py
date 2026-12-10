@@ -355,6 +355,7 @@ def get_binary_paths(config):
     # BITCOIN_CMD environment variable can be specified to invoke bitcoin
     # wrapper binary instead of other executables.
     paths.bitcoin_cmd = shlex.split(os.getenv("BITCOIN_CMD", "")) or None
+    paths.maza_loopback_daemon = os.getenv("MAZA_LOOPBACK_TEST_BINARY")
     return paths
 
 

@@ -19,6 +19,10 @@
 
 inline constexpr auto NoMalleation = [](AutoFile& file, node::SnapshotMetadata& meta){};
 
+struct MazaSnapshotChain100Setup : TestChain100Setup {
+    MazaSnapshotChain100Setup() : TestChain100Setup{ChainType::REGTEST, {.extra_args = {"-mazasnapshotfixture"}}} {}
+};
+
 /**
  * Create and activate a UTXO snapshot, optionally providing a function to
  * malleate the snapshot.

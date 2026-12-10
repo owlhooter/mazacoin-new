@@ -30,7 +30,7 @@ from test_framework.util import (
     assert_equal,
     get_fee,
 )
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import MiniWallet, MiniWalletMode
 from test_framework.wallet_util import generate_keypair
 
 
@@ -100,7 +100,7 @@ class DustRelayFeeTest(BitcoinTestFramework):
         assert_equal(self.nodes[0].getrawmempool(), [])
 
     def run_test(self):
-        self.wallet = MiniWallet(self.nodes[0])
+        self.wallet = MiniWallet(self.nodes[0], mode=MiniWalletMode.P2WSH_OP_TRUE)
 
         self.test_dustrelay()
 

@@ -520,16 +520,27 @@ std::unique_ptr<CBlockTemplate> WaitAndCreateNewBlock(ChainstateManager& chainma
     // Alternate waiting for a new tip and checking if fees have risen.
     // The latter check is expensive so we only run it once per second.
     auto now{NodeClock::now()};
-    const auto deadline = now + wait_options.timeout;
     const MillisecondsDouble tick{1000};
     const bool allow_min_difficulty{chainman.GetParams().GetConsensus().fPowAllowMinDifficultyBlocks};
+
+    // Maza fix: the tick and overall deadlines must be tracked on the real
+    // steady clock, not on NodeClock. std::condition_variable::wait_until with
+    // a non-standard clock derives the kernel wake time from _Clock::now(); if
+    // NodeClock is frozen (SetMockTime / FakeNodeClock, as in regtest tests),
+    // "_Clock::now() < __atime" stays true forever and the predicate loop
+    // never observes a timeout, livelocking waitNext at one tick per real
+    // second with the fee re-check below never running again. The tip-time
+    // min-difficulty comparison below still uses NodeClock (mocked) on
+    // purpose, matching the mocked tip timestamps.
+    const auto steady_now0{SteadyClock::now()};
+    const auto steady_deadline = steady_now0 + std::chrono::duration_cast<SteadyClock::duration>(wait_options.timeout);
 
     do {
         bool tip_changed{false};
         {
             WAIT_LOCK(kernel_notifications.m_tip_block_mutex, lock);
             // Note that wait_until() checks the predicate before waiting
-            kernel_notifications.m_tip_block_cv.wait_until(lock, std::min(now + tick, deadline), [&]() EXCLUSIVE_LOCKS_REQUIRED(kernel_notifications.m_tip_block_mutex) {
+            kernel_notifications.m_tip_block_cv.wait_until(lock, std::min(SteadyClock::now() + std::chrono::duration_cast<SteadyClock::duration>(tick), steady_deadline), [&]() EXCLUSIVE_LOCKS_REQUIRED(kernel_notifications.m_tip_block_mutex) {
                 AssertLockHeld(kernel_notifications.m_tip_block_mutex);
                 const auto tip_block{kernel_notifications.TipBlock()};
                 // We assume tip_block is set, because this is an instance
@@ -589,7 +600,7 @@ std::unique_ptr<CBlockTemplate> WaitAndCreateNewBlock(ChainstateManager& chainma
         }
 
         now = NodeClock::now();
-    } while (now < deadline);
+    } while (SteadyClock::now() < steady_deadline);
 
     return nullptr;
 }

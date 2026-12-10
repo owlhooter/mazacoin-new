@@ -16,6 +16,7 @@ from test_framework.util import (
 )
 from test_framework.wallet import (
     MiniWallet,
+    MiniWalletMode,
 )
 
 class MempoolWtxidTest(BitcoinTestFramework):
@@ -24,7 +25,7 @@ class MempoolWtxidTest(BitcoinTestFramework):
 
     def run_test(self):
         node = self.nodes[0]
-        mini_wallet = MiniWallet(node)
+        mini_wallet = MiniWallet(node, mode=MiniWalletMode.P2WSH_OP_TRUE)
         self.log.info('Start with pre-generated blocks')
 
         assert_equal(node.getmempoolinfo()['size'], 0)

@@ -83,7 +83,9 @@ BOOST_AUTO_TEST_CASE(bloom_create_insert_serialize_with_tweak)
 
 BOOST_AUTO_TEST_CASE(bloom_create_insert_key)
 {
-    std::string strSecret = std::string("5Kg1gnAjaLfKiwhhPpGS3QfRg2m6awQvaj98JCZBZQ5SuS2F15C");
+    // Maza mainnet is the default chain (WIF prefix 0xE0); the fixture key is
+    // the same scalar as upstream's Bitcoin-mainnet WIF, re-encoded for Maza.
+    std::string strSecret = std::string("8YHUd3FoPBb4fhVQRTrMcCDmayt2zYJz85wTiabEzJigHCr9bg4");
     CKey key = DecodeSecret(strSecret);
     CPubKey pubkey = key.GetPubKey();
     std::vector<unsigned char> vchPubKey(pubkey.begin(), pubkey.end());

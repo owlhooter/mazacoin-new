@@ -11,7 +11,7 @@ from test_framework.util import (
     assert_equal,
     ensure_for,
 )
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import MiniWallet, MiniWalletMode
 
 MAX_INITIAL_BROADCAST_DELAY = 15 * 60 # 15 minutes in seconds
 
@@ -21,7 +21,7 @@ class MempoolUnbroadcastTest(BitcoinTestFramework):
         self.uses_wallet = None
 
     def run_test(self):
-        self.wallet = MiniWallet(self.nodes[0])
+        self.wallet = MiniWallet(self.nodes[0], mode=MiniWalletMode.P2WSH_OP_TRUE)
         self.test_broadcast()
         self.test_txn_removal()
 

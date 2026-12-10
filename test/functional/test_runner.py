@@ -273,6 +273,7 @@ BASE_SCRIPTS = [
     'mempool_packages.py',
     'mempool_package_limits.py',
     'mempool_package_rbf.py',
+    'maza_mempool_txversion.py',
     'tool_utxo_to_sqlite.py',
     'feature_versionbits_warning.py',
     'feature_blocksxor.py',

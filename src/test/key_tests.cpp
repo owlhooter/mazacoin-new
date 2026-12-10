@@ -24,19 +24,33 @@
 using namespace util::hex_literals;
 using util::ToString;
 
-static const std::string strSecret1 = "5HxWvvfubhXpYYpS3tJkw6fq9jE9j18THftkZjHHfmFiWtmAbrj";
-static const std::string strSecret2 = "5KC4ejrDjv152FGwP386VD1i2NYc5KkfSMyv1nGy1VGDxGHqVY3";
-static const std::string strSecret1C = "Kwr371tjA9u2rFSMZjTNun2PXXP3WPZu2afRHTcta6KxEUdm1vEw";
-static const std::string strSecret2C = "L3Hq7a8FEQwJkW1M2GNKDW28546Vp5miewcCzSqUD9kCAXrJdS3g";
-static const std::string addr1 = "1QFqqMUD55ZV3PJEJZtaKCsQmjLT6JkjvJ";
-static const std::string addr2 = "1F5y5E5FMc5YzdJtB9hLaUe43GDxEKXENJ";
-static const std::string addr1C = "1NoJrossxPBKfCHuJXT4HadJrXRE9Fxiqs";
-static const std::string addr2C = "1CRj2HyM1CXWzHAXLQtiGLyggNT9WQqsDs";
+// Maza regtest carrier note: fixture keys/addresses use the upstream
+// Bitcoin-testnet WIF/address prefixes, which coincide with TESTNET4. Maza
+// chains use their own prefixes (mainnet WIF 0xE0, pubkey 50), so these
+// upstream-prefixed fixtures only decode on the TESTNET4 carrier; every
+// chain-dependent assertion below runs with TESTNET4 selected so the fixture
+// scalars, signatures and pubkey hashes are unchanged.
+static const std::string strSecret1 = "91j9WfVTBvbxWcKigECfohDnoPartAfedckheMdo1VzmHsFkPkQ";
+static const std::string strSecret2 = "92xhEUfmL95CzJnE1P21MoZfg2uKEVHrnJqs6QdUME1GjDwGXKz";
+static const std::string strSecret1C = "cND2ZvtabDbJ1gucx9GWH6XT9kgTAqfb6cotPt5Q5CyxVDhid2EN";
+static const std::string strSecret2C = "cTepaV86fUdZuwUcQgBSapXBhHPuUXsQiykg6sHyiGQCRH13XiUS";
+static const std::string addr1 = "n4mo8QZBt6zjpVmr28rx985jdiw9zwfcvS";
+static const std::string addr2 = "mubvNHAEAdWomjnVtifiQPrNuFpf6cT8ie";
+static const std::string addr1C = "n3KG9rxrmQcaSJmX26RS7VqdiX1w3iSB5t";
+static const std::string addr2C = "mrwgKM4KpDxmmPe93ys66GC1YN3rSvrapB";
 
-static const std::string strAddressBad = "1HV9Lc3sNHZxwj4Zk6fB38tEmBryq2cBiF";
+static const std::string strAddressBad = "mx16df8rBK1DiqYBTfdYs46ZdBTgk78hxD";
 
 
-BOOST_FIXTURE_TEST_SUITE(key_tests, BasicTestingSetup)
+// Fixture strings are upstream-testnet-prefixed (see top-of-file note);
+// this suite runs with the TESTNET4 carrier selected so those fixtures
+// decode. Each later suite's BasicTestingSetup re-selects its own params,
+// so nothing leaks.
+struct KeyTestingSetup : public BasicTestingSetup {
+    KeyTestingSetup() { SelectParams(ChainType::TESTNET4); }
+};
+
+BOOST_FIXTURE_TEST_SUITE(key_tests, KeyTestingSetup)
 
 BOOST_AUTO_TEST_CASE(key_test1)
 {

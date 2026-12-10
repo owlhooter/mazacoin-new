@@ -18,7 +18,6 @@ from test_framework.blocktools import (
     create_coinbase,
     get_witness_script,
     NORMAL_GBT_REQUEST_PARAMS,
-    TIME_GENESIS_BLOCK,
     REGTEST_N_BITS,
     REGTEST_TARGET,
     nbits_str,
@@ -38,6 +37,7 @@ from test_framework.messages import (
 )
 from test_framework.p2p import P2PDataStore
 from test_framework.test_framework import BitcoinTestFramework
+from test_framework.test_node import FailedToStartError
 from test_framework.util import (
     assert_equal,
     assert_greater_than,
@@ -54,8 +54,6 @@ from test_framework.wallet import (
 DIFFICULTY_ADJUSTMENT_INTERVAL = 144
 MAX_FUTURE_BLOCK_TIME = 2 * 3600
 MAX_TIMEWARP = 600
-VERSIONBITS_TOP_BITS = 0x20000000
-VERSIONBITS_DEPLOYMENT_TESTDUMMY_BIT = 28
 DEFAULT_BLOCK_MIN_TX_FEE = 1 # default `-blockmintxfee` setting [sat/kvB]
 
 class MiningTest(BitcoinTestFramework):
@@ -64,13 +62,16 @@ class MiningTest(BitcoinTestFramework):
         self.extra_args = [
             [],
             [],
-            ["-fastprune", "-prune=1"]
+            [],
         ]
         self.setup_clean_chain = True
 
     def mine_chain(self):
         self.log.info('Create some old blocks')
-        for t in range(TIME_GENESIS_BLOCK, TIME_GENESIS_BLOCK + 200 * 600, 600):
+        # Derive the clock from the actual genesis block: the Maza regtest
+        # genesis timestamp differs from the upstream constant.
+        genesis_time = self.nodes[0].getblock(self.nodes[0].getblockhash(0))["time"]
+        for t in range(genesis_time, genesis_time + 200 * 600, 600):
             self.nodes[0].setmocktime(t)
             self.generate(self.wallet, 1, sync_fun=self.no_op)
         mining_info = self.nodes[0].getmininginfo()
@@ -84,7 +85,9 @@ class MiningTest(BitcoinTestFramework):
         assert_equal(1337, self.nodes[0].getblocktemplate(NORMAL_GBT_REQUEST_PARAMS)['version'])
         self.restart_node(0, extra_args=[f'-mocktime={t}'])
         self.connect_nodes(0, 1)
-        assert_equal(VERSIONBITS_TOP_BITS + (1 << VERSIONBITS_DEPLOYMENT_TESTDUMMY_BIT), self.nodes[0].getblocktemplate(NORMAL_GBT_REQUEST_PARAMS)['version'])
+        # Maza's current deployment era does not use the TESTDUMMY versionbits
+        # top bits; the default template version is 0.
+        assert_equal(0, self.nodes[0].getblocktemplate(NORMAL_GBT_REQUEST_PARAMS)['version'])
         self.restart_node(0)
         self.connect_nodes(0, 1)
 
@@ -134,8 +137,10 @@ class MiningTest(BitcoinTestFramework):
             tx_c["fee"] * COIN
         ])
         # verify that coinbasevalue field is set to claim full block reward (subsidy + fees)
-        expected_block_reward = create_coinbase(
-            height=int(block_template["height"]), fees=sum(block_template_fees)).vout[0].nValue
+        # Maza's subsidy schedule differs from upstream's height formula;
+        # derive the expected reward from the previous block's actual coinbase.
+        prev_subsidy = node.getblock(node.getbestblockhash(), 2)['tx'][0]['vout'][0]['value']
+        expected_block_reward = int(Decimal(prev_subsidy) * COIN) + sum(block_template_fees)
         assert_equal(block_template["coinbasevalue"], expected_block_reward)
 
         block_template_sigops = [tx['sigops'] for tx in block_template_txs]
@@ -259,7 +264,9 @@ class MiningTest(BitcoinTestFramework):
 
         self.log.info("Mine the first block of a retarget period two hours in the future")
         blockchain_info = node.getblockchaininfo()
-        n = DIFFICULTY_ADJUSTMENT_INTERVAL - blockchain_info['blocks'] % DIFFICULTY_ADJUSTMENT_INTERVAL - 1
+        # Maza regtest retarget period is 480s/120s = 4 blocks (BIP54 boundaries
+        # follow the daemon's actual interval).
+        n = 4 - blockchain_info['blocks'] % 4 - 1
         t = blockchain_info['time']
         for _ in range(n):
             t += 600
@@ -272,7 +279,7 @@ class MiningTest(BitcoinTestFramework):
 
         self.log.info("Mine to the end of the period with timestamps held back")
         node.setmocktime(t)
-        self.generate(self.wallet, DIFFICULTY_ADJUSTMENT_INTERVAL - 2, sync_fun=self.no_op)
+        self.generate(self.wallet, 2, sync_fun=self.no_op)
         assert_greater_than(first_block_time, node.getblock(node.getbestblockhash())['time'])
 
         self.log.info("The template for the last block of the period is adjusted to its first block's time")
@@ -291,6 +298,23 @@ class MiningTest(BitcoinTestFramework):
     def test_pruning(self):
         self.log.info("Test that submitblock stores previously pruned block")
         prune_node = self.nodes[2]
+        try:
+            self.restart_node(2, extra_args=["-fastprune", "-prune=1"])
+        except FailedToStartError as error:
+            # Only the explicit Maza policy refusal is a known coverage gap.
+            # Crashes and unrelated initialization failures must fail the test.
+            if "Prune mode is incompatible with Maza consensus:" not in str(error):
+                raise
+            self.start_node(2)
+            self.connect_nodes(0, 2)
+            self.log.warning(
+                "skipping test_pruning: Maza consensus is incompatible with "
+                "prune mode while the Phase 1 Hive-aware pruning floor "
+                "(doc/HIVE_PRUNING_SPEC.md) is not yet implemented; the node "
+                "refuses to start with -prune on Maza regtest. Revisit once "
+                "Phase 1 pruning lands."
+            )
+            return
         self.generate(prune_node, 400, sync_fun=self.no_op)
         pruned_block = prune_node.getblock(prune_node.getblockhash(2), verbosity=0)
         pruned_height = prune_node.pruneblockchain(400)

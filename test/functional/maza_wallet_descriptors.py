@@ -22,9 +22,6 @@ ABSENT_METHODS = ["dumpwallet", "dumpdescriptors"]
 class MazaWalletDescriptorsTest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 1
-        # Runs on the standard functional-framework regtest chain. The Maza
-        # standalone -mazaregtest chain (which forces non-listening) has its
-        # own ctest-level coverage in test/maza_regtest_smoke.py.
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
@@ -49,8 +46,18 @@ class MazaWalletDescriptorsTest(BitcoinTestFramework):
             if d.get("range") is not None:
                 r["range"] = d["range"]
             reqs.append(r)
+        assert any(r["desc"].startswith("tr(") for r in reqs), reqs
+        assert any(not r["desc"].startswith("tr(") for r in reqs), reqs
         results = wallet.importdescriptors(reqs)
-        assert all(s["success"] for s in results), results
+        assert_equal(len(results), len(reqs))
+        for request, result in zip(reqs, results):
+            if request["desc"].startswith("tr("):
+                assert_equal(result, {"success": False, "error": {
+                    "code": -8,
+                    "message": "Taproot (bech32m) descriptors are not available on Maza chains until taproot activates.",
+                }})
+            else:
+                assert result["success"], result
 
     def run_test(self):
         node = self.nodes[0]

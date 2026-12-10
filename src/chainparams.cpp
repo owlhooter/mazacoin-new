@@ -119,7 +119,6 @@ void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& opti
 {
     if (auto value = args.GetBoolArg("-fastprune")) options.fastprune = *value;
     if (HasTestOption(args, "bip94")) options.enforce_bip94 = true;
-    options.maza = args.GetBoolArg("-mazaregtest", false);
 
     HandleDeploymentArgs(args, options.dep_opts);
 }
@@ -137,7 +136,8 @@ std::unique_ptr<const CChainParams> CreateChainParams(const ArgsManager& args, c
     // directive 2026-12-07): launching mazad with no arguments runs Maza
     // mainnet; -testnet selects the Maza testnet. The former opt-in flags
     // (-mazamainnet/-mazatestnet) remain registered but are no longer
-    // required. Regtest and other chains keep upstream-style parameters.
+    // required. Regtest is the Maza regression chain (operator directive
+    // 2026-12-09); testnet4/signet keep upstream-style parameters.
     if (chain == ChainType::MAIN || chain == ChainType::TESTNET) {
         return CChainParams::MazaPublic(chain);
     }

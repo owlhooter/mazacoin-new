@@ -36,9 +36,11 @@ from test_framework.messages import (
 )
 from test_framework.script import (
     CScript,
+    OP_DROP,
     OP_NOP,
     OP_RETURN,
     OP_TRUE,
+    sha256,
     sign_input_legacy,
     taproot_construct,
 )
@@ -48,7 +50,9 @@ from test_framework.script_util import (
     key_to_p2pkh_script,
     key_to_p2sh_p2wpkh_script,
     key_to_p2wpkh_script,
+    script_to_p2wsh_script,
 )
+from test_framework.segwit_addr import encode_segwit_address
 from test_framework.util import (
     assert_equal,
     assert_greater_than_or_equal,
@@ -72,19 +76,21 @@ class MiniWalletMode(Enum):
     should contain an actual signature, the raw modes RAW_OP_TRUE and RAW_P2PK
     can be useful. In order to avoid mixing of UTXOs between different MiniWallet
     instances, a tag name can be passed to the default mode, to create different
-    output scripts. Note that the UTXOs from the pre-generated test chain can
-    only be spent if no tag is passed. Summary of modes:
+    output scripts. Use P2WSH_OP_TRUE to spend the pre-generated Maza regtest
+    chain's anyone-can-spend outputs. Summary of modes:
 
                     |      output       |           |  tx is   | can modify |  needs
          mode       |    description    |  address  | standard | scriptSig  | signing
     ----------------+-------------------+-----------+----------+------------+----------
     ADDRESS_OP_TRUE | anyone-can-spend  |  bech32m  |   yes    |    no      |   no
+    P2WSH_OP_TRUE   | anyone-can-spend  |  bech32   |   yes    |    no      |   no
     RAW_OP_TRUE     | anyone-can-spend  |  - (raw)  |   no     |    yes     |   no
     RAW_P2PK        | pay-to-public-key |  - (raw)  |   yes    |    yes     |   yes
     """
     ADDRESS_OP_TRUE = 1
     RAW_OP_TRUE = 2
     RAW_P2PK = 3
+    P2WSH_OP_TRUE = 4
 
 
 class MiniWallet:
@@ -108,9 +114,13 @@ class MiniWallet:
             internal_key = None if tag_name is None else compute_xonly_pubkey(hash256(tag_name.encode()))[0]
             self._address, self._taproot_info = create_deterministic_address_bcrt1_p2tr_op_true(internal_key)
             self._scriptPubKey = address_to_scriptpubkey(self._address)
+        elif mode == MiniWalletMode.P2WSH_OP_TRUE:
+            self._witness_script = CScript([OP_TRUE]) if tag_name is None else CScript([sha256(tag_name.encode()), OP_DROP, OP_TRUE])
+            self._address = encode_segwit_address("rmaza", 0, sha256(self._witness_script))
+            self._scriptPubKey = script_to_p2wsh_script(self._witness_script)
 
         # When the pre-mined test framework chain is used, it contains coinbase
-        # outputs to the MiniWallet's default address in blocks 76-100
+        # outputs to the P2WSH_OP_TRUE address in blocks 76-100
         # (see method BitcoinTestFramework._initialize_chain())
         # The MiniWallet needs to rescan_utxos() in order to account
         # for those mature UTXOs, so that all txs spend confirmed coins
@@ -193,6 +203,10 @@ class MiniWallet:
                     leaf_info.script,
                     bytes([leaf_info.version | self._taproot_info.negflag]) + self._taproot_info.internal_pubkey,
                 ]
+        elif self._mode == MiniWalletMode.P2WSH_OP_TRUE:
+            tx.wit.vtxinwit = [CTxInWitness() for _ in tx.vin]
+            for i in tx.wit.vtxinwit:
+                i.scriptWitness.stack = [self._witness_script]
         else:
             assert False
 
@@ -216,7 +230,7 @@ class MiniWallet:
         return descsum_create(f'raw({self._scriptPubKey.hex()})')
 
     def get_address(self):
-        assert_equal(self._mode, MiniWalletMode.ADDRESS_OP_TRUE)
+        assert self._mode in (MiniWalletMode.ADDRESS_OP_TRUE, MiniWalletMode.P2WSH_OP_TRUE)
         return self._address
 
     def get_utxo(self, *, txid: str = '', vout: Optional[int] = None, mark_as_spent=True, confirmed_only=False) -> dict:
@@ -368,6 +382,9 @@ class MiniWallet:
         # calculate fee
         if self._mode in (MiniWalletMode.RAW_OP_TRUE, MiniWalletMode.ADDRESS_OP_TRUE):
             vsize = Decimal(104)  # anyone-can-spend
+        elif self._mode == MiniWalletMode.P2WSH_OP_TRUE:
+            # Marker/flag, stack count and script length add four witness bytes.
+            vsize = Decimal(94 + (4 + len(self._witness_script) + 3) // 4)
         elif self._mode == MiniWalletMode.RAW_P2PK:
             vsize = Decimal(168)  # P2PK (73 bytes scriptSig + 35 bytes scriptPubKey + 60 bytes other)
         else:
