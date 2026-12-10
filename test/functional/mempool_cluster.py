@@ -12,10 +12,12 @@ from test_framework.mempool_util import (
 )
 from test_framework.messages import (
     COIN,
+    WITNESS_SCALE_FACTOR,
 )
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.wallet import (
     MiniWallet,
+    MiniWalletMode,
 )
 from test_framework.util import (
     assert_equal,
@@ -244,23 +246,46 @@ class MempoolClusterTest(BitcoinTestFramework):
         self.log.info(f"Test merging clusters with sizes totaling {max_cluster_size_vbytes} vB")
         num_txns = 10
         # Leave some buffer so it is possible to add a reasonably-sized transaction.
+        #
+        # Maza fixture note (P2WSH_OP_TRUE adaptation): the cluster size limit is
+        # enforced on the cluster's summed WEIGHT (max_cluster_size_vbytes *
+        # WITNESS_SCALE_FACTOR), not on the sum of per-tx ceil'd vsize. The
+        # P2WSH_OP_TRUE singletons' weights are not multiples of 4 (e.g. 381 WU
+        # reported as 96 vB), so summing vsize overstates the cluster by up to
+        # 3 WU per tx and the upstream target_vsize = vsize_remaining + 4 can
+        # actually stay under the weight limit. Compute the remaining budget in
+        # weight units so both mergers are unambiguous.
         utxos_to_merge = []
-        vsize_remaining = max_cluster_size_vbytes
+        # For large limits, pad the singletons so the cluster approaches the
+        # limit and the over-limit merger stays within MAX_STANDARD_TX_WEIGHT
+        # (~100000 vB); with ~50000 vB of remaining budget the mergers are
+        # comfortably standard. For small limits the natural singleton size
+        # already leaves ample headroom.
+        pad_target_vsize = (max_cluster_size_vbytes - 50000) // num_txns
+        weight_remaining = max_cluster_size_vbytes * WITNESS_SCALE_FACTOR
         for _ in range(num_txns):
             confirmed_utxo = self.wallet.get_utxo(confirmed_only=True)
-            singleton = self.wallet.send_self_transfer(from_node=node, utxo_to_spend=confirmed_utxo)
+            singleton = self.wallet.send_self_transfer(
+                from_node=node, utxo_to_spend=confirmed_utxo,
+                target_vsize=pad_target_vsize if pad_target_vsize > 0 else 0)
             assert singleton["txid"] in node.getrawmempool()
             utxos_to_merge.append(singleton["new_utxo"])
-            vsize_remaining -= singleton["tx"].get_vsize()
+            weight_remaining -= singleton["tx"].get_weight()
 
+        vsize_remaining = weight_remaining // WITNESS_SCALE_FACTOR
         assert_greater_than_or_equal(vsize_remaining, 500)
 
         # Create a transaction spending from all clusters that exceeds the cluster size limit.
-        tx_merger_too_big = self.wallet.create_self_transfer_multi(utxos_to_spend=utxos_to_merge, target_vsize=vsize_remaining + 4, fee_per_output=10000)
+        # A tx padded to vsize T has weight in ((T-1)*4, T*4]; targeting
+        # weight_remaining//4 + 2 guarantees weight >= weight_remaining + 5,
+        # i.e. the merged cluster strictly exceeds the limit.
+        tx_merger_too_big = self.wallet.create_self_transfer_multi(utxos_to_spend=utxos_to_merge, target_vsize=weight_remaining // WITNESS_SCALE_FACTOR + 2, fee_per_output=10000)
         assert_raises_rpc_error(-26, "too-large-cluster", node.sendrawtransaction, tx_merger_too_big["hex"])
 
         # A transaction that is slightly smaller should work.
-        tx_merger_small = self.wallet.create_self_transfer_multi(utxos_to_spend=utxos_to_merge[:-1], target_vsize=vsize_remaining - 4, fee_per_output=10000)
+        # Targeting weight_remaining//4 keeps the merger's weight <= the
+        # remaining budget, so the merged cluster stays within the limit.
+        tx_merger_small = self.wallet.create_self_transfer_multi(utxos_to_spend=utxos_to_merge[:-1], target_vsize=vsize_remaining, fee_per_output=10000)
         node.sendrawtransaction(tx_merger_small["hex"])
         assert tx_merger_small["txid"] in node.getrawmempool()
 
@@ -389,7 +414,7 @@ class MempoolClusterTest(BitcoinTestFramework):
 
     def run_test(self):
         node = self.nodes[0]
-        self.wallet = MiniWallet(node)
+        self.wallet = MiniWallet(node, mode=MiniWalletMode.P2WSH_OP_TRUE)
         self.generate(self.wallet, 400)
 
         self.test_getmempoolcluster()

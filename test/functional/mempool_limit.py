@@ -22,6 +22,7 @@ from test_framework.wallet import (
     COIN,
     DEFAULT_FEE,
     MiniWallet,
+    MiniWalletMode,
 )
 
 
@@ -196,7 +197,7 @@ class MempoolLimitTest(BitcoinTestFramework):
 
     def run_test(self):
         node = self.nodes[0]
-        self.wallet = MiniWallet(node)
+        self.wallet = MiniWallet(node, mode=MiniWalletMode.P2WSH_OP_TRUE)
         miniwallet = self.wallet
 
         # Generate coins needed to create transactions in the subtests (excluding coins used in fill_mempool).
