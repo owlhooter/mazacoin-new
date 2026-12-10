@@ -274,6 +274,7 @@ BASE_SCRIPTS = [
     'mempool_package_limits.py',
     'mempool_package_rbf.py',
     'maza_mempool_txversion.py',
+    'maza_mempool_ephemeral_dust.py',
     'tool_utxo_to_sqlite.py',
     'feature_versionbits_warning.py',
     'feature_blocksxor.py',
