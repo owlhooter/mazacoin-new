@@ -48,9 +48,12 @@ R4 0.16.3/0.16.4 mixed-version interop — PARTIAL (updated 2026-12-09): live 0.
    0.16.3 untested (no 0.16.3 node/binary), no repo-level automated mixed-version test
    for CI, relay/reorg scenarios untested.
    Sequenced by operator AFTER mainnet sync frontier passes 4510097.
-R5 SegWit/tx-v2/wallet-migration/taproot-restriction verification — PARTIAL: wallet
-   migration 18/18 PASS; native-SegWit defaults, taproot wallet restriction, tx-v2
-   default verification NOT IMPLEMENTED.
+R5 SegWit/tx-v2/wallet-migration/taproot-restriction verification — PARTIAL: encrypted
+   legacy migration and multisig are live-proven; native-SegWit receive/change defaults,
+   tx-v2 defaults, and premature Taproot wallet/descriptor restrictions are implemented
+   and covered by Maza evidence. Migrated-wallet native-SegWit spending remains unproven
+   because MazaPublic rejects REGTEST and no offline matching-genesis spend vehicle exists;
+   no Maza-scoped wallet-migration CI job is present.
 R6 no test weakening — IN FORCE (standing).
 R7 consensus-expectation justifications — PRACTICED (legacy-node comparison for
    activation heights; audit cap evidence) — needs formal per-change justification docs.
