@@ -17,9 +17,9 @@ using util::Join;
 /**
  * Name of client reported in the 'version' message. Report the same name
  * across front ends, so the name does not distinguish servers and GUI users.
- * Keep the upstream identifier for protocol and functional test compatibility.
+ * Identify the MazaCore node consistently to peers and across front ends.
  */
-const std::string UA_NAME("Satoshi");
+const std::string UA_NAME("MazaCore");
 
 
 #include <bitcoin-build-info.h> // IWYU pragma: keep
