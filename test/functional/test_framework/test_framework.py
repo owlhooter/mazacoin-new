@@ -442,7 +442,13 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             )
 
         if self.bind_to_localhost_only:
-            extra_confs = [["bind=127.0.0.1"]] * num_nodes
+            requested_args = extra_args if extra_args is not None else [[]] * num_nodes
+            # -listen=0 already disables all P2P listeners.  Supplying a bind
+            # address as well is rejected by InitParameterInteraction.
+            extra_confs = [
+                [] if any(arg == "-listen=0" for arg in requested_args[i]) else ["bind=127.0.0.1"]
+                for i in range(num_nodes)
+            ]
         else:
             extra_confs = [[]] * num_nodes
         if extra_args is None:

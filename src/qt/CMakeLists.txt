@@ -261,6 +261,9 @@ add_executable(bitcoin-qt WIN32
   ../init/bitcoin-qt.cpp
 )
 
+# Keep the upstream target name for integration, but ship the Maza-branded GUI.
+set_target_properties(bitcoin-qt PROPERTIES OUTPUT_NAME maza-qt)
+
 add_windows_application_manifest(bitcoin-qt)
 
 target_link_libraries(bitcoin-qt
