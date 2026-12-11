@@ -16,9 +16,9 @@ The optional `bitcoin-chainstate` kernel demo supports only explicit upstream `-
 
 ```sh
 mkdir -p "$PWD/build/maza-example"
-build/bin/mazad -regtest -mazaregtest -networkactive=0 -datadir="$PWD/build/maza-example" -daemonwait
-build/bin/maza-cli -regtest -mazaregtest -datadir="$PWD/build/maza-example" getblockheader 57939ce0a96bf42965fee5956528a456d0edfb879b8bd699bcbb4786d27b979d
-build/bin/maza-cli -regtest -mazaregtest -datadir="$PWD/build/maza-example" stop
+build/bin/mazad -regtest -networkactive=0 -datadir="$PWD/build/maza-example" -daemonwait
+build/bin/maza-cli -regtest -datadir="$PWD/build/maza-example" getblockheader 57939ce0a96bf42965fee5956528a456d0edfb879b8bd699bcbb4786d27b979d
+build/bin/maza-cli -regtest -datadir="$PWD/build/maza-example" stop
 ```
 
 The experimental chain uses the legacy Maza regtest genesis, message magic, address encodings, ports, target spacing and base subsidy schedule. The coinbase Merkle root is `62d496378e5834989dd9594cfc168dbb76f84a39bbda18286cddc7d1d1589f4f`, not the stale assertion in Maza 0.16.4. Snapshot loading is disabled in Maza regtest; Bitcoin regtest snapshot fixtures are not valid for this chain. Other consensus and policy still use upstream defaults: this is not a compatible replacement for the legacy Maza regtest node.
