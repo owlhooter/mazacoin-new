@@ -47,7 +47,8 @@ R4 0.16.3/0.16.4 mixed-version interop — PARTIAL (updated 2026-12-09): live 0.
    blocks with zero rejects, block hashes equal at 0/630579/630580/630648/tip. Gaps:
    0.16.3 untested (no 0.16.3 node/binary), no repo-level automated mixed-version test
    for CI, relay/reorg scenarios untested.
-   Sequenced by operator AFTER mainnet sync frontier passes 4510097.
+   Sequenced by operator after the bounded mainnet acceptance work; the separate
+   chain-audit campaign is COMPLETED and must not extend beyond height 4510303.
 R5 SegWit/tx-v2/wallet-migration/taproot-restriction verification — PARTIAL: encrypted
    legacy migration and multisig are live-proven; native-SegWit receive/change defaults,
    tx-v2 defaults, and premature Taproot wallet/descriptor restrictions are implemented
@@ -77,6 +78,7 @@ R12 accurate test reporting (passed/failed/skipped/unexecuted) — IN FORCE; hou
 - The dev checklist (/opt/data/maza-32.1-handoff-checklist.md) is the work queue; the
   hourly report surfaces done/partial/open every cycle.
 - Sequencing directive (operator): taproot window 4 months (2027-04-08, P0-2k pending
-  rebuild) -> mainnet sync resume -> 0.16.x compat campaign after sync passes 4510097.
+  rebuild) -> bounded mainnet acceptance -> 0.16.x compatibility evidence. The
+  chain-audit campaign is completed at height 4510303 and has no extension path.
 - RC tag remains operator-gated: green CI + sync frontier + operator sign-off.
 - RC TAG ORDERING (operator 2026-12-11): the RC tag is the LAST act before release. It is only requested after every RC-checklist workstream is complete and independently verified ([x]: RBF parity, wallet migration/SegWit spends, 0.16.3+0.16.4 interop, pruning Phase 1, BeeKeeper, full-replay equality, CI greens). Never request, prepare, or pre-stage an RC tag while any workstream is [~].
