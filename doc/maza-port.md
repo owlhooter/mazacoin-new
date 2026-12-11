@@ -31,6 +31,18 @@ The `CChainParams::MazaPublic` factory defines and the node selects Maza mainnet
 
 Run `cmake --build build --target test_maza_chainparams` and `ctest --test-dir build -R '^maza_chainparams$' --output-on-failure --no-tests=error` to verify the network identities without starting a node or contacting any peers.
 
+## Compatibility evidence matrix
+
+| Area | Current evidence | Status and boundary |
+| --- | --- | --- |
+| Linux 32.1 build and branded tools | Offline GUI probe produced executable `mazad`, `maza-cli`, and `maza-qt`; the `maza_*` suite has passed 36/36 in the isolated probe tree. | Verified for the recorded Linux environment; other platforms are not established. |
+| Maza 0.16.4 testnet interoperability | The promoted offline evidence runs the ported daemon and legacy node in both handshake directions and replays genesis through height 886451 with zero rejects and matching checkpoint hashes. | Verified for the recorded testnet smoke path; relay/reorg coverage remains open. |
+| Maza 0.16.3 interoperability | No 0.16.3 node or binary is present in the offline evidence set. | Unexecuted; do not report as passed. |
+| Wallet migration and native-SegWit spending | Legacy migration, multisig, native-SegWit receive/change defaults, and wallet restrictions are evidenced separately. A migrated-wallet witness spend has no matching-genesis offline vehicle because `MazaPublic` is rejected for REGTEST. | Partial; receiving/change is evidenced, migrated-wallet spending is not. |
+| RBF/package policy comparison | The controlled v32.1 comparison attributes the observed difference to `TX_MAX_STANDARD_VERSION=2` before replacement selection. | Partial; this is policy-boundary attribution, not replacement-engine parity. |
+
+This matrix records only evidence available in the repository and offline evidence directories; it is not a claim of public-network compatibility.
+
 `maza_amount` compares the legacy Maza output-value and transaction-output-total limit (2,400,000,000 MAZA inclusive) with Bitcoin's unchanged transaction checks. `CheckArchivedOutputAmounts` is for offline output arithmetic only. It does not validate transaction structure, input values, fees, or coinbase rewards. The daemon, RPC and wallet do not use this helper; raising the shared Bitcoin `MAX_MONEY` is not a substitute for porting those paths.
 
 `CheckArchivedInputAmounts` takes the resolved input coins in transaction order and an already checked output total. It checks availability before coinbase maturity, enforces the Maza input sum limit and returns the transaction fee. The caller must establish that the transaction is structurally valid and resolve inputs on the correct branch. This helper does not modify the UTXO set, execute scripts, or accumulate fees across a block.
