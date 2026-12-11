@@ -63,7 +63,10 @@ R9 CI green before merge/tag — IN FORCE (FF-only pushes; RC tag operator-signe
 R10 full mainnet+testnet replay vs 0.16.4 (hashes/chainwork/UTXO/boundaries) —
    PARTIAL: testnet full IBD done; mainnet replay stalled at 2129674 (resuming);
    canonical UTXO + chainwork comparison not yet executed.
-R11 documented compatibility matrix — NOT STARTED (doc/maza-port.md stale).
+R11 documented compatibility matrix — IN FORCE: doc/maza-port.md records the
+   bounded 0.16.4 evidence, explicitly unexecuted 0.16.3 coverage, partial
+   migrated-wallet SegWit spending, and controlled RBF policy-boundary
+   attribution. It does not claim public-network compatibility.
 R12 accurate test reporting (passed/failed/skipped/unexecuted) — IN FORCE; hourly
    report now distinguishes done/partial/open; CI watcher reports baseline vs new reds.
 
