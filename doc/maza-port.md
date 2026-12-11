@@ -10,7 +10,7 @@ cmake --build build
 ctest --test-dir build -R '^maza_' --output-on-failure --no-tests=error
 ```
 
-Use a disposable data directory. The Maza mode requires `-networkactive=0` at startup and keeps peer services disabled, including Tor, I2P and port mapping. The executables are `mazad` and `maza-cli`; the CMake build targets retain their inherited names for build-script compatibility.
+Use a disposable data directory. The Maza mode requires `-networkactive=0` at startup and keeps peer services disabled, including Tor, I2P and port mapping. The shipped executables are `mazad`, `maza-cli`, and `maza-qt`; CMake build targets retain inherited names only where required for build-script compatibility.
 
 The optional `bitcoin-chainstate` kernel demo supports only explicit upstream `-regtest DATADIR`. It does not load Maza chain parameters or replay a Maza archive.
 
@@ -27,7 +27,7 @@ The separate legacy fix (`dca0ef429f99fcdb01da8de4a586a03209c1832f`) updates the
 
 ## Public-chain port status
 
-The offline `CChainParams::MazaPublic` factory defines Maza mainnet and testnet genesis, peer magic and ports, historical DNS seed names, Base58/Bech32 prefixes, BIP34/65/66 heights, subsidy parameters and SHA-256 target limits from [Maza 0.16.4](https://github.com/MazaCoin/maza/tree/03e8f72746757b603d9855d3130cbffcd5100430). The node does not select these definitions yet. The definitions do not import trusted chainwork, assumed-valid blocks or UTXO snapshots. CSV and SegWit activation still need a history-based port rather than guessed heights.
+The `CChainParams::MazaPublic` factory defines and the node selects Maza mainnet and testnet genesis, peer magic and ports, historical DNS seed names, Base58/Bech32 prefixes, BIP34/65/66 heights, subsidy parameters and SHA-256 target limits from [Maza 0.16.4](https://github.com/MazaCoin/maza/tree/03e8f72746757b603d9855d3130cbffcd5100430). The definitions do not import trusted chainwork, assumed-valid blocks or UTXO snapshots. CSV and SegWit deployment state remains a documented partial port where branch-aware historical heights still require reconciliation.
 
 Run `cmake --build build --target test_maza_chainparams` and `ctest --test-dir build -R '^maza_chainparams$' --output-on-failure --no-tests=error` to verify the network identities without starting a node or contacting any peers.
 
@@ -59,7 +59,7 @@ Run `cmake --build build --target test_maza_chainparams` and `ctest --test-dir b
 
 ## Deployment schedule
 
-The public Maza parameter sets record **2027-11-30 00:00:00 UTC** (`1827532800`) as the proposed median-time-past start for Taproot/Tapscript (BIPs 341/342, using BIP340 Schnorr signatures). Maza 0.16.4 does not implement Taproot. This is a signalling start, not automatic activation or a change to the deployed network. The signalling bit, threshold, window and timeout must be finalized for Maza before live use. In particular the upstream unconditional Taproot flag must be replaced by a Maza deployment gate, and the existing Maza block-version layout must be respected.
+The public Maza parameter sets record **2027-04-08 00:00:00 UTC** (`1807142400`) as the proposed signalling start for Taproot/Tapscript (BIPs 341/342, using BIP340 Schnorr signatures). Maza 0.16.4 does not implement Taproot. This is a signalling start, not automatic activation or a change to the deployed network; Taproot wallet and descriptor generation remain disabled on Maza chains until activation. The signalling bit, threshold, window and timeout must be finalized for Maza before live use, and the existing Maza block-version layout must be respected.
 
 CSV (BIPs 68/112/113) and SegWit/NULLDUMMY (BIPs 141/143/147) are implemented in the 0.16.4 node. Their historical activation state must be replayed before assigning a new date to any group that did not activate. Already-active Maza rules keep their history; testnet-only and non-consensus Bitcoin BIPs are not mainnet deployments.
 
