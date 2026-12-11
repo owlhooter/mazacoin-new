@@ -61,8 +61,11 @@ R8 resolve all comp errors/failures/sanitizers — IN PROGRESS: CI run 481054897
    lint+tidy green; remaining reds attributed to baseline runner-env.
 R9 CI green before merge/tag — IN FORCE (FF-only pushes; RC tag operator-signed).
 R10 full mainnet+testnet replay vs 0.16.4 (hashes/chainwork/UTXO/boundaries) —
-   PARTIAL: testnet full IBD done; mainnet replay stalled at 2129674 (resuming);
-   canonical UTXO + chainwork comparison not yet executed.
+   PARTIAL: live daemon mainnet acceptance IBD completed through height 4512410
+   with zero rejects, and testnet full IBD completed through height 886451. The
+   chain-audit campaign remains hard-capped and COMPLETED at 4510303. Canonical
+   0.16.4 UTXO/chainwork equality and the remaining independent replay-boundary
+   comparison are not yet executed; do not describe this as full replay parity.
 R11 documented compatibility matrix — IN FORCE: doc/maza-port.md records the
    bounded 0.16.4 evidence, explicitly unexecuted 0.16.3 coverage, partial
    migrated-wallet SegWit spending, and controlled RBF policy-boundary
