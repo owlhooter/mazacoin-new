@@ -70,3 +70,4 @@ R12 accurate test reporting (passed/failed/skipped/unexecuted) — IN FORCE; hou
 - Sequencing directive (operator): taproot window 4 months (2027-04-08, P0-2k pending
   rebuild) -> mainnet sync resume -> 0.16.x compat campaign after sync passes 4510097.
 - RC tag remains operator-gated: green CI + sync frontier + operator sign-off.
+- RC TAG ORDERING (operator 2026-12-11): the RC tag is the LAST act before release. It is only requested after every RC-checklist workstream is complete and independently verified ([x]: RBF parity, wallet migration/SegWit spends, 0.16.3+0.16.4 interop, pruning Phase 1, BeeKeeper, full-replay equality, CI greens). Never request, prepare, or pre-stage an RC tag while any workstream is [~].
