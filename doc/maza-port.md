@@ -1,6 +1,6 @@
 # Maza on Bitcoin Core 32.1 (development only)
 
-This branch starts from Bitcoin Core `v32.1` (`f0de87f040621468b956f01f526a43a010310501`). Do not run it against Maza mainnet, testnet, a production wallet, or existing chainstate. Node startup on public chains is blocked. The default Bitcoin regtest rules remain available with `-regtest` for upstream tests.
+This branch starts from Bitcoin Core `v32.1` (`f0de87f040621468b956f01f526a43a010310501`). Do not run it against Maza mainnet, testnet, a production wallet, or existing chainstate. Node startup on public chains is blocked. Plain `-regtest` selects the upstream Bitcoin regtest rules for upstream tests; the separate experimental Maza regtest requires the explicit `-mazaregtest` selector and is not a legacy-network replacement.
 
 ## Build and exercise the Maza slice
 
