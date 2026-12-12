@@ -18,6 +18,7 @@ export GOAL="install"
 export BITCOIN_CONFIG="\
   --preset=dev-mode \
   -DENABLE_WALLET=ON \
+  -DSQLITE3_LIBRARY=/opt/data/cache/scratch/boost-sysroot/usr/lib/x86_64-linux-gnu/libsqlite3.a \
   -DENABLE_IPC=OFF \
   -DBUILD_TESTS=ON \
   -DBUILD_DAEMON=ON \
