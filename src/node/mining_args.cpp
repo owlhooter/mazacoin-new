@@ -75,7 +75,7 @@ Result<BlockCreateOptions> ReadMiningArgs(const ArgsManager& args)
     options.block_max_weight = args.GetArg<uint64_t>("-blockmaxweight");
 
     if (auto result{CheckMiningOptions(options, /*use_argnames=*/true)}; !result) return Error{util::ErrorString(result)};
-    return options;
+    return std::move(options);
 }
 
 BlockCreateOptions FlattenMiningOptions(BlockCreateOptions options)
