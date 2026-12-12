@@ -40,15 +40,17 @@ R2 upstream tests updated for Maza behavior — PARTIAL: monetary/fuzz updates d
 R3 regression tests for every Maza consensus change — PARTIAL: BIP9/Hive/BCT/oracle
    tests exist (ctest 31/31); gaps: SHA-256d edge cases, difficulty adjustment history
    vectors, provisional-vs-validated chainwork unit, 1350s future-time unit.
-R4 0.16.3/0.16.4 mixed-version interop — PARTIAL (updated 2026-12-11): live 0.16.4 testnet
+R4 0.16.3/0.16.4 mixed-version interop — PARTIAL (updated 2026-12-12): live 0.16.4 testnet
    interop smoke PASS x2 (byte-identical assertions, $E/interop-legacy-node.py + promoted
    logs $E/interop-legacy-node{,-run2}.log): ported mazad v1-handshakes the legacy
    MazaCore:0.16.4 node in BOTH directions, replays genesis..886451 from legacy-served
    blocks with zero rejects, block hashes equal at 0/630579/630580/630648/tip. Gaps:
    0.16.3 fixture is now locally available and smoke-verified (`v0.16.3.0-326935b8e`,
    archive SHA-256 `57ef923ecc518119bf74681a932e250fd87035e8c717f95781df1d0d303ddf48`),
-   but mixed-version interop is still unexecuted; no repo-level automated mixed-version
-   test exists for CI, and relay/reorg scenarios remain untested.
+   0.16.3 now has a live outbound handshake to the current test-service at height 886457
+   (evidence: `$E/interop-0163-MAZA-74452b21ac80-1797045581/run.log`); this is not direct
+   0.16.3 <-> 32.1 relay or synchronized replay. No repo-level automated mixed-version test
+   exists for CI, and relay/reorg scenarios remain untested.
    Sequenced by operator after the bounded mainnet acceptance work; the separate
    chain-audit campaign is COMPLETED and must not extend beyond height 4510303.
 R5 SegWit/tx-v2/wallet-migration/taproot-restriction verification — PARTIAL: encrypted
