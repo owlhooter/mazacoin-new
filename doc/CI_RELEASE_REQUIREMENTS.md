@@ -30,6 +30,11 @@ blockchain and introducing modern wallet functionality.
     architectures, legacy clients, wallet formats, mining algorithms.
 12. Report all test results accurately, distinguishing passed, failed, skipped, and
     unexecuted tests. An unexecuted test must never be represented as passed.
+13. Before the RC tag, replace the upstream `test_bitcoin` executable/target name
+    with `test_maza` throughout CMake, CI, coverage, packaging, release scripts,
+    and operator documentation; use `test_maza-qt` for the Qt test binary where
+    applicable, and verify the final tree contains no stale product-facing
+    `test_bitcoin` references.
 
 ## Current compliance map (2026-12-08, fresh-verified vs 558298e092)
 R1 upstream tests preserved — PARTIAL: all 31 maza_* units + upstream suites run in CI;

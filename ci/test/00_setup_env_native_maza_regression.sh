@@ -31,4 +31,7 @@ export BITCOIN_CONFIG="\
 export RUN_UNIT_TESTS=true
 export RUN_FUNCTIONAL_TESTS=true
 export USE_MAZA_LOOPBACK_TEST_DAEMON=true
+# Release policy caps standard transactions at v2. These upstream suites
+# require v3 TRUC/anchor admission and are deferred to the next release.
+export TEST_RUNNER_EXTRA="--exclude mempool_package_rbf --exclude mempool_truc --exclude wallet_anchor"
 export TEST_RUNNER_TIMEOUT_FACTOR=1

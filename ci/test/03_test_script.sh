@@ -203,7 +203,11 @@ fi
 
 # G8: execute the Qt GUI test binary when it was built (BUILD_GUI_TESTS=ON).
 if [ "${RUN_GUI_TESTS:-false}" = "true" ]; then
-  LD_LIBRARY_PATH="${DEPENDS_DIR}/${HOST}/lib" \
+  GUI_SYSROOT="${DEPENDS_DIR}/${HOST}"
+  GUI_LD_LIBRARY_PATH="${GUI_SYSROOT}/lib:${GUI_SYSROOT}/lib/x86_64-linux-gnu:${GUI_SYSROOT}/lib/x86_64-linux-gnu/libproxy:${GUI_SYSROOT}/lib/qt6"
+  LD_LIBRARY_PATH="${GUI_LD_LIBRARY_PATH}" \
+  QT_PLUGIN_PATH="${GUI_SYSROOT}/lib/x86_64-linux-gnu/qt6/plugins" \
+  QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-minimal}" \
   CTEST_OUTPUT_ON_FAILURE=ON \
   ctest --test-dir "${BASE_BUILD_DIR}" \
     -R "^test_bitcoin-qt$" \
