@@ -71,7 +71,7 @@ CScript MakePayoutScript()
 // the Hive gate now ENGAGES on regtest. A wallet-free fixture cannot hold a
 // real mature BCT, so a fabricated proof reaches the live gate through
 // TestBlockValidity and is rejected there (fabricated txid loses the
-// lottery): full positive acceptance (template -> solve -> submit ->
+// bee selection): full positive acceptance (template -> solve -> submit ->
 // CheckArchivedHiveGate) needs a chain with a real BCT and stays a named
 // checklist gap.
 BOOST_AUTO_TEST_CASE(hive_template_reaches_live_gate_on_maza_regtest)
@@ -86,6 +86,50 @@ BOOST_AUTO_TEST_CASE(hive_template_reaches_live_gate_on_maza_regtest)
                               return std::string(e.what()).find("bad-hive-proof") !=
                                      std::string::npos;
                           });
+}
+
+// BeeKeeper's completed template enters validation through the internal
+// chainstate seam, rather than an externally serialized submitblock payload.
+BOOST_AUTO_TEST_CASE(wallet_hive_template_uses_internal_processing_seam)
+{
+    node::CBlockTemplate block_template;
+    block_template.block = CBlock{};
+    bool new_block{false};
+    BOOST_CHECK(!node::ProcessHiveBlock(*m_node.chainman, block_template, &new_block));
+    BOOST_CHECK(!new_block);
+
+    // The wallet-owned seam must also fail closed for a non-coinbase first
+    // transaction instead of passing malformed structure to chainstate.
+    block_template.block.vtx.emplace_back(MakeTransactionRef(CMutableTransaction{}));
+    new_block = true;
+    BOOST_CHECK(!node::ProcessHiveBlock(*m_node.chainman, block_template, &new_block));
+    BOOST_CHECK(!new_block);
+
+    // A two-output coinbase with empty proof/payout scripts is also
+    // structurally incomplete and must not reach ProcessNewBlock.
+    CMutableTransaction empty_scripts;
+    empty_scripts.vin.resize(1);
+    empty_scripts.vin[0].prevout.SetNull();
+    empty_scripts.vout.resize(2);
+    empty_scripts.vout[0].nValue = 0;
+    empty_scripts.vout[1].nValue = 1;
+    block_template.block.vtx.clear();
+    block_template.block.vtx.emplace_back(MakeTransactionRef(empty_scripts));
+    new_block = true;
+    BOOST_CHECK(!node::ProcessHiveBlock(*m_node.chainman, block_template, &new_block));
+    BOOST_CHECK(!new_block);
+
+    // A wallet-owned Hive template must carry a spendable positive payout;
+    // zero-valued proof/payout pairs are structurally incomplete.
+    CMutableTransaction zero_payout{empty_scripts};
+    zero_payout.vout[0].scriptPubKey = MakeHiveProofScript(1, 0);
+    zero_payout.vout[1].scriptPubKey = MakePayoutScript();
+    zero_payout.vout[1].nValue = 0;
+    block_template.block.vtx.clear();
+    block_template.block.vtx.emplace_back(MakeTransactionRef(zero_payout));
+    new_block = true;
+    BOOST_CHECK(!node::ProcessHiveBlock(*m_node.chainman, block_template, &new_block));
+    BOOST_CHECK(!new_block);
 }
 
 // The non-Hive template path must be unchanged on a non-Maza chain

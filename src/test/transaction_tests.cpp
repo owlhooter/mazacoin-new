@@ -10,6 +10,7 @@
 #include <checkqueue.h>
 #include <clientversion.h>
 #include <consensus/amount.h>
+#include <consensus/maza_hive_bct_script.h>
 #include <consensus/consensus.h>
 #include <consensus/tx_check.h>
 #include <consensus/tx_verify.h>
@@ -776,6 +777,18 @@ BOOST_AUTO_TEST_CASE(test_IsStandard)
     };
 
     CheckIsStandard(t);
+
+    // The legacy Maza BCT envelope is intentionally nonstandard script, but
+    // the exact 52-byte P2PKH/OP_RETURN/OP_BEE/P2PKH shape is relayable.
+    const CScript bct_creation = GetScriptForDestination(PKHash(GenerateRandomKey().GetPubKey()));
+    const CScript bct_honey = GetScriptForDestination(PKHash(GenerateRandomKey().GetPubKey()));
+    t.vout.resize(1);
+    t.vout[0].nValue = 90 * CENT;
+    t.vout[0].scriptPubKey = *maza::BuildBctHoneyScript(bct_creation, bct_honey);
+    CheckIsStandard(t);
+    t.vout[0].scriptPubKey[51] ^= 1;
+    CheckIsNotStandard(t, "scriptpubkey");
+    t.vout[0].scriptPubKey = GetScriptForDestination(PKHash(key.GetPubKey()));
 
     // Check dust with default relay fee:
     CAmount nDustThreshold = 182 * g_dust.GetFeePerK() / 1000;

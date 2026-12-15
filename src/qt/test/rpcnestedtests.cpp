@@ -6,9 +6,11 @@
 
 #include <common/system.h>
 #include <interfaces/node.h>
+#include <kernel/chainparams.h>
 #include <qt/rpcconsole.h>
 #include <rpc/server.h>
 #include <test/util/setup_common.h>
+#include <util/chaintype.h>
 #include <univalue.h>
 
 #include <QTest>
@@ -82,7 +84,11 @@ void RPCNestedTests::rpcNestedTests()
     QVERIFY(result == result2);
 
     RPCConsole::RPCExecuteCommandLine(m_node, result, "getblock(getbestblockhash())[tx][0]", &filtered);
-    QVERIFY(result == "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b");
+    // The Maza genesis transaction is intentionally different from Bitcoin's.
+    // Derive the expected transaction id from the active chain family rather
+    // than baking an upstream-only merkle/transaction constant into this test.
+    const auto maza_params = CChainParams::MazaPublic(ChainType::MAIN);
+    QVERIFY(result == maza_params->GenesisBlock().vtx.at(0)->GetHash().ToString());
     QVERIFY(filtered == "getblock(getbestblockhash())[tx][0]");
 
     RPCConsole::RPCParseCommandLine(nullptr, result, "createwallet test true", false, &filtered);

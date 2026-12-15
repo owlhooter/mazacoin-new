@@ -31,10 +31,10 @@
 #include <index/txospenderindex.h>
 #include <init/common.h>
 #include <interfaces/chain.h>
+#include <interfaces/wallet.h>
 #include <interfaces/init.h>
 #include <interfaces/ipc.h>
 #include <interfaces/mining.h>
-#include <interfaces/node.h>
 #include <ipc/exception.h>
 #include <kernel/blockmanager_opts.h>
 #include <kernel/caches.h>
@@ -61,6 +61,7 @@
 #include <node/kernel_notifications.h>
 #include <node/mempool_args.h>
 #include <node/mempool_persist.h>
+#include <node/maza_hive_beekeeper.h>
 #include <node/mempool_persist_args.h>
 #include <node/mining_args.h>
 #include <node/mining_types.h>
@@ -841,8 +842,19 @@ void InitParameterInteraction(ArgsManager& args)
         // do the same when connections are disabled
         if (args.SoftSetBoolArg("-dnsseed", false))
             LogInfo("parameter interaction: -connect or -maxconnections=0 set -> setting -dnsseed=0\n");
-        if (args.SoftSetBoolArg("-listen", false))
+        // Preserve an explicit listen setting.  In particular, the hermetic
+        // functional-test transport supplies -listen=1 with a loopback bind;
+        // the regtest connect=0 default must not overwrite it.
+        if (args.GetArgs("-bind").empty() && args.GetArgs("-whitebind").empty() &&
+            !args.IsArgSet("-listen") && args.SoftSetBoolArg("-listen", false))
             LogInfo("parameter interaction: -connect or -maxconnections=0 set -> setting -listen=0\n");
+    }
+
+    // Reassert the hermetic regtest transport after connect=0 interaction;
+    // SoftSetBoolArg may otherwise replace the loopback test listener.
+    if (args.GetChainType() == ChainType::REGTEST && args.GetArgs("-bind").size() == 1 &&
+        args.GetArgs("-whitebind").empty() && args.GetArgs("-bind").front().starts_with("127.0.0.1:")) {
+        args.ForceSetArg("-listen", "1");
     }
 
     std::string proxy_arg = args.GetArg("-proxy", "");
@@ -2459,6 +2471,15 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     for (const auto& client : node.chain_clients) {
         client->start(scheduler);
     }
+
+#ifdef ENABLE_WALLET
+    // Install the node-owned BeeKeeper wake continuation now that wallets are
+    // loaded and the live ChainstateManager/mempool exist (see
+    // node/maza_hive_beekeeper.h for why this is node-side, not wallet-side).
+    if (node.wallet_loader && node.wallet_loader->context()) {
+        node::InstallBeeKeeperWakeCallbacks(*node.wallet_loader->context());
+    }
+#endif
 
     BanMan* banman = node.banman.get();
     scheduler.scheduleEvery([banman]{

@@ -1458,7 +1458,9 @@ RPCMethod getblockchaininfo()
     obj.pushKV("headers", chainman.m_best_header ? chainman.m_best_header->nHeight : -1);
     obj.pushKV("bestblockhash", tip.GetBlockHash().GetHex());
     obj.pushKV("bits", strprintf("%08x", tip.nBits));
-    obj.pushKV("target", GetTarget(tip, chainman.GetConsensus().powLimit).GetHex());
+    const auto& consensus = chainman.GetConsensus();
+    const uint256 target_limit{consensus.maza.enabled ? consensus.maza.max_pow_target : consensus.powLimit};
+    obj.pushKV("target", GetTarget(tip, target_limit).GetHex());
     obj.pushKV("difficulty", GetDifficulty(tip));
     obj.pushKV("time", tip.GetBlockTime());
     obj.pushKV("mediantime", tip.GetMedianTimePast());
@@ -3642,7 +3644,9 @@ return RPCMethod{
         data.pushKV("blocks", chain.Height());
         data.pushKV("bestblockhash",         tip->GetBlockHash().GetHex());
         data.pushKV("bits", strprintf("%08x", tip->nBits));
-        data.pushKV("target", GetTarget(*tip, chainman.GetConsensus().powLimit).GetHex());
+        const auto& consensus = chainman.GetConsensus();
+        const uint256 target_limit{consensus.maza.enabled ? consensus.maza.max_pow_target : consensus.powLimit};
+        data.pushKV("target", GetTarget(*tip, target_limit).GetHex());
         data.pushKV("difficulty", GetDifficulty(*tip));
         data.pushKV("verificationprogress", chainman.GuessVerificationProgress(tip));
         data.pushKV("coins_db_cache_bytes",  cs.m_coinsdb_cache_size_bytes);

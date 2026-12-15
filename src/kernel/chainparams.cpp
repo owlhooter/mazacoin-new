@@ -187,8 +187,8 @@ public:
             ? "a914d98780a6ea5c0ae59b2bda0d028c981cca53481587"
             : "76a9142d06221104ae184ef1027c013add7f314f63d32788ac");
         hive.contribution_factor = 10;
-        hive.bee_gestation_hours = mainnet ? 30 * 24 : 40;
-        hive.bee_lifespan_hours = mainnet ? 30 * 24 * 14 : 48 * 24 * 14;
+        hive.bee_gestation_blocks = mainnet ? 30 * 24 : 40;
+        hive.bee_lifespan_blocks = mainnet ? 30 * 24 * 14 : 48 * 24 * 14;
         hive.bee_min_difficulty = !mainnet;
         hive.bee_halving_interval = consensus.nSubsidyHalvingInterval;
         hive.bee_cost_factor = 2500;
@@ -881,8 +881,8 @@ public:
             hive.bee_creation_script = ParseHex("76a914802519b33de6c341c7c1ed549213d9b70f853b7d88ac");
             hive.donation_script = ParseHex("76a9142d06221104ae184ef1027c013add7f314f63d32788ac");
             hive.contribution_factor = 10;
-            hive.bee_gestation_hours = 40;
-            hive.bee_lifespan_hours = 48 * 24 * 14;
+            hive.bee_gestation_blocks = 40;
+            hive.bee_lifespan_blocks = 48 * 24 * 14;
             hive.bee_min_difficulty = true;
             hive.bee_halving_interval = consensus.nSubsidyHalvingInterval;
             hive.bee_cost_factor = 2500;

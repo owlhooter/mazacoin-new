@@ -149,7 +149,7 @@ std::vector<uint32_t> GetDust(const CTransaction& tx, CFeeRate dust_relay_rate);
 // adapting relay policy by bumping TX_MAX_STANDARD_VERSION, and then later
 // allowing the new transaction version in the wallet/RPC.
 inline constexpr decltype(CTransaction::version) TX_MIN_STANDARD_VERSION{1};
-inline constexpr decltype(CTransaction::version) TX_MAX_STANDARD_VERSION{2}; /* Maza 0.16.4 compat: v3 txns unknown to legacy peers - raise only in a coordinated post-RC upgrade */
+inline constexpr decltype(CTransaction::version) TX_MAX_STANDARD_VERSION{2}; /* Release policy: retain v2 for 0.16.4 compatibility; v3 TRUC is deferred to the next release */
 
 /**
 * Check for standard transaction types

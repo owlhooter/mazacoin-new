@@ -7,7 +7,7 @@
 // historical first-Hive instruments validated against the pinned 0.16.4
 // CheckBlock + CheckHiveProof semantics (active-UTXO probes of outputs 0 and 1,
 // disk fallback drilling into the bee-creation block, donation rule, streak,
-// SMA difficulty with the Hive limit, challenge lottery, compact-signature
+// SMA difficulty with the Hive limit, deterministic bee selection, compact-signature
 // binding, bee age and bee count).
 //
 // The compact payout-binding probe lives in the signature fixture, which is
@@ -26,7 +26,7 @@
 #include <consensus/maza_hive_bct_lookup.h>
 #include <consensus/maza_hive_bee_count.h>
 #include <consensus/maza_hive_challenge.h>
-#include <consensus/maza_hive_lottery.h>
+#include <consensus/maza_hive_bee_selection.h>
 #include <consensus/maza_hive_streak.h>
 
 #include <attributes.h>
@@ -60,7 +60,7 @@ enum class HiveGateStatus {
     FOLLOWER_BCT,
     NO_CHALLENGE,
     WRONG_DIFFICULTY,
-    LOTTERY_FAILED,
+    BEE_SELECTION_FAILED,
     BAD_SIGNATURE,
     ABOVE_PARENT,
     PRUNED,
@@ -123,8 +123,8 @@ inline HiveGateResult CheckArchivedHiveGate(const CBlock& block, const CBlockInd
 
     const auto challenge{HiveChallenge(parent)};
     if (!challenge) return {HiveGateStatus::NO_CHALLENGE};
-    if (!LotteryPass(LotteryHash(*challenge, proof->bct_txid_text, proof->bee_nonce), block.nBits)) {
-        return {HiveGateStatus::LOTTERY_FAILED};
+    if (!BeeSelectionPass(BeeSelectionHash(*challenge, proof->bct_txid_text, proof->bee_nonce), block.nBits)) {
+        return {HiveGateStatus::BEE_SELECTION_FAILED};
     }
 
     const std::vector<unsigned char> signature{proof->compact_signature.begin(), proof->compact_signature.end()};
@@ -137,7 +137,7 @@ inline HiveGateResult CheckArchivedHiveGate(const CBlock& block, const CBlockInd
     const auto claimed_txid{uint256::FromHex(proof->bct_txid_text)};
     if (!claimed_txid) return {HiveGateStatus::NO_PROOF};
     const BctRequest request{*claimed_txid, proof->claimed_bct_height, proof->community_contribution,
-                             params.donation, params.contribution_factor};
+                             params.donation, params.contribution_factor, params.creation};
     const auto found{LookupBct(request, lookup_parent, read_active, read_disk)};
     switch (found.status) {
     case BctStatus::FOUND: break;

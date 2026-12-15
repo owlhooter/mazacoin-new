@@ -141,8 +141,8 @@ struct Params {
             std::vector<unsigned char> bee_creation_script;
             std::vector<unsigned char> donation_script;
             int contribution_factor{0};
-            int bee_gestation_hours{0};
-            int bee_lifespan_hours{0};
+            int bee_gestation_blocks{0};
+            int bee_lifespan_blocks{0};
             bool bee_min_difficulty{false};
             int bee_halving_interval{0};
             CAmount bee_cost_factor{0};

@@ -7,6 +7,7 @@
 #define BITCOIN_NODE_MINER_H
 
 #include <consensus/amount.h>
+#include <consensus/validation.h>
 #include <node/mining_types.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -55,6 +56,9 @@ struct CBlockTemplate
      */
     CoinbaseTx m_coinbase_tx;
 };
+
+/** Process a wallet-owned Hive template through internal chainstate validation. */
+bool ProcessHiveBlock(ChainstateManager& chainman, const CBlockTemplate& block_template, bool* new_block = nullptr, BlockValidationState* validation_state = nullptr);
 
 /** Generate a new block, without valid proof-of-work */
 class BlockAssembler

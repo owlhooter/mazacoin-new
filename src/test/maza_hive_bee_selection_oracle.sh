@@ -29,11 +29,11 @@ Path('oracle.cpp').write_text('''#include <arith_uint256.h>
 #include <string>
 struct CBlockHeader { static uint256 MinotaurHashArbitrary(const char*); };
 ''' + wrapper + '''
-arith_uint256 LotteryHash(const std::string& deterministicRandString, const std::string& txidStr, uint32_t beeNonce)
+arith_uint256 BeeSelectionHash(const std::string& deterministicRandString, const std::string& txidStr, uint32_t beeNonce)
 {
 ''' + hash_line + '''    return beeHash;
 }
-bool LotteryPass(const arith_uint256& beeHash, uint32_t bits)
+bool BeeSelectionPass(const arith_uint256& beeHash, uint32_t bits)
 {
     const int pindexPrev = 0, consensusParams = 0;
     const auto GetNextHiveWorkRequired = [bits](int, int) { return bits; };
@@ -47,7 +47,7 @@ F=(-DHAVE_ENDIAN_H=1 -DHAVE_BYTESWAP_H=1)
 for n in 16 32 64; do
     F+=(-DHAVE_DECL_BSWAP_$n=1 -DHAVE_DECL_HTOLE$n=1 -DHAVE_DECL_LE${n}TOH=1 -DHAVE_DECL_HTOBE$n=1 -DHAVE_DECL_BE${n}TOH=1)
 done
-T=$N/test/maza_hive_lottery_tests.cpp
+T=$N/test/maza_hive_bee_selection_tests.cpp
 flags=(-O2 -ffunction-sections -fdata-sections -Wl,--gc-sections)
 for mode in legacy native; do
     root=$N
@@ -59,7 +59,7 @@ for mode in legacy native; do
         objs+=("$obj")
     done
     if [[ $mode == legacy ]]; then
-        "${CXX:-g++}" -std=c++20 "${flags[@]}" -DMAZA_LOTTERY_ORACLE "${F[@]}" -I"$L" "$T" oracle.cpp \
+        "${CXX:-g++}" -std=c++20 "${flags[@]}" -DMAZA_BEE_SELECTION_ORACLE "${F[@]}" -I"$L" "$T" oracle.cpp \
             "$L"/{arith_uint256,uint256,utilstrencodings}.cpp "${objs[@]}" -o legacy
     else
         "${CXX:-g++}" -std=c++20 "${flags[@]}" -I"$N" -isystem "$N/crypto/minotaurx" "$T" \

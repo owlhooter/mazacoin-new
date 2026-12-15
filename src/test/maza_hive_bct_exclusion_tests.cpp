@@ -35,8 +35,12 @@ int main()
     creation.insert(creation.end(), 20, 0x11);
     creation << OP_EQUALVERIFY << OP_CHECKSIG;
     CScript bct = creation;
-    bct << OP_RETURN << static_cast<opcodetype>(0xbe);
-    bct.insert(bct.end(), creation.begin(), creation.end());
+    bct = *maza::BuildBctHoneyScript(creation, creation);
+    CScript short_script{OP_TRUE};
+    if (maza::BuildBctHoneyScript(short_script, creation) || maza::BuildBctHoneyScript(creation, short_script)) {
+        std::fprintf(stderr, "invalid BCT component accepted\n");
+        return 1;
+    }
     CScript bad_prefix = bct, bad_return = bct, bad_bee = bct, short_bct = bct, long_bct = bct, opaque_honey = bct;
     bad_prefix[3] ^= 1;
     bad_return[25] = OP_0;

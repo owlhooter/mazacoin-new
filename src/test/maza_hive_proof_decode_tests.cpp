@@ -2,6 +2,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <consensus/maza_hive_proof_decode.h>
 
+#include <hash.h>
+#include <serialize.h>
+
 #include <cstdio>
 #include <string_view>
 #include <utility>
@@ -30,6 +33,29 @@ int main()
             std::fprintf(stderr, "FAIL: %.*s\n", int(name.size()), name.data());
         }
     };
+    check("encoder reproduces legacy fixed-offset script", EncodeHiveProofScript(fields) == script);
+    auto encoded = EncodeHiveProofScript(fields);
+    check("signed helper reproduces encoder", EncodeSignedHiveProofScript(
+        fields.bee_nonce, fields.claimed_bct_height, fields.community_contribution,
+        fields.bct_txid_text, fields.compact_signature) == encoded);
+    check("signed helper rejects truncated signature", !EncodeSignedHiveProofScript(
+        fields.bee_nonce, fields.claimed_bct_height, fields.community_contribution,
+        fields.bct_txid_text, std::span<const unsigned char>(fields.compact_signature.data(), 64)));
+    check("encoder output decodes to the original proof", encoded &&
+        DecodeHiveProofScript(*encoded, /*candidate_height=*/900000, HiveProofNetwork::TESTNET) == fields);
+    auto bad_id = fields;
+    bad_id.bct_txid_text[0] = 'A';
+    check("encoder rejects noncanonical txid", !EncodeHiveProofScript(bad_id));
+    auto short_id = fields;
+    short_id.bct_txid_text.resize(63);
+    check("encoder rejects short txid", !EncodeHiveProofScript(short_id));
+    const std::string challenge_input{"legacy-deterministic-rand"};
+    HashWriter reference;
+    reference << challenge_input;
+    const uint256 reference_hash{reference.GetHash()};
+    const auto challenge{BuildHiveSigningChallenge(challenge_input)};
+    check("signing challenge matches legacy hash serialization", std::equal(
+        challenge.begin(), challenge.end(), reference_hash.begin()));
 #ifdef MAZA_HIVE_LEGACY_ORACLE
     check("fixture matches legacy CScript serialization byte for byte", LegacySerializeHiveProof(fields) == script);
 #endif

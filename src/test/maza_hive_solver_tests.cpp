@@ -1,6 +1,6 @@
 // Distributed under the MIT software license, see COPYING.
 #include <arith_uint256.h>
-#include <consensus/maza_hive_lottery.h>
+#include <consensus/maza_hive_bee_selection.h>
 #include <consensus/maza_hive_solver.h>
 
 #include <cstdint>
@@ -10,8 +10,8 @@
 
 using maza::HiveBeeRange;
 using maza::HiveSolution;
-using maza::LotteryHash;
-using maza::LotteryPass;
+using maza::BeeSelectionHash;
+using maza::BeeSelectionPass;
 using maza::SolveHiveBees;
 
 int main()
@@ -22,10 +22,10 @@ int main()
         failures += !ok;
     };
 
-    // Same easy target the lottery tests use, so LotteryHash is exercised
+    // Same easy target the bee selection tests use, so BeeSelectionHash is exercised
     // exactly as validation calls it. Its pass density is high, so the
     // fixtures below never ASSUME which bees pass: every expected winner is
-    // located first by a direct lottery scan, and failing windows are built
+    // located first by a direct bee selection scan, and failing windows are built
     // from the scan's proven facts.
     constexpr uint32_t BITS{0x207fffff};
 
@@ -35,7 +35,7 @@ int main()
 
     const auto scan_first_passing = [&](const std::string& txid, uint32_t start) {
         for (uint32_t bee = start;; ++bee) {
-            if (LotteryPass(LotteryHash(challenge, txid, bee), BITS)) return bee;
+            if (BeeSelectionPass(BeeSelectionHash(challenge, txid, bee), BITS)) return bee;
         }
     };
 
@@ -58,7 +58,7 @@ int main()
     if (sol_first) {
         check("first-bin winner bin", sol_first->range_index == 0);
         check("first-bin winner bee", sol_first->bee == f0);
-        check("winner hash passes target", LotteryPass(LotteryHash(challenge, sol_first->txid_text, sol_first->bee), BITS));
+        check("winner hash passes target", BeeSelectionPass(BeeSelectionHash(challenge, sol_first->txid_text, sol_first->bee), BITS));
     }
 
     // 2. Exhausted first bin defers to the second: bin0's window ends BEFORE
@@ -95,14 +95,14 @@ int main()
     }());
 
     // 6. Golden pin: the solver's winner hash for a fixed single-bee fixture
-    //    equals the directly computed golden from the lottery tests
+    //    equals the directly computed golden from the bee selection tests
     //    (challenge 'a'*64, txid '0'*62+"aB", bee 4294967295).
     constexpr uint32_t GOLDEN_BEE{4294967295U};
     const std::vector<HiveBeeRange> bins_golden{{txid_a, GOLDEN_BEE, 1}};
     const auto sol_g{SolveHiveBees(challenge, bins_golden, BITS)};
     check("golden bee found", sol_g.has_value() && sol_g->bee == GOLDEN_BEE);
     if (sol_g) {
-        const arith_uint256 golden_hash{LotteryHash(challenge, txid_a, GOLDEN_BEE)};
+        const arith_uint256 golden_hash{BeeSelectionHash(challenge, txid_a, GOLDEN_BEE)};
         check("golden hash pin", golden_hash.GetHex() ==
                                      "4b68e055478865ec0d55db5f802749633317eb0db93e7fa312a13f35d8e9780a");
     }

@@ -62,9 +62,9 @@ add_executable(test_maza_hive_signature maza_hive_signature_tests.cpp)
 target_link_libraries(test_maza_hive_signature PRIVATE core_interface bitcoin_common)
 add_test(NAME maza_hive_signature COMMAND test_maza_hive_signature)
 
-add_executable(test_maza_hive_lottery maza_hive_lottery_tests.cpp)
-target_link_libraries(test_maza_hive_lottery PRIVATE core_interface bitcoin_common maza_minotaur)
-add_test(NAME maza_hive_lottery COMMAND test_maza_hive_lottery)
+add_executable(test_maza_hive_bee_selection maza_hive_bee_selection_tests.cpp)
+target_link_libraries(test_maza_hive_bee_selection PRIVATE core_interface bitcoin_common maza_minotaur)
+add_test(NAME maza_hive_bee_selection COMMAND test_maza_hive_bee_selection)
 
 add_executable(test_maza_hive_coinbase_cap maza_hive_coinbase_cap_tests.cpp)
 target_link_libraries(test_maza_hive_coinbase_cap PRIVATE core_interface)
@@ -97,6 +97,10 @@ add_test(NAME maza_hive_bct_collector COMMAND test_maza_hive_bct_collector)
 add_executable(test_maza_hive_busybees maza_hive_busybees_tests.cpp)
 target_link_libraries(test_maza_hive_busybees PRIVATE core_interface maza_minotaur)
 add_test(NAME maza_hive_busybees COMMAND test_maza_hive_busybees)
+
+add_executable(test_maza_hive_beekeeper maza_hive_beekeeper_tests.cpp)
+target_link_libraries(test_maza_hive_beekeeper PRIVATE core_interface bitcoin_common)
+add_test(NAME maza_hive_beekeeper COMMAND test_maza_hive_beekeeper)
 
 add_executable(test_maza_versionbits_replay maza_versionbits_replay_tests.cpp)
 target_link_libraries(test_maza_versionbits_replay PRIVATE core_interface bitcoin_common)

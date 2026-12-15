@@ -19,7 +19,7 @@ from test_framework.util import (
     get_fee,
 )
 from test_framework.wallet import MiniWallet
-from test_framework.address import ADDRESS_BCRT1_UNSPENDABLE
+
 from test_framework.mempool_util import DEFAULT_CLUSTER_LIMIT
 
 MAX_REPLACEMENT_LIMIT = 100
@@ -28,11 +28,26 @@ class ReplaceByFeeTest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 2
         self.uses_wallet = None
-        self.extra_args = [["-deprecatedrpc=fullrbf", "-deprecatedrpc=bip125"], []]
+        # This test explicitly connects the two nodes with addnode(onetry).
+        # Maza treats connect=0 as disabling that path, so leave automatic
+        # connection configuration enabled and let the framework's explicit
+        # topology setup establish the only test connection.
+        self.disable_autoconnect = False
+        # The Maza test binary defaults its functional nodes to -listen=0.
+        # The framework now pairs an explicit -listen=1 request with a
+        # listen=1 config entry before adding the loopback bind.
+        self.bind_to_localhost_only = True
+        # Explicitly enable listening: Maza otherwise derives -listen=0 from
+        # the framework's normal functional-node defaults before addnode().
+        self.extra_args = [["-listen=1", "-deprecatedrpc=fullrbf", "-deprecatedrpc=bip125"], ["-listen=1"]]
 
     def run_test(self):
         self.wallet = MiniWallet(self.nodes[0])
-        self.generate(self.nodes[0], 100)
+        # Generate through MiniWallet so it rescans and records the coinbase
+        # outputs; the first generated coinbase also needs 100 confirmations.
+        # Each incremental-relay-fee setting consumes one confirmed UTXO; mine
+        # enough mature coinbases for the complete settings matrix.
+        self.generate(self.wallet, 600)
 
         self.log.info("Running test simple doublespend...")
         self.test_simple_doublespend()
@@ -467,7 +482,9 @@ class ReplaceByFeeTest(BitcoinTestFramework):
     def test_rpc(self):
         us0 = self.wallet.get_utxo()
         ins = [us0]
-        outs = {ADDRESS_BCRT1_UNSPENDABLE: Decimal(1.0000000)}
+        # The upstream bcrt1 unspendable fixture is not a valid Maza address.
+        # Use a data output so the RPC-shape check remains network-independent.
+        outs = [{"data": "00"}]
         rawtx0 = self.nodes[0].createrawtransaction(ins, outs, 0, True)
         rawtx1 = self.nodes[0].createrawtransaction(ins, outs, 0, False)
         json0 = self.nodes[0].decoderawtransaction(rawtx0)
@@ -509,27 +526,59 @@ class ReplaceByFeeTest(BitcoinTestFramework):
 
             low_feerate = min_relay_feerate * 2
             confirmed_utxo = self.wallet.get_utxo(confirmed_only=True)
-            # Use different versions to avoid creating an identical transaction when failed_replacement_tx is created.
+            # Maza 32.1 retains the legacy transaction-version ceiling (v2); use
+            # distinct fee/size construction below rather than the upstream v3
+            # TRUC fixture, which Maza correctly rejects as version=3.
             # Use a target vsize that is small, but something larger than the minimum so that we can create a transaction that is 1vB smaller later.
-            replacee_tx = self.wallet.create_self_transfer(utxo_to_spend=confirmed_utxo, fee_rate=low_feerate, version=3, target_vsize=200)
-            node.sendrawtransaction(replacee_tx['hex'])
+            replacee_tx = self.wallet.create_self_transfer(utxo_to_spend=confirmed_utxo, fee_rate=low_feerate, version=2, target_vsize=200)
+            replacee_txid = node.sendrawtransaction(replacee_tx['hex'])
+            self.log.info(
+                "RBF replacee txid=%s wtxid=%s mempool entry=%s",
+                replacee_txid,
+                replacee_tx['wtxid'],
+                node.getmempoolentry(replacee_txid),
+            )
 
             replacement_placeholder_tx = self.wallet.create_self_transfer(utxo_to_spend=confirmed_utxo, target_vsize=200)
             replacement_expected_size = replacement_placeholder_tx['tx'].get_vsize()
             replacement_required_fee = get_fee(replacement_expected_size, incremental_setting_decimal) + replacee_tx['fee']
+            self.log.info(
+                "RBF zero-increment inputs: setting=%s replacee_fee=%s replacee_vsize=%s "
+                "placeholder_vsize=%s required_fee=%s",
+                incremental_setting,
+                replacee_tx['fee'],
+                replacee_tx['tx'].get_vsize(),
+                replacement_expected_size,
+                replacement_required_fee,
+            )
 
             # Show that replacement fails when paying 1 satoshi shy of the required fee
-            failed_replacement_tx = self.wallet.create_self_transfer(utxo_to_spend=confirmed_utxo, fee=replacement_required_fee - Decimal("0.00000001"), version=2, target_vsize=200)
+            failed_replacement_tx = self.wallet.create_self_transfer(utxo_to_spend=confirmed_utxo, fee=replacement_required_fee - Decimal("0.00000001"), version=2, sequence=1, target_vsize=200)
             assert_raises_rpc_error(-26, "insufficient fee", node.sendrawtransaction, failed_replacement_tx['hex'])
-            replacement_tx = self.wallet.create_self_transfer(utxo_to_spend=confirmed_utxo, fee=replacement_required_fee, version=2, target_vsize=200)
+            # Change nSequence so this is a real conflicting transaction rather
+            # than byte-identical to the replacee at incrementalrelayfee=0.
+            replacement_tx = self.wallet.create_self_transfer(utxo_to_spend=confirmed_utxo, fee=replacement_required_fee, version=2, sequence=1, target_vsize=200)
+            self.log.info(
+                "RBF replacement txid=%s wtxid=%s fee=%s vsize=%s",
+                replacement_tx['txid'],
+                replacement_tx['wtxid'],
+                replacement_tx['fee'],
+                replacement_tx['tx'].get_vsize(),
+            )
+            self.log.info(
+                "RBF replacement decoded: %s",
+                node.decoderawtransaction(replacement_tx['hex']),
+            )
 
             if incremental_setting == 0:
                 # When incremental relay feerate is 0, additional fees are not required, but higher feerate is still required.
                 assert_raises_rpc_error(-26, "insufficient fee", node.sendrawtransaction, replacement_tx['hex'])
-                replacement_tx_smaller = self.wallet.create_self_transfer(utxo_to_spend=confirmed_utxo, fee=replacement_required_fee, version=2, target_vsize=199)
+                replacement_tx_smaller = self.wallet.create_self_transfer(utxo_to_spend=confirmed_utxo, fee=replacement_required_fee, version=2, sequence=2, target_vsize=199)
                 node.sendrawtransaction(replacement_tx_smaller['hex'])
+                self.wallet.scan_tx(node.decoderawtransaction(replacement_tx_smaller['hex']))
             else:
                 node.sendrawtransaction(replacement_tx['hex'])
+                self.wallet.scan_tx(node.decoderawtransaction(replacement_tx['hex']))
 
     def test_fullrbf(self):
         # BIP125 signaling is not respected

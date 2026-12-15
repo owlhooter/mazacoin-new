@@ -1,11 +1,11 @@
 // Distributed under the MIT software license, see COPYING.
 // Hive mining Step 4 tests: BusyBees pre-gates (pure decision), the legacy
 // ceil binning of mature BCT windows, and the threaded solver wrapper (first
-// passing bee across bins, every winner a genuine lottery pass).
+// passing bee across bins, every winner a genuine bee selection pass).
 #include <chain.h>
 #include <consensus/maza_hive_bct_collector.h>
 #include <consensus/maza_hive_busybees.h>
-#include <consensus/maza_hive_lottery.h>
+#include <consensus/maza_hive_bee_selection.h>
 #include <consensus/maza_hive_solver.h>
 
 #include <cstdint>
@@ -17,8 +17,8 @@ using maza::BinHiveBees;
 using maza::BusyBeesPreGates;
 using maza::BusyBeesSkip;
 using maza::HiveBeeRange;
-using maza::LotteryHash;
-using maza::LotteryPass;
+using maza::BeeSelectionHash;
+using maza::BeeSelectionPass;
 using maza::MatureHiveBct;
 using maza::SolveHiveBees;
 using maza::SolveHiveBeesThreaded;
@@ -134,7 +134,7 @@ int main()
     const std::string txid_b = std::string(62, '0') + "ab";
     const auto first_pass = [&](const std::string& txid, uint32_t start) {
         for (uint32_t bee = start;; ++bee) {
-            if (LotteryPass(LotteryHash(challenge, txid, bee), BITS)) return bee;
+            if (BeeSelectionPass(BeeSelectionHash(challenge, txid, bee), BITS)) return bee;
         }
     };
     const uint32_t f0{first_pass(txid_a, 0)};
@@ -156,7 +156,7 @@ int main()
     }
 
     // Multithreaded: the winner may be any thread's first pass, but it must be
-    // a genuine lottery pass inside its bin (gate-valid by construction).
+    // a genuine bee selection pass inside its bin (gate-valid by construction).
     const std::vector<std::vector<HiveBeeRange>> race_bins{
         {{txid_a, 0, f1}}, // contains f0 and f1
         {{txid_b, g, 1}},
@@ -167,7 +167,7 @@ int main()
         const auto& r{race_bins[raced->bin][raced->range]};
         check("winner inside its range", raced->bee >= r.offset && raced->bee < r.offset + r.count);
         check("winner hash passes target",
-              LotteryPass(LotteryHash(challenge, r.txid_text, raced->bee), BITS));
+              BeeSelectionPass(BeeSelectionHash(challenge, r.txid_text, raced->bee), BITS));
     }
 
     // Repeat the race: every outcome must still be a passing bee.
@@ -177,7 +177,7 @@ int main()
         if (!hit.has_value()) { all_valid = false; break; }
         const auto& r{race_bins[hit->bin][hit->range]};
         all_valid = all_valid && hit->bee >= r.offset && hit->bee < r.offset + r.count &&
-                    LotteryPass(LotteryHash(challenge, r.txid_text, hit->bee), BITS);
+                    BeeSelectionPass(BeeSelectionHash(challenge, r.txid_text, hit->bee), BITS);
     }
     check("16 race repeats all gate-valid", all_valid);
 

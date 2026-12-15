@@ -20,6 +20,7 @@ using maza::CollectMatureBcts;
 using maza::ExtractBct;
 using maza::HiveBctCandidate;
 using maza::MatureHiveBct;
+using maza::SelectMatureBct;
 
 namespace {
 BeeAgeLimits TestAge()
@@ -84,6 +85,14 @@ int main()
     check("extract: plain BCT accepted", ExtractBct(plain, creation, donation, 10, 1000, out) == BctExtract::OK);
     check("extract: plain BCT fields", out.txid == plain.GetHash() && out.value == 850 * 100 &&
                                            !out.community_contribution && out.script == plain.vout.front().scriptPubKey);
+    {
+        CMutableTransaction reordered{plain};
+        reordered.vout.insert(reordered.vout.begin(), CTxOut{1, PayToKeyHash(std::vector<unsigned char>(20, 0x55))});
+        const CTransaction change_first{reordered};
+        check("extract: change before BCT accepted",
+              ExtractBct(change_first, creation, donation, 10, 1000, out) == BctExtract::OK &&
+                  out.value == 850 * 100 && out.script == plain.vout.front().scriptPubKey);
+    }
     check("extract: non-envelope tx refused", ExtractBct(plain, PayToKeyHash(std::vector<unsigned char>(20, 0x99)),
                                                          donation, 10, 1000, out) == BctExtract::NO_BCT);
     {
@@ -100,9 +109,21 @@ int main()
     check("extract: valid donation folded",
           ExtractBct(with_donation, creation, donation, 10, 1000, out) == BctExtract::OK &&
               out.community_contribution && out.value == 1000 * 100);
+    {
+        CMutableTransaction reordered{with_donation};
+        reordered.vout.insert(reordered.vout.begin(), CTxOut{1, PayToKeyHash(std::vector<unsigned char>(20, 0x55))});
+        const CTransaction change_first{reordered};
+        check("extract: change before donated BCT accepted",
+              ExtractBct(change_first, creation, donation, 10, 1000, out) == BctExtract::OK &&
+                  out.community_contribution && out.value == 1000 * 100);
+    }
     const auto wrong_script{MakeBct(creation, PayToKeyHash(std::vector<unsigned char>(20, 0x22)), 850 * 100, 150 * 100)};
-    check("extract: wrong donation script rejected",
-          ExtractBct(wrong_script, creation, donation, 10, 1000, out) == BctExtract::DONATION_SCRIPT);
+    // A non-donation output after the envelope is wallet change: legacy
+    // CheckHiveProof validates a donation only when the mined proof claims one,
+    // so the candidate stays eligible with no contribution.
+    check("extract: change after BCT carries no contribution",
+          ExtractBct(wrong_script, creation, donation, 10, 1000, out) == BctExtract::OK &&
+              !out.community_contribution && out.value == 850 * 100);
     const auto wrong_amount{MakeBct(creation, donation, 850 * 100, 151 * 100)};
     check("extract: wrong donation amount rejected",
           ExtractBct(wrong_amount, creation, donation, 10, 1000, out) == BctExtract::DONATION_AMOUNT);
@@ -137,6 +158,12 @@ int main()
     check("collect: contribution candidate kept with folded value",
           matured.size() == 3 &&
               matured[2].window.count == maza::CheckBeeCount({299, CAmount{240} * 10000000}, 0, TestCost()).count);
+
+    // BeeKeeper selection must not depend on wallet/map iteration order.
+    const auto selected{SelectMatureBct(std::vector<HiveBctCandidate>{candidates[2], candidates[0]},
+                                        305, age, TestCost())};
+    check("select: deterministic canonical txid", selected &&
+          selected->window.txid_text == std::min(candidates[0].txid.GetHex(), candidates[2].txid.GetHex()));
 
     // --- Step 2 fit: collected windows type-check as solver bins. ---
     const std::vector<maza::HiveBeeRange> bins{matured[0].window, matured[1].window, matured[2].window};

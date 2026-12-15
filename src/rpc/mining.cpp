@@ -6,6 +6,7 @@
 #include <bitcoin-build-config.h> // IWYU pragma: keep
 
 #include <interfaces/mining.h>
+#include <interfaces/wallet.h>
 #include <rpc/register.h> // IWYU pragma: associated
 
 #include <addresstype.h>
@@ -15,6 +16,7 @@
 #include <chainparamsbase.h>
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
+#include <consensus/maza_hive_proof_decode.h>
 #include <consensus/merkle.h>
 #include <consensus/params.h>
 #include <consensus/validation.h>
@@ -22,6 +24,7 @@
 #include <crypto/hex_base.h>
 #include <interfaces/types.h>
 #include <key_io.h>
+#include <maza_pow_validation.h>
 #include <net.h>
 #include <netbase.h>
 #include <node/blockstorage.h>
@@ -61,6 +64,8 @@
 #include <validation.h>
 #include <validationinterface.h>
 #include <versionbits.h>
+#include <wallet/rpc/util.h>
+#include <wallet/wallet.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -170,7 +175,14 @@ static bool GenerateBlock(ChainstateManager& chainman, CBlock&& block, uint64_t&
     block_out.reset();
     block.hashMerkleRoot = BlockMerkleRoot(block);
 
-    while (max_tries > 0 && block.nNonce < std::numeric_limits<uint32_t>::max() && !CheckProofOfWork(block.GetHash(), block.nBits, chainman.GetConsensus()) && !chainman.m_interrupt) {
+    const auto& consensus{chainman.GetConsensus()};
+    const bool maza_pow{consensus.maza.enabled &&
+                        chainman.ActiveChain().Height() + 1 > consensus.maza.hive_activation_height};
+    auto proof_valid = [&]() {
+        if (!maza_pow) return CheckProofOfWork(block.GetHash(), block.nBits, consensus);
+        return maza::CheckLiveHeaderProof(block, consensus) == maza::LiveProofStatus::VALID;
+    };
+    while (max_tries > 0 && block.nNonce < std::numeric_limits<uint32_t>::max() && !proof_valid() && !chainman.m_interrupt) {
         ++block.nNonce;
         --max_tries;
     }
@@ -499,7 +511,9 @@ static RPCMethod getmininginfo()
     if (BlockAssembler::m_last_block_num_txs) obj.pushKV("currentblocktx", *BlockAssembler::m_last_block_num_txs);
     obj.pushKV("bits", strprintf("%08x", tip.nBits));
     obj.pushKV("difficulty", GetDifficulty(tip));
-    obj.pushKV("target", GetTarget(tip, chainman.GetConsensus().powLimit).GetHex());
+    const auto& consensus = chainman.GetConsensus();
+    const uint256 target_limit{consensus.maza.enabled ? consensus.maza.max_pow_target : consensus.powLimit};
+    obj.pushKV("target", GetTarget(tip, target_limit).GetHex());
     obj.pushKV("networkhashps",    getnetworkhashps().HandleRequest(request));
     obj.pushKV("pooledtx", mempool.size());
     const auto mining_options{node::FlattenMiningOptions(node.mining_args)};
@@ -513,7 +527,7 @@ static RPCMethod getmininginfo()
     next.pushKV("height", next_index.nHeight);
     next.pushKV("bits", strprintf("%08x", next_index.nBits));
     next.pushKV("difficulty", GetDifficulty(next_index));
-    next.pushKV("target", GetTarget(next_index, chainman.GetConsensus().powLimit).GetHex());
+    next.pushKV("target", GetTarget(next_index, target_limit).GetHex());
     obj.pushKV("next", next);
 
     if (chainman.GetParams().GetChainType() == ChainType::SIGNET) {
@@ -671,8 +685,14 @@ static RPCMethod getblocktemplate()
                 {"data", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "proposed block data to check, encoded in hexadecimal; valid only for mode=\"proposal\""},
                 {"hive", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "Maza: request a Hive block template instead of a PoW template",
                 {
-                    {"proof_script", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "hex-encoded Hive proof script (OP_RETURN OP_BEE <nonce><bctheight><flag><txid><sig>)"},
-                    {"payout_script", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "hex-encoded honey payout script for coinbase vout[1]"},
+                    {"proof_script", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "hex-encoded Hive proof script (OP_RETURN OP_BEE <nonce><bctheight><flag><txid><sig>); required unless wallet_sign is true"},
+                    {"payout_script", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "hex-encoded honey payout script for coinbase vout[1]; required unless wallet_sign is true"},
+                    {"wallet_sign", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "sign the Hive proof with the RPC wallet instead of supplying proof_script and payout_script"},
+                    {"honey_address", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "wallet key address used for the honey payout and proof signature"},
+                    {"bee_nonce", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Bee nonce to encode in the signed proof"},
+                    {"bct_height", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "BCT creation height to encode in the signed proof"},
+                    {"bct_txid", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "BCT transaction ID to encode in the signed proof"},
+                    {"deterministic_challenge", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "deterministic challenge input signed by the wallet key"},
                 }},
             },
             },
@@ -808,16 +828,55 @@ static RPCMethod getblocktemplate()
             }
             const UniValue& proofval = hiveval.find_value("proof_script");
             const UniValue& payoutval = hiveval.find_value("payout_script");
-            if (!proofval.isStr() || !payoutval.isStr()) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER, "hive requires hex proof_script and payout_script strings");
+            const UniValue& wallet_sign = hiveval.find_value("wallet_sign");
+            if (wallet_sign.isTrue()) {
+                const UniValue& address = hiveval.find_value("honey_address");
+                const UniValue& nonce = hiveval.find_value("bee_nonce");
+                const UniValue& bct_height = hiveval.find_value("bct_height");
+                const UniValue& bct_txid = hiveval.find_value("bct_txid");
+                const UniValue& challenge = hiveval.find_value("deterministic_challenge");
+                const UniValue& community = hiveval.find_value("community_contribution");
+                if (!address.isStr() || !nonce.isNum() || !bct_height.isNum() ||
+                    !bct_txid.isStr() || !challenge.isStr()) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                       "wallet_sign requires honey_address, bee_nonce, bct_height, bct_txid, and deterministic_challenge");
+                }
+                const auto dest{DecodeDestination(address.get_str())};
+                const auto* key_hash{std::get_if<PKHash>(&dest)};
+                const CKeyID key_id{key_hash ? ToKeyID(*key_hash) : CKeyID{}};
+                if (!key_hash) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "honey_address must be a key address");
+                // getblocktemplate is a node RPC, so its request carries the
+                // NodeContext rather than the WalletContext normally attached
+                // by wallet RPC handlers. Preserve the wallet endpoint URI
+                // while supplying the loader's context for wallet lookup.
+                const auto& node_context{EnsureAnyNodeContext(request.context)};
+                if (!node_context.wallet_loader || !node_context.wallet_loader->context()) {
+                    throw JSONRPCError(RPC_WALLET_NOT_FOUND, "wallet is required for wallet_sign");
+                }
+                JSONRPCRequest wallet_request{request};
+                wallet_request.context = node_context.wallet_loader->context();
+                const auto wallet{wallet::GetWalletForJSONRPCRequest(wallet_request)};
+                if (!wallet) throw JSONRPCError(RPC_WALLET_NOT_FOUND, "wallet is required for wallet_sign");
+                const auto scripts{wallet->CreateHiveMiningScripts(
+                    dest, nonce.getInt<int>(), bct_height.getInt<int>(), community.isTrue(),
+                    bct_txid.get_str(), challenge.get_str())};
+                if (!scripts) {
+                    throw JSONRPCError(RPC_WALLET_ERROR, "wallet failed to sign the Hive challenge");
+                }
+                hive_proof_script = scripts->first;
+                hive_payout_script = scripts->second;
+            } else {
+                if (!proofval.isStr() || !payoutval.isStr()) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "hive requires hex proof_script and payout_script strings");
+                }
+                const auto proof_bytes{ParseHex(proofval.get_str())};
+                const auto payout_bytes{ParseHex(payoutval.get_str())};
+                if (proof_bytes.empty() || payout_bytes.empty()) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "hive scripts must be non-empty hex");
+                }
+                hive_proof_script = CScript(proof_bytes.begin(), proof_bytes.end());
+                hive_payout_script = CScript(payout_bytes.begin(), payout_bytes.end());
             }
-            const auto proof_bytes{ParseHex(proofval.get_str())};
-            const auto payout_bytes{ParseHex(payoutval.get_str())};
-            if (proof_bytes.empty() || payout_bytes.empty()) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER, "hive scripts must be non-empty hex");
-            }
-            hive_proof_script = CScript(proof_bytes.begin(), proof_bytes.end());
-            hive_payout_script = CScript(payout_bytes.begin(), payout_bytes.end());
         }
     }
 

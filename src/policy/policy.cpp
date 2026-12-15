@@ -9,6 +9,7 @@
 
 #include <coins.h>
 #include <consensus/amount.h>
+#include <consensus/maza_hive_bct_script.h>
 #include <consensus/consensus.h>
 #include <consensus/validation.h>
 #include <policy/feerate.h>
@@ -137,7 +138,7 @@ bool IsStandardTx(const CTransaction& tx, const std::optional<unsigned>& max_dat
     unsigned int datacarrier_bytes_left = max_datacarrier_bytes.value_or(0);
     TxoutType whichType;
     for (const CTxOut& txout : tx.vout) {
-        if (!::IsStandard(txout.scriptPubKey, whichType)) {
+        if (!::IsStandard(txout.scriptPubKey, whichType) && !maza::IsBctHoneyEnvelope(txout.scriptPubKey)) {
             reason = "scriptpubkey";
             return false;
         }

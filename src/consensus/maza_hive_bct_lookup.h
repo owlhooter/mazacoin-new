@@ -5,6 +5,7 @@
 #define BITCOIN_CONSENSUS_MAZA_HIVE_BCT_LOOKUP_H
 
 #include <primitives/transaction.h>
+#include <consensus/maza_hive_bct_script.h>
 
 #include <cassert>
 #include <cstdint>
@@ -17,11 +18,15 @@ struct BranchBlock {
     const BranchBlock* prev;
 };
 struct BctRequest {
-    uint256 txid; // Already decoded by the caller; no proof parsing here.
+    uint256 txid;
     uint32_t claimed_height;
     bool community_contribution;
     CScript community_script;
-    CAmount contribution_factor; // Positive legacy network parameter.
+    int contribution_factor;
+    // When supplied, identify the BCT output by its canonical envelope rather
+    // than assuming wallet transaction output zero.  Wallet coin selection may
+    // place change before the requested BCT output.
+    CScript creation_script;
 };
 struct ActiveCoin {
     CTxOut output;
@@ -90,8 +95,20 @@ inline BctResult LookupBct(const BctRequest& request, const BranchBlock& parent,
     };
 
     BctOutput bct;
-    if (const auto coin = read_active(request.txid, 0)) {
-        bct = {coin->output.nValue, coin->output.scriptPubKey, coin->height};
+    std::optional<ActiveCoin> active_coin{read_active(request.txid, 0)};
+    if (!request.creation_script.empty() &&
+        (!active_coin || !BctHoneyScript(active_coin->output.scriptPubKey, request.creation_script))) {
+        active_coin.reset();
+        for (unsigned int output{1}; output < 16; ++output) {
+            const auto candidate{read_active(request.txid, output)};
+            if (candidate && BctHoneyScript(candidate->output.scriptPubKey, request.creation_script)) {
+                active_coin = candidate;
+                break;
+            }
+        }
+    }
+    if (active_coin) {
+        bct = {active_coin->output.nValue, active_coin->output.scriptPubKey, active_coin->height};
     } else {
         const auto status = drill();
         if (status != BctStatus::FOUND) return {status, false};

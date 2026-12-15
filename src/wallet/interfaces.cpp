@@ -8,12 +8,12 @@
 #include <consensus/amount.h>
 #include <interfaces/chain.h>
 #include <interfaces/handler.h>
-#include <node/types.h>
 #include <primitives/transaction.h>
 #include <rpc/server.h>
 #include <scheduler.h>
 #include <support/allocators/secure.h>
 #include <sync.h>
+#include <txmempool.h>
 #include <uint256.h>
 #include <util/check.h>
 #include <util/translation.h>
@@ -28,6 +28,7 @@
 #include <wallet/rpc/wallet.h>
 #include <wallet/spend.h>
 #include <wallet/wallet.h>
+#include <node/context.h>
 
 #include <memory>
 #include <string>
@@ -559,6 +560,11 @@ public:
     void start(CScheduler& scheduler) override
     {
         m_context.scheduler = &scheduler;
+        // The node-owned BeeKeeper wake continuation is installed by
+        // node::InstallBeeKeeperWakeCallbacks (node/maza_hive_beekeeper.cpp)
+        // from init after the chain client has started: this library must
+        // stay linkable by the offline bitcoin-wallet tool and therefore
+        // never touches ChainstateManager or mempool directly.
         return StartWallets(m_context);
     }
     void stop() override { return UnloadWallets(m_context); }

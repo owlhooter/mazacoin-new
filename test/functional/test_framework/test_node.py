@@ -129,14 +129,16 @@ class TestNode():
         self.use_gui = use_gui
         self.maza_loopback_transport = bool(
             self.binaries.paths.maza_loopback_daemon and chain == "regtest"
-            and self.binaries.bin_dir is None and self.binaries.paths.bitcoin_cmd is None
             and not ipcbind and not use_gui
         )
         self.has_explicit_bind = False
         if extra_conf is not None:
-            if self.maza_loopback_transport:
-                # Supply the framework default at launch, respecting -listen=0 on restarts.
-                extra_conf = [entry for entry in extra_conf if entry != "bind=127.0.0.1"]
+            # -listen=0 disables every P2P listener and Core rejects any bind
+            # setting alongside it.  Apply this to every binary path, not only
+            # the in-process Maza loopback transport; wallet functional tests
+            # may select a configured external binary.
+            if self.maza_loopback_transport or any(arg == "-listen=0" for arg in (extra_args or [])):
+                extra_conf = [entry for entry in extra_conf if not entry.startswith("bind=")]
             append_config(self.datadir_path, extra_conf)
             # Remember if there is bind=... in the config file.
             self.has_explicit_bind = any(e.startswith("bind=") for e in extra_conf)
@@ -261,7 +263,17 @@ class TestNode():
         """Start the node."""
         if extra_args is None:
             extra_args = self.extra_args
-        extra_args = list(extra_args)
+        else:
+            extra_args = list(extra_args)
+        if extra_args is not self.extra_args and self.extra_args:
+            # Restarts pass only the options being changed.  Preserve the
+            # functional node's explicit loopback listener in that case;
+            # otherwise Maza's default interaction can derive -listen=0 while
+            # the original bind remains configured.
+            for arg in self.extra_args:
+                if (arg.startswith("-bind=") or arg.startswith("-whitebind=") or
+                        arg == "-listen=1") and arg not in extra_args:
+                    extra_args.append(arg)
 
         # If listening and no -bind is given, then bitcoind would bind P2P ports on
         # 0.0.0.0:P and 127.0.0.1:P+1 (for incoming Tor connections), where P is

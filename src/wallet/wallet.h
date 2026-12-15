@@ -8,6 +8,8 @@
 
 #include <addresstype.h>
 #include <consensus/amount.h>
+#include <consensus/maza_hive_beekeeper.h>
+#include <consensus/validation.h>
 #include <interfaces/chain.h>
 #include <interfaces/handler.h>
 #include <kernel/cs_main.h>
@@ -37,6 +39,13 @@
 #include <wallet/transaction.h>
 #include <wallet/types.h>
 #include <wallet/walletutil.h>
+
+class Chainstate;
+class ChainstateManager;
+class CTxMemPool;
+namespace node {
+struct CBlockTemplate;
+}
 
 #include <atomic>
 #include <cassert>
@@ -304,6 +313,7 @@ struct CRecipient
     CTxDestination dest;
     CAmount nAmount;
     bool fSubtractFeeFromAmount;
+    std::optional<CScript> scriptPubKey;
 };
 
 class WalletRescanReserver; //forward declarations for ScanForWalletTransactions/RescanFromTime
@@ -460,6 +470,22 @@ private:
     void UpdateTrucSiblingConflicts(const CWalletTx& parent_wtx, const Txid& child_txid, bool add_conflict) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
 public:
+    /** Wake the wallet-owned BeeKeeper once for each distinct active tip. */
+    maza::BeeKeeperWakeState::GateResult WakeBeeKeeperForTip();
+
+    struct BeeKeeperAttempt {
+        CTxDestination honey_destination;
+        uint32_t bct_height{0};
+        bool community_contribution{false};
+        std::string bct_txid;
+        uint32_t window_offset{0};
+        uint32_t window_count{0};
+        std::string deterministic_challenge;
+    };
+
+    /** Install the node-owned continuation for a ready BeeKeeper wake. */
+    void SetBeeKeeperWakeCallback(std::function<void(const BeeKeeperAttempt&)> callback);
+
     /**
      * Main wallet lock.
      * This lock protects all the fields added by CWallet.
@@ -522,6 +548,12 @@ public:
 
     /** Registered interfaces::Chain::Notifications handler. */
     std::unique_ptr<interfaces::Handler> m_chain_notifications_handler;
+
+    /** Tip-driven state for the wallet-owned BeeKeeper worker. */
+    maza::BeeKeeperWakeState m_beekeeper_wake_state;
+
+    //! Node-owned continuation invoked after wallet binding and gate checks.
+    std::function<void(const BeeKeeperAttempt&)> m_beekeeper_wake_callback;
 
     /** Interface for accessing chain state. */
     interfaces::Chain& chain() const { assert(m_chain); return *m_chain; }
@@ -675,6 +707,35 @@ public:
     /** Sign the tx given the input coins and sighash. */
     bool SignTransaction(CMutableTransaction& tx, const std::map<COutPoint, Coin>& coins, int sighash, std::map<int, bilingual_str>& input_errors) const;
     SigningResult SignMessage(const std::string& message, const PKHash& pkhash, std::string& str_sig) const;
+    bool SignCompact(const PKHash& pkhash, const uint256& hash, std::vector<unsigned char>& signature) const;
+    std::optional<std::vector<unsigned char>> CreateHiveProof(const PKHash& pkhash, uint32_t bee_nonce,
+                                                              uint32_t bct_height, bool community_contribution,
+                                                              std::string_view bct_txid,
+                                                              std::string_view deterministic_challenge) const;
+    //! Return a wallet-owned legacy payout script for an in-wallet Hive block.
+    std::optional<CScript> GetHivePayoutScript(const CTxDestination& destination) const;
+    /** Build both scripts required by the wallet-owned Hive template path. */
+    std::optional<std::pair<CScript, CScript>> CreateHiveMiningScripts(
+        const CTxDestination& honey_destination, uint32_t bee_nonce, uint32_t bct_height,
+        bool community_contribution, std::string_view bct_txid,
+        std::string_view deterministic_challenge) const;
+    /** Assemble a wallet-owned Hive block template from signed wallet scripts.
+     *  Defined in node/maza_hive_beekeeper.cpp so the wallet library stays
+     *  linkable by the offline bitcoin-wallet tool (no node internals). */
+    std::unique_ptr<node::CBlockTemplate> CreateHiveBlockTemplate(
+        Chainstate& chainstate, const CTxMemPool* mempool,
+        const CTxDestination& honey_destination, uint32_t bee_nonce, uint32_t bct_height,
+        bool community_contribution, std::string_view bct_txid,
+        std::string_view deterministic_challenge) const;
+    /** Construct and process a wallet-owned Hive block without RPC serialization.
+     *  Defined in node/maza_hive_beekeeper.cpp (see CreateHiveBlockTemplate). */
+    bool ProcessHiveBlock(ChainstateManager& chainman, const CTxMemPool* mempool,
+                          const CTxDestination& honey_destination, uint32_t bee_nonce,
+                          uint32_t bct_height, bool community_contribution,
+                          std::string_view bct_txid,
+                          std::string_view deterministic_challenge,
+                          bool* new_block = nullptr,
+                          BlockValidationState* validation_state = nullptr) const;
 
     /**
      * Fills out a PSBT with information from the wallet. Fills in UTXOs if we have

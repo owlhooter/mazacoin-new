@@ -261,6 +261,16 @@ BOOST_AUTO_TEST_CASE(rpc_createraw_op_return)
     BOOST_CHECK_NO_THROW(CallRPC("createrawtransaction [{\"txid\":\"a3b807410df0b60fcb9736768df5823938b2f838694939ba45f3c0a1bff150ed\",\"vout\":0}] {\"data\":\"010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081\"}"));
 }
 
+BOOST_AUTO_TEST_CASE(rpc_createrawbct)
+{
+    const std::string input = "[{\"txid\":\"a3b807410df0b60fcb9736768df5823938b2f838694939ba45f3c0a1bff150ed\",\"vout\":0}]";
+    const std::string address = "mkESjLZW66TmHhiFX8MCaBjrhZ543PPh9a";
+    // The generic RPC fixture starts before the first Maza BCT-cost height;
+    // verify the method is registered and reaches its guarded validation.
+    BOOST_CHECK_THROW(CallRPC("createrawbct " + input + " 0 " + address), std::runtime_error);
+    BOOST_CHECK_THROW(CallRPC("createrawbct " + input + " 1 2NinvalidLegacyAddress"), std::runtime_error);
+}
+
 BOOST_AUTO_TEST_CASE(rpc_format_monetary_values)
 {
     BOOST_CHECK(ValueFromAmount(0LL).write() == "0.00000000");

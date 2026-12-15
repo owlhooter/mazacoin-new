@@ -5,6 +5,7 @@
 #include <wallet/scriptpubkeyman.h>
 
 #include <coins.h>
+#include <consensus/maza_hive_bct_script.h>
 #include <hash.h>
 #include <key_io.h>
 #include <node/types.h>
@@ -86,6 +87,15 @@ bool HaveKeys(const std::vector<valtype>& pubkeys, const LegacyDataSPKM& keystor
 IsMineResult LegacyWalletIsMineInnerDONOTUSE(const LegacyDataSPKM& keystore, const CScript& scriptPubKey, IsMineSigVersion sigversion, bool recurse_scripthash=true)
 {
     IsMineResult ret = IsMineResult::NO;
+
+    // A BCT is a fixed-width envelope whose spend authority is the leading
+    // legacy P2PKH creation script.  It is intentionally not passed to
+    // Solver(): the trailing honey script makes the complete output
+    // nonstandard, but the creation key still determines wallet ownership.
+    if (sigversion == IsMineSigVersion::TOP && maza::IsBctHoneyEnvelope(scriptPubKey)) {
+        CScript creation{scriptPubKey.begin(), scriptPubKey.begin() + 25};
+        return LegacyWalletIsMineInnerDONOTUSE(keystore, creation, sigversion, recurse_scripthash);
+    }
 
     std::vector<valtype> vSolutions;
     TxoutType whichType = Solver(scriptPubKey, vSolutions);
@@ -972,7 +982,24 @@ util::Result<CTxDestination> DescriptorScriptPubKeyMan::GetNewDestination(const 
 bool DescriptorScriptPubKeyMan::IsMine(const CScript& script) const
 {
     LOCK(cs_desc_man);
-    return m_map_script_pub_keys.contains(script);
+    if (m_map_script_pub_keys.contains(script)) return true;
+
+    // BCT outputs are fixed-width nonstandard envelopes.  Ownership is still
+    // determined by the leading legacy P2PKH creation script, which is the
+    // descriptor-derived script held by this manager.
+    if (maza::IsBctHoneyEnvelope(script)) {
+        CScript creation{script.begin(), script.begin() + 25};
+        if (m_map_script_pub_keys.contains(creation)) return true;
+        std::vector<valtype> creation_solutions;
+        if (Solver(creation, creation_solutions) != TxoutType::PUBKEYHASH || creation_solutions.empty()) return false;
+        const uint160 key_hash{creation_solutions.front()};
+        for (const auto& [cached_script, _] : m_map_script_pub_keys) {
+            std::vector<valtype> cached_solutions;
+            if (Solver(cached_script, cached_solutions) == TxoutType::WITNESS_V0_KEYHASH &&
+                !cached_solutions.empty() && uint160(cached_solutions.front()) == key_hash) return true;
+        }
+    }
+    return false;
 }
 
 bool DescriptorScriptPubKeyMan::CheckDecryptionKey(const CKeyingMaterial& master_key)
@@ -1373,6 +1400,16 @@ SigningResult DescriptorScriptPubKeyMan::SignMessage(const std::string& message,
         return SigningResult::SIGNING_FAILED;
     }
     return SigningResult::OK;
+}
+
+bool DescriptorScriptPubKeyMan::SignCompact(const PKHash& pkhash, const uint256& hash, std::vector<unsigned char>& signature) const
+{
+    std::unique_ptr<FlatSigningProvider> keys = GetSigningProvider(GetScriptForDestination(pkhash), true);
+    if (!keys) return false;
+
+    CKey key;
+    if (!keys->GetKey(ToKeyID(pkhash), key)) return false;
+    return key.SignCompact(hash, signature);
 }
 
 std::optional<PSBTError> DescriptorScriptPubKeyMan::FillPSBT(PartiallySignedTransaction& psbtx, const PrecomputedTransactionData& txdata, const common::PSBTFillOptions& options, int* n_signed) const

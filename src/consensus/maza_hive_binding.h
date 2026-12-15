@@ -12,10 +12,12 @@
 // reviewed upstream implementations and must stay behaviorally identical.
 
 #include <hash.h>
+#include <addresstype.h>
 #include <consensus/maza_hive_bct_script.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
 #include <script/solver.h>
+
 
 #include <optional>
 #include <string>
@@ -71,9 +73,22 @@ inline Binding CheckBinding(const CScript& payout, const uint256& digest, const 
 inline bool MatchesBctHoney(const CScript& payout, const CScript& bct, const CScript& creation)
 {
     const auto honey = BctHoneyScript(bct, creation);
-    std::optional<CKeyID> payout_key, bct_key;
-    return honey && PayoutKey(payout, payout_key) == Binding::ACCEPT &&
-           PayoutKey(CScript(honey->begin(), honey->end()), bct_key) == Binding::ACCEPT && payout_key == bct_key;
+    if (!honey) return false;
+    const CScript honey_script{honey->begin(), honey->end()};
+    // The legacy BCT contract binds the exact P2PKH script embedded in the
+    // envelope.  Check the canonical bytes first; destination decoding is only
+    // a compatibility fallback for equivalent script representations accepted
+    // by the legacy wallet.  Comparing decoded destinations alone can hide a
+    // malformed envelope and, more importantly, loses the persisted script
+    // binding at the live consensus boundary.
+    if (payout == honey_script) return true;
+    CTxDestination payout_destination, bct_destination;
+    if (!ExtractDestination(payout, payout_destination) ||
+        !ExtractDestination(honey_script, bct_destination) ||
+        !IsValidDestination(payout_destination) || !IsValidDestination(bct_destination)) {
+        return false;
+    }
+    return payout_destination == bct_destination;
 }
 
 } // namespace maza

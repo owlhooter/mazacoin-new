@@ -21,6 +21,8 @@
 
 #include <span>
 #include <string>
+#include <algorithm>
+#include <optional>
 #include <vector>
 
 namespace maza {
@@ -53,24 +55,35 @@ struct HiveBctCandidate {
 
 enum class BctExtract { OK, NO_BCT, DONATION_SCRIPT, DONATION_AMOUNT };
 
-/** Classify a creation transaction exactly as LookupBct reads it back: output
- * 0 must be the 52-byte BCT envelope; an output 1 matching the donation script
- * must satisfy d == (v+d)/factor + ((v+d)/factor)/2 (LookupBct lines 103-123),
- * otherwise the candidate can never fund an accepted Hive block. Returns
- * NO_BCT for any other shape. */
+/** Classify a creation transaction exactly as LookupBct reads it back: any
+ * output may be the 52-byte BCT envelope; if the immediately following output
+ * matches the donation script it must satisfy d == (v+d)/factor +
+ * ((v+d)/factor)/2 (LookupBct lines 103-123), otherwise it is wallet change and
+ * carries no contribution — legacy only validates a donation when the mined
+ * proof claims one (CheckHiveProof), so a change output never disqualifies the
+ * BCT. */
 inline BctExtract ExtractBct(const CTransaction& tx, const CScript& creation, const CScript& donation_script,
                              CAmount contribution_factor, uint32_t creation_height, HiveBctCandidate& out)
 {
     if (tx.vout.empty()) return BctExtract::NO_BCT;
-    if (!BctHoneyScript(tx.vout.front().scriptPubKey, creation)) return BctExtract::NO_BCT;
+    // Wallet coin selection may place change before the BCT output.  LookupBct
+    // is output-order agnostic, so the wallet-side collector must be as well.
+    size_t bct_index{tx.vout.size()};
+    for (size_t index{0}; index < tx.vout.size(); ++index) {
+        if (BctHoneyScript(tx.vout[index].scriptPubKey, creation)) {
+            bct_index = index;
+            break;
+        }
+    }
+    if (bct_index == tx.vout.size()) return BctExtract::NO_BCT;
     out.txid = tx.GetHash();
     out.creation_height = creation_height;
-    out.value = tx.vout.front().nValue;
-    out.script = tx.vout.front().scriptPubKey;
+    out.value = tx.vout[bct_index].nValue;
+    out.script = tx.vout[bct_index].scriptPubKey;
     out.community_contribution = false;
-    if (tx.vout.size() < 2) return BctExtract::OK;
-    const auto& donation{tx.vout[1]};
-    if (donation.scriptPubKey != donation_script) return BctExtract::DONATION_SCRIPT;
+    if (bct_index + 1 >= tx.vout.size()) return BctExtract::OK;
+    const auto& donation{tx.vout[bct_index + 1]};
+    if (donation.scriptPubKey != donation_script) return BctExtract::OK;
     assert(contribution_factor > 0);
     const CAmount total{out.value + donation.nValue};
     CAmount expected{total / contribution_factor};
@@ -81,11 +94,29 @@ inline BctExtract ExtractBct(const CTransaction& tx, const CScript& creation, co
     return BctExtract::OK;
 }
 
+/** Convert one wallet-confirmed transaction into the collector's neutral input.
+ * The wallet supplies the confirmation height; consensus code never reads
+ * wallet state directly. */
+inline std::optional<HiveBctCandidate> CandidateFromWalletTx(const CTransaction& tx,
+                                                              uint32_t confirmed_height,
+                                                              const CScript& creation,
+                                                              const CScript& donation_script,
+                                                              CAmount contribution_factor)
+{
+    HiveBctCandidate candidate{};
+    if (ExtractBct(tx, creation, donation_script, contribution_factor,
+                   confirmed_height, candidate) != BctExtract::OK) {
+        return std::nullopt;
+    }
+    return candidate;
+}
+
 /** A mined-window entry: the Step 2 bin plus the cost facts that produced it. */
 struct MatureHiveBct {
     HiveBeeRange window;
     uint32_t creation_height;
     CAmount cost;
+    bool community_contribution{false};
 };
 
 /** Collect the mature bee windows the miner bins across threads (legacy
@@ -104,9 +135,24 @@ inline std::vector<MatureHiveBct> CollectMatureBcts(std::span<const HiveBctCandi
         const auto count{CheckBeeCount({static_cast<int>(candidate.creation_height), candidate.value}, 0, cost)};
         if (count.count == 0) continue; // BELOW_MINIMUM / BELOW_COST / empty window.
         mature.push_back({HiveBeeRange{candidate.txid.GetHex(), 0, count.count},
-                          candidate.creation_height, count.cost});
+                          candidate.creation_height, count.cost, candidate.community_contribution});
     }
     return mature;
+}
+
+/** Select one wallet-owned window deterministically for the BeeKeeper attempt.
+ * Wallet/map iteration order is not a consensus input; ordering by the
+ * canonical transaction id makes the worker retry the same BCT after a tip
+ * notification or wallet reload. */
+inline std::optional<MatureHiveBct> SelectMatureBct(std::span<const HiveBctCandidate> candidates, int tip_height,
+                                                    BeeAgeLimits limits, BeeCostParams cost)
+{
+    auto mature{CollectMatureBcts(candidates, tip_height, limits, cost)};
+    if (mature.empty()) return std::nullopt;
+    std::sort(mature.begin(), mature.end(), [](const MatureHiveBct& left, const MatureHiveBct& right) {
+        return left.window.txid_text < right.window.txid_text;
+    });
+    return mature.front();
 }
 
 } // namespace maza

@@ -1436,6 +1436,17 @@ std::vector<RPCResult> ScriptPubKeyDoc() {
 
 uint256 GetTarget(const CBlockIndex& blockindex, const uint256 pow_limit)
 {
+    // Hive headers carry the Hive difficulty encoding in nBits.  That value
+    // can use the legacy extended exponent (for example 0x6b1e9278 on the
+    // live testnet), so it is not a bounded 256-bit compact target.  Hive
+    // proof validation is performed by the block-level Hive gate; exposing
+    // the generic RPC target must not reinterpret that encoding and abort.
+    if (blockindex.nNonce == 192) return pow_limit;
+
+    // Maza's post-Hive targets are bounded by its independent PoW limit,
+    // which is intentionally looser than the legacy SHA-256 powLimit.
+    // Callers pass the applicable consensus limit; keep this helper strict
+    // so malformed historical nBits still fail rather than being displayed.
     arith_uint256 target{*CHECK_NONFATAL(DeriveTarget(blockindex.nBits, pow_limit))};
     return ArithToUint256(target);
 }

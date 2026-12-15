@@ -11,6 +11,7 @@
 #include <coins.h>
 #include <common/types.h>
 #include <consensus/amount.h>
+#include <consensus/maza_hive_bct_script.h>
 #include <core_io.h>
 #include <crypto/common.h>
 #include <crypto/hex_base.h>
@@ -429,6 +430,109 @@ static RPCMethod createrawtransaction()
 
     return EncodeHexTx(CTransaction(rawTx));
 },
+    };
+}
+
+static RPCMethod getbeecost()
+{
+    return RPCMethod{"getbeecost", "Return the consensus cost of one bee at a height.",
+        {
+            {"height", RPCArg::Type::NUM, RPCArg::DefaultHint{"next block"}, "Block height at which the bee is created"},
+        },
+        RPCResults{RPCResult{RPCResult::Type::STR, "amount", "The cost of one bee"}},
+        RPCExamples{HelpExampleCli("getbeecost", "")},
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
+        {
+            const NodeContext& node = EnsureAnyNodeContext(request.context);
+            ChainstateManager& chainman = EnsureChainman(node);
+            const auto& params = chainman.GetParams().GetConsensus();
+            if (!params.maza.enabled) throw JSONRPCError(RPC_INVALID_PARAMETER, "Bee costs are only defined on Maza chains");
+            const auto& hive = params.maza.hive_gate;
+            LOCK(cs_main);
+            const int height = request.params[0].isNull() ? chainman.ActiveChain().Height() + 1 : request.params[0].getInt<int>();
+            if (height < 0) throw JSONRPCError(RPC_INVALID_PARAMETER, "height must be non-negative");
+            const int drop_height = hive.bee_min_difficulty ? 10 : 100000;
+            const int halvings = (height - drop_height) / hive.bee_halving_interval;
+            if (halvings < 0 || halvings >= 63) throw JSONRPCError(RPC_INVALID_PARAMETER, "Bee cost is undefined at this height");
+            const CAmount initial = (height >= drop_height ? 1000 : 5000) * COIN;
+            const CAmount subsidy = std::max(COIN, initial >> halvings);
+            return ValueFromAmount(std::max(hive.bee_min_cost, subsidy / hive.bee_cost_factor));
+        },
+    };
+}
+
+static RPCMethod createrawbct()
+{
+    return RPCMethod{
+        "createrawbct",
+        "Create an unsigned raw Maza Bee Creation Transaction (BCT).",
+        {
+            {"inputs", RPCArg::Type::ARR, RPCArg::Optional::NO, "Inputs to spend", {{"", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "", {
+                {"txid", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The input transaction id"},
+                {"vout", RPCArg::Type::NUM, RPCArg::Optional::NO, "The input output index"},
+                {"sequence", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "The input sequence"},
+            }}}},
+            {"bee_count", RPCArg::Type::NUM, RPCArg::Optional::NO, "Number of bees to create"},
+            {"honey_address", RPCArg::Type::STR, RPCArg::Optional::NO, "Legacy address receiving Hive honey"},
+            {"community_contribution", RPCArg::Type::BOOL, RPCArg::Default{true}, "Pay the configured community contribution"},
+            {"locktime", RPCArg::Type::NUM, RPCArg::Default{0}, "Raw transaction locktime"},
+        },
+        RPCResult{RPCResult::Type::STR_HEX, "hex", "The unsigned serialized transaction"},
+        RPCExamples{
+            HelpExampleCli("createrawbct", "\"[{\\\"txid\\\":\\\"myid\\\",\\\"vout\\\":0}]\" 1 \"tmaza1...\"")
+        },
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
+        {
+            const NodeContext& node = EnsureAnyNodeContext(request.context);
+            ChainstateManager& chainman = EnsureChainman(node);
+            const Consensus::Params& params = chainman.GetParams().GetConsensus();
+            const auto& hive = params.maza.hive_gate;
+            if (!params.maza.enabled) throw JSONRPCError(RPC_INVALID_PARAMETER, "BCT creation is only available on Maza chains");
+            const int bee_count = request.params[1].getInt<int>();
+            if (bee_count <= 0) throw JSONRPCError(RPC_INVALID_PARAMETER, "bee_count must be positive");
+
+            CMutableTransaction tx;
+            const auto inputs = request.params[0].get_array();
+            for (size_t input_index = 0; input_index < inputs.size(); ++input_index) {
+                const UniValue& input = inputs[input_index];
+                const UniValue& object = input.get_obj();
+                const Txid txid = Txid::FromUint256(ParseHashO(object, "txid"));
+                const int vout = object.find_value("vout").getInt<int>();
+                if (vout < 0) throw JSONRPCError(RPC_INVALID_PARAMETER, "vout must be non-negative");
+                uint32_t sequence = std::numeric_limits<uint32_t>::max();
+                const UniValue& sequence_value = object.find_value("sequence");
+                if (!sequence_value.isNull()) {
+                    const int64_t value = sequence_value.getInt<int64_t>();
+                    if (value < 0 || value > std::numeric_limits<uint32_t>::max()) throw JSONRPCError(RPC_INVALID_PARAMETER, "sequence out of range");
+                    sequence = static_cast<uint32_t>(value);
+                }
+                tx.vin.emplace_back(COutPoint(txid, vout), CScript{}, sequence);
+            }
+
+            const CTxDestination honey_destination = DecodeDestination(request.params[2].get_str());
+            if (!IsValidDestination(honey_destination)) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid honey address");
+            const CScript honey_script = GetScriptForDestination(honey_destination);
+            std::vector<std::vector<unsigned char>> solutions;
+            if (Solver(honey_script, solutions) != TxoutType::PUBKEYHASH) throw JSONRPCError(RPC_INVALID_PARAMETER, "honey_address must be a legacy address");
+            const CScript creation_script{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+            const auto bct_script = maza::BuildBctHoneyScript(creation_script, honey_script);
+            if (!bct_script) throw JSONRPCError(RPC_INTERNAL_ERROR, "Configured BCT creation script is invalid");
+
+            LOCK(cs_main);
+            const int height = chainman.ActiveChain().Height() + 1;
+            const int drop_height = hive.bee_min_difficulty ? 10 : 100000;
+            const int halvings = (height - drop_height) / hive.bee_halving_interval;
+            if (halvings < 0 || halvings >= 63) throw JSONRPCError(RPC_INVALID_PARAMETER, "BCT cost is undefined at this height");
+            const CAmount initial = (height >= drop_height ? 1000 : 5000) * COIN;
+            const CAmount subsidy = std::max(COIN, initial >> halvings);
+            const CAmount total_cost = std::max(hive.bee_min_cost, subsidy / hive.bee_cost_factor) * bee_count;
+            const bool contribute = request.params[3].isNull() || request.params[3].get_bool();
+            const CAmount donation = contribute ? total_cost / hive.contribution_factor : 0;
+            tx.vout.emplace_back(total_cost - donation, *bct_script);
+            if (contribute) tx.vout.emplace_back(donation, CScript{hive.donation_script.begin(), hive.donation_script.end()});
+            tx.nLockTime = request.params[4].isNull() ? 0 : request.params[4].getInt<int64_t>();
+            return EncodeHexTx(CTransaction(tx));
+        },
     };
 }
 
@@ -2172,6 +2276,8 @@ void RegisterRawTransactionRPCCommands(CRPCTable& t)
     static const CRPCCommand commands[]{
         {"rawtransactions", &getrawtransaction},
         {"rawtransactions", &createrawtransaction},
+        {"rawtransactions", &getbeecost},
+        {"rawtransactions", &createrawbct},
         {"rawtransactions", &decoderawtransaction},
         {"rawtransactions", &decodescript},
         {"rawtransactions", &combinerawtransaction},

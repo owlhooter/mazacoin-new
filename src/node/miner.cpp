@@ -12,6 +12,7 @@
 #include <consensus/consensus.h>
 #include <consensus/merkle.h>
 #include <consensus/maza_hive_sma.h>
+#include <consensus/maza_hive_coinbase.h>
 #include <consensus/params.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
@@ -54,6 +55,69 @@
 #include <utility>
 
 namespace node {
+
+bool ProcessHiveBlock(ChainstateManager& chainman, const CBlockTemplate& block_template, bool* new_block, BlockValidationState* validation_state)
+{
+    if (new_block) *new_block = false;
+    // BeeKeeper owns this entry point.  Reject incomplete templates before
+    // handing them to chainstate; ProcessNewBlock assumes a coinbase exists
+    // and must not be used as the wallet worker's structural validator.
+    if (block_template.block.vtx.empty() || !block_template.block.vtx.front() ||
+        block_template.block.vtx.front()->vin.empty() ||
+        block_template.block.vtx.front()->vout.size() < 2 ||
+        block_template.block.vtx.front()->vout.front().scriptPubKey.empty() ||
+        block_template.block.vtx.front()->vout[1].scriptPubKey.empty() ||
+        block_template.block.vtx.front()->vout[1].nValue <= 0 ||
+        !block_template.block.vtx.front()->vin.front().prevout.hash.IsNull() ||
+        block_template.block.vtx.front()->vin.front().prevout.n != COutPoint::NULL_INDEX ||
+        block_template.block.vtx.front()->vout.front().nValue != 0) {
+        if (validation_state) validation_state->Error("malformed Hive block template");
+        LogError("Maza BeeKeeper rejected malformed Hive block template\n");
+        return false;
+    }
+    const auto& params{chainman.GetParams()};
+    const auto network{params.GetChainType() == ChainType::MAIN
+                           ? maza::HiveProofNetwork::MAINNET
+                           : maza::HiveProofNetwork::TESTNET};
+    const auto proof{maza::DecodeHiveCoinbase(
+        *block_template.block.vtx.front(),
+        static_cast<uint32_t>(chainman.ActiveChain().Height() + 1),
+        network)};
+    if (!proof || proof->claimed_bct_height > static_cast<uint32_t>(chainman.ActiveChain().Height())) {
+        if (validation_state) validation_state->Error(strprintf("Hive proof decode/future BCT height (active=%d)", chainman.ActiveChain().Height()));
+        LogError("Maza BeeKeeper rejected Hive proof decode or future BCT height\n");
+        return false;
+    }
+    // A wallet-owned template must extend the current active tip.  Do this
+    // check in the BeeKeeper seam rather than relying on ProcessNewBlock's
+    // generic rejection, so an internally constructed Hive block cannot be
+    // routed against a stale or unrelated chain tip.
+    const CBlockIndex* tip{chainman.ActiveChain().Tip()};
+    if (!tip || block_template.block.hashPrevBlock != tip->GetBlockHash()) {
+        if (validation_state) validation_state->Error("Hive block parent does not match active tip");
+        LogError("Maza BeeKeeper rejected Hive block with stale parent tip\n");
+        return false;
+    }
+    // Wallet-owned templates can carry a stale header merkle root after the
+    // final coinbase scripts are assembled. Recompute it at this internal
+    // processing boundary rather than sending an internally inconsistent block
+    // to chainstate. This changes no consensus rule; it restores the invariant
+    // required by CheckBlock for the block we are about to process.
+    CBlock block{block_template.block};
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+    const uint256 block_hash{block.GetHash()};
+    const CBlockIndex* existing_index{WITH_LOCK(cs_main, return chainman.m_blockman.LookupBlockIndex(block_hash))};
+    LogInfo("Maza BeeKeeper processing Hive block hash=%s prev=%s tip=%s existing=%s\n",
+            block_hash.ToString(), block.hashPrevBlock.ToString(), tip->GetBlockHash().ToString(),
+            existing_index ? strprintf("height=%d status=%d", existing_index->nHeight, existing_index->nStatus) : "none");
+    const auto block_ref{std::make_shared<const CBlock>(std::move(block))};
+    const bool processed{chainman.ProcessNewBlock(block_ref, /*force_processing=*/true,
+                                                   /*min_pow_checked=*/true, new_block, validation_state)};
+    LogInfo("Maza BeeKeeper Hive processing result=%s new_block=%s state=%s\n",
+            processed ? "accepted" : "rejected", (new_block && *new_block) ? "true" : "false",
+            validation_state ? validation_state->ToString() : "omitted");
+    return processed;
+}
 
 int64_t GetMinimumTime(const CBlockIndex* pindexPrev, const int64_t difficulty_adjustment_interval)
 {

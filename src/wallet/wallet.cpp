@@ -5,6 +5,7 @@
 
 #include <wallet/wallet.h>
 
+#include <consensus/merkle.h>
 #include <bitcoin-build-config.h> // IWYU pragma: keep
 
 #include <addresstype.h>
@@ -19,6 +20,13 @@
 #include <common/system.h>
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
+#include <consensus/maza_hive_bct_script.h>
+#include <consensus/maza_hive_bct_collector.h>
+#include <consensus/maza_hive_challenge.h>
+#include <consensus/maza_hive_sma.h>
+#include <consensus/maza_hive_proof_decode.h>
+#include <consensus/maza_hive_bee_selection.h>
+#include <consensus/maza_hive_beekeeper.h>
 #include <consensus/validation.h>
 #include <external_signer.h>
 #include <interfaces/chain.h>
@@ -29,6 +37,7 @@
 #include <key.h>
 #include <key_io.h>
 #include <node/types.h>
+#include <node/miner.h>
 #include <outputtype.h>
 #include <policy/feerate.h>
 #include <policy/truc_policy.h>
@@ -60,8 +69,10 @@
 #include <util/moneystr.h>
 #include <util/result.h>
 #include <util/string.h>
+#include <util/strencodings.h>
 #include <util/time.h>
 #include <util/translation.h>
+#include <validation.h>
 #include <wallet/coincontrol.h>
 #include <wallet/context.h>
 #include <wallet/crypter.h>
@@ -1647,6 +1658,104 @@ void CWallet::blockDisconnected(const interfaces::BlockInfo& block)
 void CWallet::updatedBlockTip()
 {
     m_best_block_time = GetTime();
+    WakeBeeKeeperForTip();
+}
+
+void CWallet::SetBeeKeeperWakeCallback(std::function<void(const BeeKeeperAttempt&)> callback)
+{
+    LOCK(cs_wallet);
+    m_beekeeper_wake_callback = std::move(callback);
+}
+
+maza::BeeKeeperWakeState::GateResult CWallet::WakeBeeKeeperForTip()
+{
+    const auto height{chain().getHeight()};
+    if (!height || *height < 0) return maza::BeeKeeperWakeState::GateResult::WAIT_CHAIN;
+
+    const uint256 tip_hash{chain().getBlockHash(*height)};
+    if (!m_beekeeper_wake_state.ShouldAttempt(tip_hash, *height)) {
+        return maza::BeeKeeperWakeState::GateResult::WAIT_CHAIN;
+    }
+
+    // Apply the legacy BusyBees pre-gates at the lifecycle boundary. Build the
+    // mature-BCT input from confirmed wallet transactions here, rather than
+    // treating the mere existence of a syntactically valid txid as evidence.
+    maza::BeeKeeperWakeState::GateInput gates;
+    gates.initial_download = chain().isInitialBlockDownload();
+    gates.chain_connected = chain().isReadyToBroadcast();
+    gates.wallet_available = true;
+    gates.wallet_unlocked = !IsLocked();
+    gates.tip_height = *height;
+    std::vector<maza::HiveBctCandidate> wallet_bcts;
+    const auto& hive{Params().GetConsensus().maza.hive_gate};
+    const CScript creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+    const CScript donation{hive.donation_script.begin(), hive.donation_script.end()};
+    {
+        LOCK(cs_wallet);
+        for (const auto& [txid, wallet_tx] : mapWallet) {
+            const auto* confirmed{std::get_if<TxStateConfirmed>(&wallet_tx.m_state)};
+            if (!confirmed || confirmed->confirmed_block_height < 0) continue;
+            const auto candidate{maza::CandidateFromWalletTx(
+                *wallet_tx.GetTx(), confirmed->confirmed_block_height, creation, donation,
+                hive.contribution_factor)};
+            if (candidate) wallet_bcts.push_back(*candidate);
+        }
+    }
+    const auto selected{maza::SelectMatureBct(
+        wallet_bcts, *height,
+        maza::BeeAgeLimits{hive.bee_gestation_blocks, hive.bee_lifespan_blocks},
+        maza::BeeCostParams{hive.bee_min_difficulty, hive.bee_halving_interval,
+                            hive.bee_cost_factor, hive.bee_min_cost})};
+    gates.mature_bct_available = selected.has_value();
+    // EvaluateGates also requires the selected creation height to be present;
+    // leaving the default -1 here made every otherwise-valid mature BCT wait
+    // forever at the wallet wake boundary.
+    if (selected) gates.bct_height = static_cast<int>(selected->creation_height);
+    const auto result{maza::BeeKeeperWakeState::EvaluateGates(gates)};
+    if (result == maza::BeeKeeperWakeState::GateResult::READY) {
+        // Complete the wallet-owned request binding before handing the attempt
+        // to the internal BeeKeeper worker.  The honey destination and
+        // challenge must come from the selected, confirmed BCT and active tip;
+        // neither may be supplied by an RPC caller or reconstructed from a
+        // guessed address.
+        std::optional<CScript> honey;
+        if (const auto txid{Txid::FromHex(selected->window.txid_text)}) {
+            LOCK(cs_wallet);
+            const auto wallet_tx{mapWallet.find(*txid)};
+            if (wallet_tx != mapWallet.end()) {
+                for (const auto& output : wallet_tx->second.GetTx()->vout) {
+                    if (const auto candidate{maza::BctHoneyScript(output.scriptPubKey, creation)}) {
+                        honey = CScript(candidate->begin(), candidate->end());
+                        break;
+                    }
+                }
+            }
+        }
+        CTxDestination honey_destination;
+        if (!honey || !ExtractDestination(CScript(honey->begin(), honey->end()), honey_destination) ||
+            !IsMine(honey_destination)) {
+            LogInfo("Maza BeeKeeper deferred at tip %d (%s), selected BCT binding is incomplete\n",
+                    *height, tip_hash.ToString());
+            return maza::BeeKeeperWakeState::GateResult::WAIT_MATURE_BCT;
+        }
+        LogInfo("Maza BeeKeeper attempt prepared at tip %d (%s), BCT=%s, honey=%s\n",
+                *height, tip_hash.ToString(), selected->window.txid_text,
+                EncodeDestination(honey_destination));
+        BeeKeeperAttempt attempt{honey_destination, selected->creation_height,
+                                 selected->community_contribution, selected->window.txid_text,
+                                 selected->window.offset, selected->window.count,
+                                 tip_hash.ToString()};
+        std::function<void(const BeeKeeperAttempt&)> callback;
+        {
+            LOCK(cs_wallet);
+            callback = m_beekeeper_wake_callback;
+        }
+        if (callback) callback(attempt);
+    } else {
+        LogInfo("Maza BeeKeeper deferred at tip %d (%s), gate=%d\n",
+                *height, tip_hash.ToString(), static_cast<int>(result));
+    }
+    return result;
 }
 
 void CWallet::BlockUntilSyncedToCurrentChain() const {
@@ -1688,7 +1797,13 @@ bool CWallet::IsMine(const CScript& script) const
     AssertLockHeld(cs_wallet);
 
     // Search the cache so that IsMine is called only on the relevant SPKMs instead of on everything in m_spk_managers
-    const auto& it = m_cached_spks.find(script);
+    CScript creation;
+    const CScript* cache_script = nullptr;
+    if (maza::IsBctHoneyEnvelope(script)) {
+        creation = CScript{script.begin(), script.begin() + 25};
+        cache_script = &creation;
+    }
+    const auto& it = m_cached_spks.find(cache_script ? *cache_script : script);
     if (it != m_cached_spks.end()) {
         bool res = false;
         for (const auto& spkm : it->second) {
@@ -1696,6 +1811,20 @@ bool CWallet::IsMine(const CScript& script) const
         }
         Assume(res);
         return res;
+    }
+
+    // A BCT's wallet ownership is keyed by its leading creation script, but
+    // descriptor cache population can lag until the wallet tops up.  Do not
+    // lose a wallet-owned mined BCT merely because that derived script is not
+    // present in m_cached_spks yet.
+    if (cache_script) {
+        for (const auto& [_, spkm] : m_spk_managers) {
+            // Descriptor managers own the creation P2PKH script, not the
+            // enclosing OP_RETURN BCT envelope.  Query the normalized script
+            // used for the cache lookup; passing the envelope here makes a
+            // wallet-owned BCT appear foreign whenever the cache is cold.
+            if (spkm->IsMine(*cache_script)) return true;
+        }
     }
 
     return false;
@@ -2293,6 +2422,79 @@ SigningResult CWallet::SignMessage(const std::string& message, const PKHash& pkh
     }
     return SigningResult::PRIVATE_KEY_NOT_AVAILABLE;
 }
+
+bool CWallet::SignCompact(const PKHash& pkhash, const uint256& hash, std::vector<unsigned char>& signature) const
+{
+    for (const auto& spk_man_pair : m_spk_managers) {
+        const auto* desc_spkm = dynamic_cast<const DescriptorScriptPubKeyMan*>(spk_man_pair.second.get());
+        if (!desc_spkm) continue;
+        LOCK(cs_wallet);
+        if (desc_spkm->SignCompact(pkhash, hash, signature)) return true;
+    }
+    return false;
+}
+
+std::optional<std::vector<unsigned char>> CWallet::CreateHiveProof(
+    const PKHash& pkhash, uint32_t bee_nonce, uint32_t bct_height,
+    bool community_contribution, std::string_view bct_txid,
+    std::string_view deterministic_challenge) const
+{
+    // Keep the proof primitive safe when it is called directly by a future
+    // BeeKeeper/RPC seam.  CreateHiveMiningScripts performs the same binding
+    // check, but signing must never be reachable with an ambiguous BCT id or
+    // an empty chain challenge.
+    if (bct_txid.size() != 64 || !IsHex(bct_txid) || deterministic_challenge.empty()) {
+        return std::nullopt;
+    }
+    const auto digest{maza::BuildHiveSigningChallenge(deterministic_challenge)};
+    std::vector<unsigned char> signature;
+    if (!SignCompact(pkhash, uint256{std::span<const unsigned char>{digest.data(), digest.size()}}, signature)) {
+        return std::nullopt;
+    }
+    return maza::EncodeSignedHiveProofScript(bee_nonce, bct_height, community_contribution,
+                                             std::string{bct_txid}, signature);
+}
+
+std::optional<CScript> CWallet::GetHivePayoutScript(const CTxDestination& destination) const
+{
+    if (!IsValidDestination(destination) || !IsMine(destination)) return std::nullopt;
+    const CScript script{GetScriptForDestination(destination)};
+    std::vector<std::vector<unsigned char>> solutions;
+    if (Solver(script, solutions) != TxoutType::PUBKEYHASH) return std::nullopt;
+    return script;
+}
+
+std::optional<std::pair<CScript, CScript>> CWallet::CreateHiveMiningScripts(
+    const CTxDestination& honey_destination, uint32_t bee_nonce, uint32_t bct_height,
+    bool community_contribution, std::string_view bct_txid,
+    std::string_view deterministic_challenge) const
+{
+    // A wallet-owned Hive template must be bound to the mature BCT and its
+    // chain-derived challenge.  Do not create a signable template from an
+    // incomplete BeeKeeper request.
+    // The wallet-owned path must bind the proof to one canonical transaction
+    // identity, not merely to a non-empty caller string.  Reject malformed
+    // bindings before signing so an RPC or future internal caller cannot
+    // create a proof that cannot identify its BCT on chain.
+    if (bct_txid.size() != 64 || !IsHex(bct_txid) || deterministic_challenge.empty()) {
+        return std::nullopt;
+    }
+    const auto* key_hash{std::get_if<PKHash>(&honey_destination)};
+    if (!key_hash) return std::nullopt;
+    const auto payout{GetHivePayoutScript(honey_destination)};
+    if (!payout) return std::nullopt;
+    const auto proof{CreateHiveProof(*key_hash, bee_nonce, bct_height,
+                                    community_contribution, bct_txid,
+                                    deterministic_challenge)};
+    if (!proof) return std::nullopt;
+    return std::make_pair(CScript{proof->begin(), proof->end()}, *payout);
+}
+
+// CWallet::CreateHiveBlockTemplate and CWallet::ProcessHiveBlock are defined
+// in node/maza_hive_beekeeper.cpp: the wallet library must stay linkable by
+// the offline bitcoin-wallet tool, which has no ChainstateManager, mempool,
+// or BlockAssembler. Declarations remain here so the wallet-owned BeeKeeper
+// request binding stays visible to wallet callers and tests.
 
 namespace {
 // Maza chains have no Taproot deployment yet. Exclude BECH32M from automatic
@@ -3515,9 +3717,20 @@ std::set<ScriptPubKeyMan*> CWallet::GetScriptPubKeyMans(const CScript& script) c
     std::set<ScriptPubKeyMan*> spk_mans;
 
     // Search the cache for relevant SPKMs instead of iterating m_spk_managers
-    const auto& it = m_cached_spks.find(script);
+    CScript creation;
+    const CScript* cache_script = nullptr;
+    if (maza::IsBctHoneyEnvelope(script)) {
+        creation = CScript{script.begin(), script.begin() + 25};
+        cache_script = &creation;
+    }
+    const auto& it = m_cached_spks.find(cache_script ? *cache_script : script);
     if (it != m_cached_spks.end()) {
         spk_mans.insert(it->second.begin(), it->second.end());
+    }
+    if (cache_script && spk_mans.empty()) {
+        for (const auto& [_, spkm] : m_spk_managers) {
+            if (spkm->IsMine(script)) spk_mans.insert(spkm.get());
+        }
     }
     SignatureData sigdata;
     Assume(std::all_of(spk_mans.begin(), spk_mans.end(), [&script, &sigdata](ScriptPubKeyMan* spkm) { return spkm->CanProvide(script, sigdata); }));
@@ -3542,7 +3755,13 @@ std::unique_ptr<SigningProvider> CWallet::GetSolvingProvider(const CScript& scri
 std::unique_ptr<SigningProvider> CWallet::GetSolvingProvider(const CScript& script, SignatureData& sigdata) const
 {
     // Search the cache for relevant SPKMs instead of iterating m_spk_managers
-    const auto& it = m_cached_spks.find(script);
+    CScript creation;
+    const CScript* cache_script = nullptr;
+    if (maza::IsBctHoneyEnvelope(script)) {
+        creation = CScript{script.begin(), script.begin() + 25};
+        cache_script = &creation;
+    }
+    const auto& it = m_cached_spks.find(cache_script ? *cache_script : script);
     if (it != m_cached_spks.end()) {
         // All spkms for a given script must already be able to make a SigningProvider for the script, so just return the first one.
         Assume(it->second.at(0)->CanProvide(script, sigdata));

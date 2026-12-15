@@ -28,6 +28,7 @@
 #include <kernel/notifications_interface.h>
 #include <kernel/types.h>
 #include <kernel/warning.h>
+#include <logging.h>
 #include <logging/timer.h>
 #include <node/blockstorage.h>
 #include <node/utxo_snapshot.h>
@@ -2329,7 +2330,7 @@ static bool CheckLiveHiveGate(const CBlock& block, const CBlockIndex& index,
     gate.creation = CScript{gate_params.bee_creation_script.begin(), gate_params.bee_creation_script.end()};
     gate.donation = CScript{gate_params.donation_script.begin(), gate_params.donation_script.end()};
     gate.contribution_factor = gate_params.contribution_factor;
-    gate.age = {gate_params.bee_gestation_hours, gate_params.bee_lifespan_hours};
+    gate.age = {gate_params.bee_gestation_blocks, gate_params.bee_lifespan_blocks};
     gate.cost = {gate_params.bee_min_difficulty, gate_params.bee_halving_interval,
                  gate_params.bee_cost_factor, gate_params.bee_min_cost};
 
@@ -2340,8 +2341,7 @@ static bool CheckLiveHiveGate(const CBlock& block, const CBlockIndex& index,
     }
     // Bound the disk-drill ancestry by the bee-age window: a claimed creation
     // deeper than gestation+lifespan can never pass the age check.
-    const int64_t max_depth_blocks{static_cast<int64_t>(gate_params.bee_gestation_hours + gate_params.bee_lifespan_hours) * 3600 /
-                                   consensusParams.nPowTargetSpacing};
+    const int64_t max_depth_blocks{static_cast<int64_t>(gate_params.bee_gestation_blocks + gate_params.bee_lifespan_blocks)};
     if (static_cast<int64_t>(proof->claimed_bct_height) < pindexPrev->nHeight - max_depth_blocks) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-hive-proof", "hive BCT creation outside bee age window");
     }
@@ -2361,9 +2361,11 @@ static bool CheckLiveHiveGate(const CBlock& block, const CBlockIndex& index,
     }
 
     const auto read_active{[&](const uint256& txid, unsigned int out) -> std::optional<maza::ActiveCoin> {
-        const Coin& coin{view.AccessCoin(COutPoint(Txid::FromUint256(txid), out))};
-        if (coin.IsSpent()) return std::nullopt;
-        return maza::ActiveCoin{coin.out, static_cast<uint32_t>(coin.nHeight)};
+        // Match legacy CheckHiveProof's pcoinsTip->GetCoin semantics: query
+        // the cache view without materializing a missing/spent sentinel.
+        const auto coin{view.GetCoin(COutPoint(Txid::FromUint256(txid), out))};
+        if (!coin || coin->IsSpent()) return std::nullopt;
+        return maza::ActiveCoin{coin->out, static_cast<uint32_t>(coin->nHeight)};
     }};
     const auto read_disk{[&](const maza::BranchBlock& branch_index, const uint256& txid) -> maza::DiskBlock {
         maza::DiskBlock result;
@@ -2396,9 +2398,73 @@ static bool CheckLiveHiveGate(const CBlock& block, const CBlockIndex& index,
     }};
 
     const auto outcome{maza::CheckArchivedHiveGate(block, *pindexPrev, branch.front(), gate, read_active, read_disk)};
+
     if (outcome.status != maza::HiveGateStatus::ACCEPT) {
-        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-hive-proof",
-                             strprintf("hive gate rejected candidate (status %d)", static_cast<int>(outcome.status)));
+        // Keep the internal wallet path diagnosable when the rejection is
+        // upstream of the honey comparison.  The focused BeeKeeper fixture
+        // must distinguish lookup, donation, age, and proof failures without
+        // weakening the consensus result or relying on debug logging.
+        LogError("Maza Hive gate rejection: status=%d deep_drill=%s height=%d parent=%d\n",
+                 static_cast<int>(outcome.status), outcome.deep_drill ? "yes" : "no",
+                 index.nHeight, pindexPrev->nHeight);
+        if (outcome.status == maza::HiveGateStatus::WRONG_BCT_HONEY) {
+            // Keep the live consensus failure actionable without changing the
+            // gate: status 16 can only be diagnosed by comparing the parent
+            // coin-view BCT output with the candidate payout at this boundary.
+            const auto bct_txid{uint256::FromHex(proof->bct_txid_text)};
+            const auto active_bct = bct_txid ? read_active(*bct_txid, 0) : std::nullopt;
+            const auto& payout{coinbase.vout.size() > 1 ? coinbase.vout[1].scriptPubKey : CScript{}};
+            const auto bct_script{active_bct ? active_bct->output.scriptPubKey : CScript{}};
+            const auto honey{maza::BctHoneyScript(bct_script, gate.creation)};
+            const auto active_bct_height = active_bct ? active_bct->height : 0;
+            const auto active_bct_value = active_bct ? active_bct->output.nValue : 0;
+            const auto active_bct_output = active_bct ? HexStr(active_bct->output.scriptPubKey) : "<missing>";
+            const auto active_payout = read_active(block.vtx.front()->GetHash().ToUint256(), 1);
+            LogError("Maza Hive WRONG_BCT_HONEY: txid=%s claimed_height=%u active=%s bct_height=%u bct_value=%s bct_script=%s active_output1=%s creation_script=%s honey_suffix=%s payout_script=%s\n",
+                      proof->bct_txid_text, proof->claimed_bct_height, active_bct ? "yes" : "no",
+                      active_bct_height, FormatMoney(active_bct_value), active_bct_output,
+                      active_payout ? HexStr(active_payout->output.scriptPubKey) : "<missing>", HexStr(gate.creation),
+                      honey ? HexStr(std::vector<unsigned char>{honey->begin(), honey->end()}) : "<invalid-envelope>",
+                      HexStr(payout));
+        }
+        const char* status_name{"unknown"};
+        switch (outcome.status) {
+        case maza::HiveGateStatus::WRONG_PREVIOUS_BLOCK: status_name = "wrong-previous"; break;
+        case maza::HiveGateStatus::NO_PROOF: status_name = "no-proof"; break;
+        case maza::HiveGateStatus::STREAK_REJECTED: status_name = "streak-rejected"; break;
+        case maza::HiveGateStatus::FOLLOWER_BCT: status_name = "follower-bct"; break;
+        case maza::HiveGateStatus::WRONG_DIFFICULTY: status_name = "wrong-difficulty"; break;
+        case maza::HiveGateStatus::NO_CHALLENGE: status_name = "no-challenge"; break;
+        case maza::HiveGateStatus::BEE_SELECTION_FAILED: status_name = "bee-selection"; break;
+        case maza::HiveGateStatus::BAD_SIGNATURE: status_name = "bad-signature"; break;
+        case maza::HiveGateStatus::ABOVE_PARENT: status_name = "above-parent"; break;
+        case maza::HiveGateStatus::PRUNED: status_name = "pruned"; break;
+        case maza::HiveGateStatus::UNREADABLE: status_name = "unreadable"; break;
+        case maza::HiveGateStatus::NOT_FOUND: status_name = "not-found"; break;
+        case maza::HiveGateStatus::DONATION_SCRIPT: status_name = "donation-script"; break;
+        case maza::HiveGateStatus::DONATION_AMOUNT: status_name = "donation-amount"; break;
+        case maza::HiveGateStatus::WRONG_HEIGHT: status_name = "wrong-height"; break;
+        case maza::HiveGateStatus::WRONG_BCT_HONEY: status_name = "wrong-bct-honey"; break;
+        case maza::HiveGateStatus::BAD_BEE_AGE: status_name = "bad-bee-age"; break;
+        case maza::HiveGateStatus::BAD_BEE_COUNT: status_name = "bad-bee-count"; break;
+        case maza::HiveGateStatus::ACCEPT: status_name = "accept"; break;
+        }
+        std::string rejection{strprintf("hive gate rejected candidate (status %d: %s)",
+                                        static_cast<int>(outcome.status), status_name)};
+        if (outcome.status == maza::HiveGateStatus::WRONG_BCT_HONEY) {
+            // Preserve the exact bytes in the returned validation state.  The
+            // wallet-owned caller cannot reliably consume node log output, and
+            // this makes the active-view versus candidate binding discrepancy
+            // actionable without changing the consensus decision.
+            const auto bct_txid{uint256::FromHex(proof->bct_txid_text)};
+            const auto active_bct = bct_txid ? read_active(*bct_txid, 0) : std::nullopt;
+            const auto& payout{coinbase.vout.size() > 1 ? coinbase.vout[1].scriptPubKey : CScript{}};
+            rejection += strprintf(" active_bct=%s active_script=%s payout_script=%s",
+                                   active_bct ? "yes" : "no",
+                                   active_bct ? HexStr(active_bct->output.scriptPubKey) : "<missing>",
+                                   HexStr(payout));
+        }
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-hive-proof", rejection);
     }
     return true;
 }
@@ -4537,7 +4603,13 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
 
     // TODO: deal better with return value and error conditions for duplicate
     // and unrequested blocks.
-    if (fAlreadyHave) return true;
+    if (fAlreadyHave) {
+        LogInfo("%s: duplicate block hash=%s height=%d status=%d tx=%d\n", __func__,
+                block.GetHash().ToString(), pindex->nHeight, pindex->nStatus, pindex->nTx);
+        state.Error(strprintf("duplicate block hash=%s height=%d status=%d tx=%d",
+                             block.GetHash().ToString(), pindex->nHeight, pindex->nStatus, pindex->nTx));
+        return true;
+    }
     if (!fRequested) {  // If we didn't ask for it:
         if (pindex->nTx != 0) return true;    // This is a previously-processed block that was pruned
         if (!fHasMoreOrSameWork) return true; // Don't process less-work chains
@@ -4607,7 +4679,7 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
     return true;
 }
 
-bool ChainstateManager::ProcessNewBlock(const std::shared_ptr<const CBlock>& block, bool force_processing, bool min_pow_checked, bool* new_block)
+bool ChainstateManager::ProcessNewBlock(const std::shared_ptr<const CBlock>& block, bool force_processing, bool min_pow_checked, bool* new_block, BlockValidationState* validation_state)
 {
     AssertLockNotHeld(cs_main);
 
@@ -4615,6 +4687,7 @@ bool ChainstateManager::ProcessNewBlock(const std::shared_ptr<const CBlock>& blo
         CBlockIndex *pindex = nullptr;
         if (new_block) *new_block = false;
         BlockValidationState state;
+        if (validation_state) *validation_state = {};
 
         // CheckBlock() does not support multi-threaded block validation because CBlock::fChecked can cause data race.
         // Therefore, the following critical section must include the CheckBlock() call as well.
@@ -4631,6 +4704,7 @@ bool ChainstateManager::ProcessNewBlock(const std::shared_ptr<const CBlock>& blo
             ret = AcceptBlock(block, state, &pindex, force_processing, nullptr, new_block, min_pow_checked);
         }
         if (!ret) {
+            if (validation_state) *validation_state = state;
             if (m_options.signals) {
                 m_options.signals->BlockChecked(block, state);
             }
@@ -4643,6 +4717,7 @@ bool ChainstateManager::ProcessNewBlock(const std::shared_ptr<const CBlock>& blo
 
     BlockValidationState state; // Only used to report errors, not invalidity - ignore it
     if (!ActiveChainstate().ActivateBestChain(state, block)) {
+        if (validation_state) *validation_state = state;
         LogError("%s: ActivateBestChain failed (%s)\n", __func__, state.ToString());
         return false;
     }
@@ -4650,6 +4725,7 @@ bool ChainstateManager::ProcessNewBlock(const std::shared_ptr<const CBlock>& blo
     Chainstate* bg_chain{WITH_LOCK(cs_main, return HistoricalChainstate())};
     BlockValidationState bg_state;
     if (bg_chain && !bg_chain->ActivateBestChain(bg_state, block)) {
+        if (validation_state) *validation_state = bg_state;
         LogError("%s: [background] ActivateBestChain failed (%s)\n", __func__, bg_state.ToString());
         return false;
      }

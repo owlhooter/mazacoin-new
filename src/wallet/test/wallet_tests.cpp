@@ -6,13 +6,20 @@
 
 #include <cstdint>
 #include <future>
+
 #include <memory>
 #include <vector>
 
 #include <addresstype.h>
+#include <consensus/merkle.h>
+#include <consensus/maza_hive_bct_script.h>
+#include <consensus/maza_hive_binding.h>
+#include <consensus/maza_hive_challenge.h>
+#include <consensus/maza_hive_proof_decode.h>
 #include <interfaces/chain.h>
 #include <key_io.h>
 #include <node/blockstorage.h>
+#include <node/miner.h>
 #include <node/types.h>
 #include <policy/policy.h>
 #include <rpc/server.h>
@@ -26,6 +33,7 @@
 #include <validationinterface.h>
 #include <wallet/coincontrol.h>
 #include <wallet/context.h>
+#include <wallet/hive_bct_cost.h>
 #include <wallet/receive.h>
 #include <wallet/spend.h>
 #include <wallet/test/util.h>
@@ -480,6 +488,373 @@ BOOST_FIXTURE_TEST_CASE(ListCoinsTest, ListCoinsTestingSetup)
     BOOST_CHECK_EQUAL(list.size(), 1U);
     BOOST_CHECK_EQUAL(std::get<PKHash>(list.begin()->first).ToString(), coinbaseAddress);
     BOOST_CHECK_EQUAL(list.begin()->second.size(), 2U);
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaHiveCustomRecipientTest, ListCoinsTestingSetup)
+{
+    CScript honey_script;
+    honey_script << OP_DUP << OP_HASH160;
+    honey_script << std::vector<unsigned char>(20, 0x01) << OP_EQUALVERIFY << OP_CHECKSIG;
+    CScript creation_script;
+    creation_script << OP_DUP << OP_HASH160 << std::vector<unsigned char>(20, 0x02)
+                    << OP_EQUALVERIFY << OP_CHECKSIG;
+    const auto bct_script{maza::BuildBctHoneyScript(creation_script, honey_script)};
+    BOOST_REQUIRE(bct_script);
+
+    const CAmount amount{10 * COIN};
+    CWalletTx& wtx = AddTx(CRecipient{CNoDestination{}, amount, false, *bct_script});
+    bool found_bct{false};
+    for (const auto& output : wtx.GetTx()->vout) {
+        if (output.scriptPubKey == *bct_script) {
+            BOOST_CHECK_EQUAL(output.nValue, amount);
+            found_bct = true;
+        }
+    }
+    BOOST_CHECK(found_bct);
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaHiveWalletPayoutScriptTest, ListCoinsTestingSetup)
+{
+    const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "hive-payout"))};
+    const auto payout_script{wallet->GetHivePayoutScript(*destination)};
+    BOOST_REQUIRE(payout_script);
+
+    std::vector<std::vector<unsigned char>> solutions;
+    BOOST_CHECK_EQUAL(Solver(*payout_script, solutions), TxoutType::PUBKEYHASH);
+
+    const auto foreign{PKHash{uint160{std::vector<unsigned char>(20, 0x42)}}};
+    BOOST_CHECK(!wallet->GetHivePayoutScript(foreign));
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaCreateBeesCostValidation, ListCoinsTestingSetup)
+{
+    const auto& hive{Assert(m_node.chainman)->GetParams().GetConsensus().maza.hive_gate};
+
+    const auto invalid_count{CalculateHiveBctCost(hive, /*height=*/100, /*bee_count=*/0, /*contribute=*/true)};
+    BOOST_CHECK(!invalid_count);
+    BOOST_CHECK_EQUAL(util::ErrorString(invalid_count).original, "bee_count must be positive");
+
+    const auto invalid_height{CalculateHiveBctCost(hive, /*height=*/-1, /*bee_count=*/1, /*contribute=*/false)};
+    BOOST_CHECK(!invalid_height);
+    BOOST_CHECK_EQUAL(util::ErrorString(invalid_height).original, "BCT cost is undefined at this height");
+
+    const auto too_many{CalculateHiveBctCost(hive, /*height=*/100, MAX_MONEY, /*contribute=*/false)};
+    BOOST_CHECK(!too_many);
+    BOOST_CHECK_EQUAL(util::ErrorString(too_many).original, "bee_count is too large");
+
+    auto invalid_contribution{hive};
+    invalid_contribution.contribution_factor = 1;
+    const auto invalid_factor{CalculateHiveBctCost(invalid_contribution, /*height=*/100, /*bee_count=*/1, /*contribute=*/true)};
+    BOOST_CHECK(!invalid_factor);
+    BOOST_CHECK_EQUAL(util::ErrorString(invalid_factor).original, "Invalid Hive contribution factor");
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaHiveMiningScriptsTest, ListCoinsTestingSetup)
+{
+    const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "hive-mining"))};
+    const auto scripts{wallet->CreateHiveMiningScripts(
+        *destination, /*bee_nonce=*/7, /*bct_height=*/123,
+        /*community_contribution=*/true,
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "wallet-owned-hive-challenge")};
+    BOOST_REQUIRE(scripts);
+
+    std::vector<std::vector<unsigned char>> solutions;
+    BOOST_CHECK_EQUAL(Solver(scripts->second, solutions), TxoutType::PUBKEYHASH);
+    BOOST_CHECK(!scripts->first.empty());
+    BOOST_CHECK_EQUAL(scripts->first[0], OP_RETURN);
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaHiveMiningScriptsRequireBctBinding, ListCoinsTestingSetup)
+{
+    const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "hive-binding"))};
+    const std::string txid(64, '0');
+    BOOST_CHECK(!wallet->CreateHiveMiningScripts(*destination, /*bee_nonce=*/7,
+                                                  /*bct_height=*/123,
+                                                  /*community_contribution=*/false,
+                                                  /*bct_txid=*/"",
+                                                  /*deterministic_challenge=*/"challenge"));
+    BOOST_CHECK(!wallet->CreateHiveMiningScripts(*destination, /*bee_nonce=*/7,
+                                                  /*bct_height=*/123,
+                                                  /*community_contribution=*/false,
+                                                  txid,
+                                                  /*deterministic_challenge=*/""));
+    BOOST_CHECK(!wallet->CreateHiveMiningScripts(*destination, /*bee_nonce=*/7,
+                                                  /*bct_height=*/123,
+                                                  /*community_contribution=*/false,
+                                                  std::string(64, 'g'),
+                                                  /*deterministic_challenge=*/"challenge"));
+    BOOST_CHECK(!wallet->CreateHiveMiningScripts(*destination, /*bee_nonce=*/7,
+                                                  /*bct_height=*/123,
+                                                  /*community_contribution=*/false,
+                                                  std::string(63, '0'),
+                                                  /*deterministic_challenge=*/"challenge"));
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaHiveMiningScriptsWalletSignsConfirmedBinding, ListCoinsTestingSetup)
+{
+    const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "hive-proof"))};
+    const auto* tip{Assert(m_node.chainman)->ActiveChain().Tip()};
+    BOOST_REQUIRE(tip);
+    const auto challenge{maza::HiveChallenge(*tip)};
+    BOOST_REQUIRE(challenge);
+
+    // This is the smallest positive wallet-owned proof fixture: the destination
+    // is wallet-controlled, the BCT identity is canonical hex, and the signing
+    // challenge is derived from the active chain.  Template/process acceptance
+    // remains a separate maturity-and-consensus fixture.
+    const auto scripts{wallet->CreateHiveMiningScripts(
+        *destination, /*bee_nonce=*/7, static_cast<uint32_t>(tip->nHeight),
+        /*community_contribution=*/false,
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        *challenge)};
+    BOOST_REQUIRE(scripts);
+    BOOST_REQUIRE(!scripts->first.empty());
+    BOOST_CHECK(scripts->second == GetScriptForDestination(*destination));
+
+    const auto proof{maza::DecodeHiveProofScript(
+        std::span<const unsigned char>{scripts->first.data(), scripts->first.size()},
+        static_cast<uint32_t>(tip->nHeight + 1), maza::HiveProofNetwork::REGTEST)};
+    BOOST_REQUIRE(proof);
+    BOOST_CHECK_EQUAL(proof->bee_nonce, 7U);
+    BOOST_CHECK_EQUAL(proof->claimed_bct_height, static_cast<uint32_t>(tip->nHeight));
+    BOOST_CHECK(!proof->community_contribution);
+    BOOST_CHECK_EQUAL(proof->bct_txid_text,
+                      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateWalletOwned, ListCoinsTestingSetup)
+{
+    const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "hive-template"))};
+    // A fabricated BCT binding must not produce a template: the internal
+    // assembler validates the proof against chainstate before returning it.
+    BOOST_CHECK_THROW(wallet->CreateHiveBlockTemplate(
+        Assert(m_node.chainman)->ActiveChainstate(), m_node.mempool.get(), *destination,
+        /*bee_nonce=*/7, /*bct_height=*/123, /*community_contribution=*/true,
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "wallet-owned-hive-challenge"), std::runtime_error);
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateGestationBoundary, ListCoinsTestingSetup)
+{
+    const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "hive-gestation-boundary"))};
+    auto& chainstate{Assert(m_node.chainman)->ActiveChainstate()};
+    const auto* tip{chainstate.m_chain.Tip()};
+    BOOST_REQUIRE(tip);
+    const auto gestation{chainstate.m_chainman.GetParams().GetConsensus().maza.hive_gate.bee_gestation_blocks};
+    BOOST_REQUIRE_GE(tip->nHeight, static_cast<int>(gestation));
+
+    // At exactly the consensus gestation boundary the age guard must not be
+    // the rejecting condition. The fabricated binding is intentionally
+    // rejected by the downstream BCT/proof validation seam.
+    const auto bct_height{static_cast<uint32_t>(tip->nHeight - gestation)};
+    BOOST_CHECK_THROW(wallet->CreateHiveBlockTemplate(
+        chainstate, m_node.mempool.get(), *destination, /*bee_nonce=*/7,
+        bct_height, /*community_contribution=*/true, std::string(64, '0'),
+        "wallet-owned-hive-challenge"), std::runtime_error);
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateMatureWalletBct, ListCoinsTestingSetup)
+{
+    const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "hive-mature-bct"))};
+    auto& chainstate{Assert(m_node.chainman)->ActiveChainstate()};
+    const auto& hive{chainstate.m_chainman.GetParams().GetConsensus().maza.hive_gate};
+
+    // Create the same sufficiently-sized BCT envelope used by createbees and
+    // confirm it through the wallet before advancing the fixture chain. AddTx
+    // mines the transaction into the active chain, so this fixture exercises
+    // the confirmed-BCT path rather than only testing wallet-local guards.
+    const CScript creation_script{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+    const auto payout_script{wallet->GetHivePayoutScript(*destination)};
+    BOOST_REQUIRE(payout_script);
+    const auto bct_script{maza::BuildBctHoneyScript(creation_script, *payout_script)};
+    BOOST_REQUIRE(bct_script);
+    BOOST_CHECK(maza::IsBctHoneyEnvelope(*bct_script));
+    BOOST_CHECK(maza::MatchesBctHoney(*payout_script, *bct_script, creation_script));
+    constexpr CAmount BCT_AMOUNT{1000 * COIN};
+    CWalletTx& bct{AddTx(CRecipient{CNoDestination{}, BCT_AMOUNT, false, *bct_script})};
+    // AddTx confirms the fixture transaction before returning.  Capture the
+    // wallet's actual confirmation height rather than the pre-confirmation tip
+    // height; the BeeKeeper path deliberately binds the request to this value.
+    const auto* confirmed{std::get_if<TxStateConfirmed>(&bct.m_state)};
+    BOOST_REQUIRE(confirmed);
+    const uint32_t bct_height{static_cast<uint32_t>(confirmed->confirmed_block_height)};
+    const std::string bct_txid{bct.GetHash().ToString()};
+    BOOST_REQUIRE_EQUAL(bct_txid.size(), 64U);
+    BOOST_REQUIRE_EQUAL(wallet->GetTxDepthInMainChain(bct), 1);
+
+    // Maturity is a consensus block count, not wall-clock time. The miner-side
+    // collector is stricter than the validator gate: mature strictly after
+    // gestation depth (BctMaturityAt), so mine one block past the boundary.
+    for (int i = 0; i < hive.bee_gestation_blocks + 1; ++i) {
+        CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
+    }
+    BOOST_REQUIRE_GE(chainstate.m_chain.Height() - static_cast<int>(bct_height),
+                     static_cast<int>(hive.bee_gestation_blocks));
+
+    // The tip lifecycle must hand the wallet-selected, mature BCT attempt to
+    // the node-owned continuation.  Capture the typed payload here so this
+    // test covers the wake boundary without creating a second chainstate or
+    // using an external Hive submission path.
+    std::optional<CWallet::BeeKeeperAttempt> wake_attempt;
+    wallet->SetBeeKeeperWakeCallback([&wake_attempt](const CWallet::BeeKeeperAttempt& attempt) {
+        wake_attempt = attempt;
+    });
+    const auto wake_result{wallet->WakeBeeKeeperForTip()};
+    BOOST_CHECK_EQUAL(static_cast<int>(wake_result),
+                      static_cast<int>(maza::BeeKeeperWakeState::GateResult::READY));
+    BOOST_REQUIRE(wake_attempt);
+    BOOST_CHECK_EQUAL(wake_attempt->bct_height, bct_height);
+    BOOST_CHECK_EQUAL(wake_attempt->bct_txid, bct_txid);
+    BOOST_CHECK_GT(wake_attempt->window_count, 0U);
+    BOOST_CHECK(!wake_attempt->deterministic_challenge.empty());
+    wallet->SetBeeKeeperWakeCallback({});
+
+    // The BCT is now chain-confirmed and mature. Use the no-contribution
+    // createbees form here: the fixture transaction intentionally contains
+    // only the BCT output, while contribution-enabled createbees transactions
+    // also carry the configured donation output. Use the active chain's
+    // reconstructed challenge so this exercises the positive wallet-owned
+    // template path rather than a donation-lookup rejection.
+    const auto challenge{maza::HiveChallenge(*chainstate.m_chain.Tip())};
+    BOOST_REQUIRE(challenge);
+    // A mature BCT must be bound to the block that actually confirmed it;
+    // an age-valid but fabricated height must not reach BeeKeeper.
+    BOOST_CHECK_THROW(wallet->CreateHiveBlockTemplate(
+        chainstate, m_node.mempool.get(), *destination, /*bee_nonce=*/7,
+        bct_height + 1, /*community_contribution=*/true, bct_txid,
+        *challenge), std::runtime_error);
+    // The mature fixture must carry the persisted BCT honey into the wallet-owned
+    // coinbase.  This is the positive acceptance milestone: template assembly
+    // and internal processing, not an external submitblock surrogate.
+    const auto template_result{wallet->CreateHiveBlockTemplate(
+        chainstate, m_node.mempool.get(), *destination, /*bee_nonce=*/7,
+        bct_height, /*community_contribution=*/false, bct_txid,
+        *challenge)};
+    BOOST_REQUIRE(template_result);
+
+    // Keep the exact bytes crossing the wallet/node boundary visible.  The
+    // consensus gate compares the candidate coinbase payout with the BCT's
+    // persisted honey suffix, so a destination-level comparison alone cannot
+    // diagnose a serialization or template-assembly mismatch.
+    const auto& candidate_coinbase{*template_result->block.vtx.front()};
+    BOOST_REQUIRE_GE(candidate_coinbase.vout.size(), 2U);
+    const CTxOut* persisted_bct_output{nullptr};
+    for (const auto& output : bct.GetTx()->vout) {
+        if (maza::BctHoneyScript(output.scriptPubKey, creation_script)) {
+            persisted_bct_output = &output;
+            break;
+        }
+    }
+    BOOST_REQUIRE(persisted_bct_output);
+    const auto persisted_honey{maza::BctHoneyScript(persisted_bct_output->scriptPubKey,
+                                                     creation_script)};
+    BOOST_REQUIRE(persisted_honey);
+    BOOST_CHECK_EQUAL_COLLECTIONS(candidate_coinbase.vout[1].scriptPubKey.begin(),
+                                  candidate_coinbase.vout[1].scriptPubKey.end(),
+                                  persisted_honey->begin(), persisted_honey->end());
+    BOOST_CHECK_EQUAL_COLLECTIONS(candidate_coinbase.vout[1].scriptPubKey.begin(),
+                                  candidate_coinbase.vout[1].scriptPubKey.end(),
+                                  payout_script->begin(), payout_script->end());
+
+    // The first coinbase output is the wallet-signed BeeKeeper proof. Decode
+    // it through the same consensus boundary used by internal processing and
+    // bind the result to the confirmed wallet BCT, rather than accepting only
+    // a structurally plausible script.
+    const auto decoded_proof{maza::DecodeHiveProofScript(
+        candidate_coinbase.vout.front().scriptPubKey,
+        static_cast<uint32_t>(chainstate.m_chain.Height() + 1),
+        maza::HiveProofNetwork::REGTEST)};
+    BOOST_REQUIRE(decoded_proof);
+    BOOST_CHECK_EQUAL(decoded_proof->claimed_bct_height, bct_height);
+    BOOST_CHECK_EQUAL(decoded_proof->bct_txid_text, bct_txid);
+
+    // The consensus lookup reads the active coin view, not the wallet's
+    // transaction cache.  Assert that both views expose the same BCT output so
+    // a live-gate mismatch cannot be misattributed to wallet serialization.
+    std::optional<Coin> active_bct_coin;
+    for (unsigned int output{0}; output < bct.GetTx()->vout.size(); ++output) {
+        const auto candidate{chainstate.CoinsTip().GetCoin(
+            COutPoint(Txid::FromUint256(bct.GetHash().ToUint256()), output))};
+        if (candidate && maza::BctHoneyScript(candidate->out.scriptPubKey, creation_script)) {
+            active_bct_coin = candidate;
+            break;
+        }
+    }
+    BOOST_REQUIRE(active_bct_coin);
+    BOOST_REQUIRE(!active_bct_coin->IsSpent());
+    BOOST_CHECK_EQUAL(active_bct_coin->out.nValue, persisted_bct_output->nValue);
+    BOOST_CHECK_EQUAL_COLLECTIONS(active_bct_coin->out.scriptPubKey.begin(),
+                                  active_bct_coin->out.scriptPubKey.end(),
+                                  persisted_bct_output->scriptPubKey.begin(),
+                                  persisted_bct_output->scriptPubKey.end());
+
+    // The wallet-owned block must be novel before it crosses the internal
+    // ProcessNewBlock boundary; otherwise a valid state with new_block=false
+    // is the generic duplicate/already-have result, not Hive acceptance.
+    BOOST_CHECK(!m_node.chainman->m_blockman.LookupBlockIndex(template_result->block.GetHash()));
+    BOOST_CHECK_EQUAL(template_result->block.hashMerkleRoot,
+                      BlockMerkleRoot(template_result->block));
+
+
+    bool new_block{false};
+    BlockValidationState validation_state;
+    BOOST_CHECK(wallet->ProcessHiveBlock(*m_node.chainman, m_node.mempool.get(), *destination,
+                                          /*bee_nonce=*/7, bct_height,
+                                          /*community_contribution=*/false, bct_txid,
+                                          *challenge, &new_block, &validation_state));
+    BOOST_TEST_MESSAGE("BeeKeeper internal validation state: " << validation_state.ToString());
+    BOOST_CHECK(new_block);
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaHiveProcessRejectClearsResult, ListCoinsTestingSetup)
+{
+    const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "hive-reject"))};
+    bool new_block{true};
+    BlockValidationState validation_state;
+    validation_state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "stale-test-state");
+
+    // A malformed/unknown BCT must fail before internal block processing and
+    // must not leak a caller's previous success or validation state into the
+    // wallet-owned BeeKeeper result.
+    BOOST_CHECK(!wallet->ProcessHiveBlock(
+        *m_node.chainman, m_node.mempool.get(), *destination, /*bee_nonce=*/0,
+        /*bct_height=*/0, /*community_contribution=*/false,
+        std::string(64, '0'), "invalid-hive-challenge", &new_block,
+        &validation_state));
+    BOOST_CHECK(!new_block);
+    BOOST_CHECK(validation_state.IsValid());
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaHiveProcessRejectAllowsOmittedResults, ListCoinsTestingSetup)
+{
+    const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "hive-reject-null"))};
+
+    // The wallet-owned entry point is also callable by an internal BeeKeeper
+    // worker that does not need caller result storage.  A rejected request must
+    // remain a normal false return rather than dereferencing optional outputs.
+    BOOST_CHECK(!wallet->ProcessHiveBlock(
+        *m_node.chainman, m_node.mempool.get(), *destination, /*bee_nonce=*/0,
+        /*bct_height=*/0, /*community_contribution=*/false,
+        std::string(64, '0'), "invalid-hive-challenge", nullptr, nullptr));
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaHiveProcessRejectsStaleChallenge, ListCoinsTestingSetup)
+{
+    const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "hive-stale-challenge"))};
+    bool new_block{true};
+    BlockValidationState validation_state;
+    validation_state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "stale-state");
+
+    // A wallet-owned BeeKeeper request must reject a challenge that does not
+    // match the active tip before template assembly, and must not leak either
+    // stale caller state or a false-positive new-block result.
+    BOOST_CHECK(!wallet->ProcessHiveBlock(
+        *m_node.chainman, m_node.mempool.get(), *destination, /*bee_nonce=*/7,
+        /*bct_height=*/123, /*community_contribution=*/false,
+        std::string(64, '0'), "stale-challenge", &new_block, &validation_state));
+    BOOST_CHECK(!new_block);
+    BOOST_CHECK(validation_state.IsValid());
 }
 
 void TestCoinsResult(ListCoinsTest& context, OutputType out_type, CAmount amount,

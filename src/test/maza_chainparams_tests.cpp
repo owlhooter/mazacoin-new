@@ -77,8 +77,8 @@ void CheckMazaChain(ChainType type, const uint256& expected_hash, const MessageS
                                        : "76a9142d06221104ae184ef1027c013add7f314f63d32788ac"),
           "legacy Hive community donation script");
     Check(consensus.maza.hive_gate.contribution_factor == 10, "legacy Hive contribution factor");
-    Check(consensus.maza.hive_gate.bee_gestation_hours == (type == ChainType::MAIN ? 30 * 24 : 40) &&
-              consensus.maza.hive_gate.bee_lifespan_hours == (type == ChainType::MAIN ? 30 * 24 * 14 : 48 * 24 * 14),
+    Check(consensus.maza.hive_gate.bee_gestation_blocks == (type == ChainType::MAIN ? 30 * 24 : 40) &&
+              consensus.maza.hive_gate.bee_lifespan_blocks == (type == ChainType::MAIN ? 30 * 24 * 14 : 48 * 24 * 14),
           "legacy Hive bee age limits");
     Check(consensus.maza.hive_gate.bee_min_difficulty == (type != ChainType::MAIN) &&
               consensus.maza.hive_gate.bee_halving_interval == 950000 &&

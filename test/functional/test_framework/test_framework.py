@@ -441,18 +441,15 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                 'bin',
             )
 
-        if self.bind_to_localhost_only:
-            requested_args = extra_args if extra_args is not None else [[]] * num_nodes
-            # -listen=0 already disables all P2P listeners.  Supplying a bind
-            # address as well is rejected by InitParameterInteraction.
-            extra_confs = [
-                [] if any(arg == "-listen=0" for arg in requested_args[i]) else ["bind=127.0.0.1"]
-                for i in range(num_nodes)
-            ]
-        else:
-            extra_confs = [[]] * num_nodes
         if extra_args is None:
             extra_args = [[]] * num_nodes
+        if self.bind_to_localhost_only:
+            requested_args = extra_args
+            # -listen=0 already disables all P2P listeners.  Supplying a bind
+            # address as well is rejected by InitParameterInteraction.
+            extra_confs = [[] for _ in range(num_nodes)]
+        else:
+            extra_confs = [[]] * num_nodes
         # Whitelist peers to speed up tx relay / mempool sync. Don't use it if testing tx relay or timing.
         if self.noban_tx_relay:
             for i in range(len(extra_args)):
@@ -472,6 +469,15 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         assert_equal(len(bin_dirs), num_nodes)
         for i in range(num_nodes):
             args = list(extra_args[i])
+            if self.bind_to_localhost_only and not any(arg == "-listen=0" for arg in args):
+                # Keep bind/listen together on the command line.  Maza's
+                # parameter interaction otherwise derives -listen=0 from a
+                # config-level connect setting before the test arguments are
+                # resolved, rejecting a config-level bind.
+                if not any(arg.startswith("-bind=") or arg.startswith("-whitebind=") for arg in args):
+                    args.append(f"-bind=127.0.0.1:{p2p_port(i)}")
+                if not any(arg == "-listen=1" for arg in args):
+                    args.append("-listen=1")
             init = dict(
                 chain=self.chain,
                 rpchost=rpchost,
@@ -927,14 +933,21 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                 shutil.rmtree(cache_node_dir)
             self.log.debug("Creating cache directory {}".format(cache_node_dir))
 
-            initialize_datadir(self.options.cachedir, CACHE_NODE_ID, self.chain, self.disable_autoconnect)
+            # The cache builder is started with -listen=0.  Keep its generated
+            # config free of the loopback bind/listen entries used by the
+            # functional nodes, regardless of the test's topology setting.
+            initialize_datadir(self.options.cachedir, CACHE_NODE_ID, self.chain, True)
             self.nodes.append(
                 TestNode(
                     CACHE_NODE_ID,
                     cache_node_dir,
                     chain=self.chain,
-                    extra_conf=["bind=127.0.0.1"],
-                    extra_args=[],
+                    # Maza's functional datadir initialization may disable
+                    # P2P listening.  A bind entry is invalid with
+                    # -listen=0, and the cache builder does not need a P2P
+                    # listener because it mines locally before shutdown.
+                    extra_conf=[],
+                    extra_args=["-listen=0"],
                     rpchost=None,
                     timewait=self.rpc_timeout,
                     timeout_factor=self.options.timeout_factor,

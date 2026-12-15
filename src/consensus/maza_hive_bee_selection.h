@@ -1,6 +1,6 @@
 // Distributed under the MIT software license, see COPYING.
-#ifndef BITCOIN_CONSENSUS_MAZA_HIVE_LOTTERY_H
-#define BITCOIN_CONSENSUS_MAZA_HIVE_LOTTERY_H
+#ifndef BITCOIN_CONSENSUS_MAZA_HIVE_BEE_SELECTION_H
+#define BITCOIN_CONSENSUS_MAZA_HIVE_BEE_SELECTION_H
 
 #include <arith_uint256.h>
 #include <crypto/maza_minotaur.h>
@@ -13,19 +13,19 @@
 #include <string>
 
 namespace maza {
-// Only the legacy lottery input and hash; the caller assembles the challenge
+// Only the legacy bee selection input and hash; the caller assembles the challenge
 // and owns proof decoding and the txid canonicalization gate.
-inline arith_uint256 LotteryHash(const std::string& challenge, const std::string& txid_text, uint32_t nonce)
+inline arith_uint256 BeeSelectionHash(const std::string& challenge, const std::string& txid_text, uint32_t nonce)
 {
     const std::string input = challenge + txid_text + strprintf("%u", nonce);
     return UintToArith256(maza::MinotaurHash(std::as_bytes(std::span{input.c_str(), std::strlen(input.c_str())}), false).value());
 }
 
 // As in legacy pow.cpp: expand the already-selected parent-derived compact
-// target without sign/overflow guards. Equality fails the lottery.
-inline bool LotteryPass(const arith_uint256& hash, uint32_t parent_bits)
+// target without sign/overflow guards. Equality fails the bee selection.
+inline bool BeeSelectionPass(const arith_uint256& hash, uint32_t parent_bits)
 {
     return hash < arith_uint256{}.SetCompact(parent_bits);
 }
 } // namespace maza
-#endif // BITCOIN_CONSENSUS_MAZA_HIVE_LOTTERY_H
+#endif // BEE_SELECTION_H

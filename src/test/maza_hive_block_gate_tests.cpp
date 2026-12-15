@@ -193,16 +193,16 @@ int main()
     };
 
     const uint32_t bits{maza::GetNextHiveWorkRequiredSMA(parent, GateParams(creation, donation).sma, PARENT_HEIGHT)};
-    const auto lottery_hash = [&](uint32_t nonce) {
-        return LotteryHash(*challenge, bct_txid_text, nonce);
+    const auto bee_selection_hash = [&](uint32_t nonce) {
+        return BeeSelectionHash(*challenge, bct_txid_text, nonce);
     };
     uint32_t accept_nonce{0};
-    while (!LotteryPass(lottery_hash(accept_nonce), bits)) ++accept_nonce;
+    while (!BeeSelectionPass(bee_selection_hash(accept_nonce), bits)) ++accept_nonce;
     uint32_t fail_nonce{accept_nonce + 1};
-    while (LotteryPass(lottery_hash(fail_nonce), bits)) ++fail_nonce;
+    while (BeeSelectionPass(bee_selection_hash(fail_nonce), bits)) ++fail_nonce;
     // Fixture cost: 1000*COIN / max(10000, 1000*COIN/2500) -> a count of 2500.
     uint32_t count_nonce{2500}; // At or above the fixture bee count.
-    while (!LotteryPass(lottery_hash(count_nonce), bits)) ++count_nonce;
+    while (!BeeSelectionPass(bee_selection_hash(count_nonce), bits)) ++count_nonce;
     assert(fail_nonce > accept_nonce && count_nonce > fail_nonce);
 
     bool disk_good_selected{true};
@@ -288,7 +288,7 @@ int main()
     check("corrupted compact signature fails", result.status == HiveGateStatus::BAD_SIGNATURE);
 
     result = gated(make_block(make_coinbase(digest, true, CREATION_HEIGHT, fail_nonce, false), bits, parent));
-    check("second nonce above the target fails the lottery", result.status == HiveGateStatus::LOTTERY_FAILED);
+    check("second nonce above the target fails the bee selection", result.status == HiveGateStatus::BEE_SELECTION_FAILED);
 
     result = gated(make_block(make_coinbase(digest, true, CREATION_HEIGHT, count_nonce, false), bits, parent));
     check("nonce at the bee count fails", result.status == HiveGateStatus::BAD_BEE_COUNT);
@@ -378,8 +378,8 @@ int main()
     const uint256 young_digest{ChallengeHash(*young_challenge)};
     const uint32_t young_bits{maza::GetNextHiveWorkRequiredSMA(young_parent, params.sma, PARENT_HEIGHT)};
     assert(young_bits == bits);
-    uint32_t young_nonce{accept_nonce}; // Different challenge, different lottery.
-    while (!LotteryPass(LotteryHash(*young_challenge, bct_txid_text, young_nonce), young_bits)) ++young_nonce;
+    uint32_t young_nonce{accept_nonce}; // Different challenge, different bee selection.
+    while (!BeeSelectionPass(BeeSelectionHash(*young_challenge, bct_txid_text, young_nonce), young_bits)) ++young_nonce;
     CMutableTransaction young_coin;
     young_coin.version = 1;
     young_coin.vin.resize(1);

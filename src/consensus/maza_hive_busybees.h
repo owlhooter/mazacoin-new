@@ -10,7 +10,7 @@
 // bin scans its ranges in order; the first passing bee found by any thread
 // wins) while every returned bee is by construction acceptable to
 // CheckArchivedHiveGate, because the scan hashes exactly what validation
-// hashes (LotteryHash/LotteryPass).
+// hashes (BeeSelectionHash/BeeSelectionPass).
 
 #include <consensus/maza_hive_bct_collector.h> // MatureHiveBct (Step 3 bins)
 #include <consensus/maza_hive_solver.h>       // HiveBeeRange, SolveHiveBees
@@ -110,7 +110,7 @@ struct HiveThreadedHit {
  * order the sequential reference uses inside that bin — and the first
  * passing bee found by any thread wins (legacy writes the winner under a
  * mutex and sets the shared stop flag). Unlike the nondeterministic first
- * winner across threads, EVERY winner is a genuine lottery pass, so any
+ * winner across threads, EVERY winner is a genuine bee selection pass, so any
  * result is acceptable to the gate. With one thread the result equals
  * SolveHiveBees on the flattened ranges (bins in order, bees ascending). */
 inline std::optional<detail::HiveThreadedHit> SolveHiveBeesThreaded(const std::string& challenge,
@@ -135,7 +135,7 @@ inline std::optional<detail::HiveThreadedHit> SolveHiveBeesThreaded(const std::s
             const uint64_t end{uint64_t{range.offset} + range.count};
             for (uint64_t bee = range.offset; bee < end; ++bee) {
                 if (stop.load(std::memory_order_relaxed)) return;
-                if (LotteryPass(LotteryHash(challenge, range.txid_text, uint32_t(bee)), bee_target_bits)) {
+                if (BeeSelectionPass(BeeSelectionHash(challenge, range.txid_text, uint32_t(bee)), bee_target_bits)) {
                     const std::lock_guard<std::mutex> lock(result_mutex);
                     if (!winner.has_value()) {
                         winner = detail::HiveThreadedHit{bin_index, r, uint32_t(bee)};
