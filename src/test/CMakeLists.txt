@@ -353,4 +353,11 @@ endif()
 
 add_all_test_targets()
 
+# Maza: atomic-swap HTLC primitives (pure script builders + vector contract).
+# htlc.cpp is compiled straight into the test target for now; it moves into a
+# library when the swap RPC surface lands.
+add_executable(test_maza_swap_htlc maza_swap_htlc_tests.cpp ../swap/htlc.cpp)
+target_link_libraries(test_maza_swap_htlc PRIVATE core_interface bitcoin_common)
+add_test(NAME maza_swap_htlc COMMAND test_maza_swap_htlc)
+
 install_binary_component(test_bitcoin INTERNAL)
