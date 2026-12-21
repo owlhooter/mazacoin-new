@@ -8,6 +8,7 @@
 #include <qt/askpassphrasedialog.h>
 #include <qt/clientmodel.h>
 #include <qt/guiutil.h>
+#include <qt/maza_hive_wallet_status.h>
 #include <qt/optionsmodel.h>
 #include <qt/overviewpage.h>
 #include <qt/platformstyle.h>
@@ -18,16 +19,28 @@
 #include <qt/transactionview.h>
 #include <qt/walletmodel.h>
 
+#include <consensus/maza_hive_bct_script.h>
+#include <consensus/maza_hive_bct_lookup.h>
+#include <kernel/chainparams.h>
 #include <interfaces/node.h>
 #include <node/interface_ui.h>
+#include <primitives/transaction.h>
 #include <util/strencodings.h>
+#include <util/translation.h>
 
 #include <QAction>
+#include <QCheckBox>
 #include <QFileDialog>
 #include <QHBoxLayout>
+#include <QLabel>
+#include <QMessageBox>
 #include <QProgressDialog>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QVBoxLayout>
+
+#include <limits>
+#include <optional>
 
 WalletView::WalletView(WalletModel* wallet_model, const PlatformStyle* _platformStyle, QWidget* parent)
     : QStackedWidget(parent),
@@ -39,6 +52,37 @@ WalletView::WalletView(WalletModel* wallet_model, const PlatformStyle* _platform
     // Create tabs
     overviewPage = new OverviewPage(platformStyle);
     overviewPage->setWalletModel(walletModel);
+    hivePage = new QWidget(this);
+    QVBoxLayout *hive_layout = new QVBoxLayout(hivePage);
+    QLabel *hive_title = new QLabel(tr("Maza Hive and BeeKeeper"), hivePage);
+    hive_title->setObjectName(QStringLiteral("hivePageTitle"));
+    hive_title->setAlignment(Qt::AlignCenter);
+    hive_layout->addWidget(hive_title);
+    QLabel *hive_status = new QLabel(tr("Create a wallet-owned Maza Hive BCT below, or refresh to inspect existing BCT status."), hivePage);
+    hive_status->setObjectName(QStringLiteral("hivePageStatus"));
+    hive_status->setWordWrap(true);
+    hive_status->setAlignment(Qt::AlignCenter);
+    hive_layout->addWidget(hive_status);
+    auto* bee_count = new QSpinBox(hivePage);
+    bee_count->setObjectName(QStringLiteral("createHiveBeeCount"));
+    bee_count->setRange(1, std::numeric_limits<int>::max());
+    bee_count->setValue(8);
+    auto* community_contribution = new QCheckBox(tr("Pay community contribution"), hivePage);
+    community_contribution->setObjectName(QStringLiteral("createHiveCommunityContribution"));
+    community_contribution->setChecked(true);
+    auto* create_bct = new QPushButton(tr("Create Hive BCT"), hivePage);
+    create_bct->setObjectName(QStringLiteral("createHiveBctButton"));
+    auto* create_controls = new QHBoxLayout;
+    create_controls->addWidget(new QLabel(tr("Bee count:"), hivePage));
+    create_controls->addWidget(bee_count);
+    create_controls->addWidget(community_contribution);
+    create_controls->addWidget(create_bct);
+    hive_layout->addLayout(create_controls);
+    QPushButton *refresh_hive = new QPushButton(tr("Refresh Hive status"), hivePage);
+    refresh_hive->setObjectName(QStringLiteral("refreshHiveStatusButton"));
+    hive_layout->addWidget(refresh_hive, 0, Qt::AlignHCenter);
+
+    hive_layout->addStretch();
 
     transactionsPage = new QWidget(this);
     QVBoxLayout *vbox = new QVBoxLayout();
@@ -73,12 +117,14 @@ WalletView::WalletView(WalletModel* wallet_model, const PlatformStyle* _platform
     addWidget(transactionsPage);
     addWidget(receiveCoinsPage);
     addWidget(sendCoinsPage);
+    addWidget(hivePage);
 
     connect(overviewPage, &OverviewPage::transactionClicked, this, &WalletView::transactionClicked);
     // Clicking on a transaction on the overview pre-selects the transaction on the transaction history page
     connect(overviewPage, &OverviewPage::transactionClicked, transactionView, qOverload<const QModelIndex&>(&TransactionView::focusTransaction));
 
     connect(overviewPage, &OverviewPage::outOfSyncWarningClicked, this, &WalletView::outOfSyncWarningClicked);
+    connect(overviewPage, &OverviewPage::beeButtonClicked, this, &WalletView::gotoHivePage);
 
     connect(sendCoinsPage, &SendCoinsDialog::coinsSent, this, &WalletView::coinsSent);
     // Highlight transaction after send
@@ -95,14 +141,80 @@ WalletView::WalletView(WalletModel* wallet_model, const PlatformStyle* _platform
     connect(this, &WalletView::setPrivacy, overviewPage, &OverviewPage::setPrivacy);
     connect(this, &WalletView::setPrivacy, this, &WalletView::disableTransactionView);
 
-    // Receive and pass through messages from wallet model
+    // Pass through messages from wallet model
     connect(walletModel, &WalletModel::message, this, &WalletView::message);
+    connect(create_bct, &QPushButton::clicked, this, [this, bee_count, community_contribution, hive_status, refresh_hive] {
+        const auto confirmation{QMessageBox::question(
+            this, tr("Create Maza Hive BCT"),
+            tr("Create a Hive BCT for %1 bees, %2 community contribution? The wallet will construct and fund the Maza transaction plus network fee.")
+                .arg(bee_count->value()).arg(community_contribution->isChecked() ? tr("with") : tr("without")),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel)};
+        if (confirmation != QMessageBox::Yes) return;
+        if (walletModel->getEncryptionStatus() == WalletModel::Locked) {
+            unlockWallet();
+            if (walletModel->getEncryptionStatus() == WalletModel::Locked) return;
+        }
+        const auto created{walletModel->wallet().createHiveBct(bee_count->value(),
+                                                                community_contribution->isChecked(),
+                                                                std::nullopt, std::nullopt)};
+        if (!created) {
+            hive_status->setText(QString::fromStdString(util::ErrorString(created).original));
+            return;
+        }
+        hive_status->setText(tr("Created wallet-owned Maza Hive BCT %1.").arg(QString::fromStdString((*created)->GetHash().GetHex())));
+        refresh_hive->click();
+    });
+    connect(refresh_hive, &QPushButton::clicked, this, [this, hive_status] {
+        if (!walletModel->wallet().wallet()) {
+            hive_status->setText(tr("Wallet Hive status is unavailable."));
+            return;
+        }
+        const auto& consensus{Params().GetConsensus()};
+        if (!consensus.maza.enabled) {
+            hive_status->setText(tr("Maza Hive status is unavailable on this chain."));
+            return;
+        }
+        const auto& hive{consensus.maza.hive_gate};
+        const auto transactions{walletModel->wallet().getWalletTxs()};
+        const int maturity{hive.bee_gestation_blocks};
+        const CScript creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+        maza::qt::HiveWalletStatus summary;
+        for (const auto& wallet_tx : transactions) {
+            if (!maza::qt::IsWalletBct(wallet_tx, creation)) continue;
+            interfaces::WalletTxStatus status{};
+            int blocks{0};
+            int64_t block_time{0};
+            if (!walletModel->wallet().tryGetTxStatus(wallet_tx.tx->GetHash(), status, blocks, block_time)) {
+                // Keep an unconfirmed or temporarily unavailable wallet BCT in
+                // the total; zero depth is not mature and does not fabricate
+                // confirmations.
+                maza::qt::AddWalletBct(summary, 0, maturity, hive.bee_lifespan_blocks);
+                continue;
+            }
+            maza::qt::AddWalletBct(summary, status.depth_in_main_chain, maturity, hive.bee_lifespan_blocks);
+        }
+        hive_status->setText(tr("Wallet Hive BCTs: %1 total, %2 immature, %3 mature, %4 expired. Maturity threshold: %5 confirmations (mature above threshold).\nCreate BCT controls are available above; wallet Hive mining is not yet exposed here.")
+            .arg(summary.total).arg(summary.immature).arg(summary.mature).arg(summary.expired).arg(maturity));
+    });
+
 
     // Handle changes in encryption status
     connect(walletModel, &WalletModel::encryptionStatusChanged, this, &WalletView::encryptionStatusChanged);
 
     // Balloon pop-up for new transaction
-    connect(walletModel->getTransactionTableModel(), &TransactionTableModel::rowsInserted, this, &WalletView::processNewTransaction);
+    auto* transaction_model = walletModel->getTransactionTableModel();
+    connect(transaction_model, &TransactionTableModel::rowsInserted, this, &WalletView::processNewTransaction);
+    const auto refresh_hive_status = hivePage->findChild<QPushButton*>(QStringLiteral("refreshHiveStatusButton"));
+    if (refresh_hive_status) {
+        connect(transaction_model, &TransactionTableModel::rowsInserted, this,
+                [this, refresh_hive_status](const QModelIndex&, int, int) {
+                    if (currentWidget() == hivePage) refresh_hive_status->click();
+                });
+        connect(this, &QStackedWidget::currentChanged, this,
+                [this, refresh_hive_status](int index) {
+                    if (widget(index) == hivePage) refresh_hive_status->click();
+                });
+    }
 
     // Ask for passphrase if needed
     connect(walletModel, &WalletModel::requireUnlock, this, &WalletView::unlockWallet);
@@ -115,11 +227,21 @@ WalletView::~WalletView() = default;
 
 void WalletView::setClientModel(ClientModel *_clientModel)
 {
+    QObject::disconnect(hiveTipConnection);
     this->clientModel = _clientModel;
 
     overviewPage->setClientModel(_clientModel);
     sendCoinsPage->setClientModel(_clientModel);
     walletModel->setClientModel(_clientModel);
+    if (_clientModel) {
+        const auto refresh = hivePage->findChild<QPushButton*>(QStringLiteral("refreshHiveStatusButton"));
+        if (refresh) {
+            hiveTipConnection = connect(_clientModel, &ClientModel::numBlocksChanged, this,
+                    [this, refresh](int, const QDateTime&, double, SyncType, SynchronizationState) {
+                        if (currentWidget() == hivePage) refresh->click();
+                    });
+        }
+    }
 }
 
 void WalletView::processNewTransaction(const QModelIndex& parent, int start, int /*end*/)
@@ -164,6 +286,11 @@ void WalletView::gotoSendCoinsPage(QString addr)
 
     if (!addr.isEmpty())
         sendCoinsPage->setAddress(addr);
+}
+
+void WalletView::gotoHivePage()
+{
+    setCurrentWidget(hivePage);
 }
 
 void WalletView::gotoSignMessageTab(QString addr)

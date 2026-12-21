@@ -176,6 +176,12 @@ void WalletFrame::gotoSendCoinsPage(QString addr)
         i.value()->gotoSendCoinsPage(addr);
 }
 
+void WalletFrame::gotoHivePage()
+{
+    WalletView* walletView = currentWalletView();
+    if (walletView) walletView->gotoHivePage();
+}
+
 void WalletFrame::gotoSignMessageTab(QString addr)
 {
     WalletView *walletView = currentWalletView();

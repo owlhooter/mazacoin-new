@@ -9,6 +9,7 @@
 #include <qt/bitcoinunits.h>
 
 #include <QStackedWidget>
+#include <QMetaObject>
 
 class ClientModel;
 class OverviewPage;
@@ -51,6 +52,7 @@ public:
 
 private:
     ClientModel* clientModel{nullptr};
+    QMetaObject::Connection hiveTipConnection;
 
     //!
     //! The wallet model represents a bitcoin wallet, and offers access to
@@ -59,6 +61,7 @@ private:
     WalletModel* const walletModel;
 
     OverviewPage *overviewPage;
+    QWidget *hivePage;
     QWidget *transactionsPage;
     ReceiveCoinsDialog *receiveCoinsPage;
     SendCoinsDialog *sendCoinsPage;
@@ -79,6 +82,7 @@ public Q_SLOTS:
     void gotoReceiveCoinsPage();
     /** Switch to send coins page */
     void gotoSendCoinsPage(QString addr = "");
+    void gotoHivePage();
 
     /** Show Sign/Verify Message dialog and switch to sign message tab */
     void gotoSignMessageTab(QString addr = "");

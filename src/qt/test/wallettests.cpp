@@ -24,6 +24,7 @@
 #include <qt/transactiontablemodel.h>
 #include <qt/transactionview.h>
 #include <qt/walletmodel.h>
+#include <qt/walletview.h>
 #include <script/solver.h>
 #include <test/util/setup_common.h>
 #include <validation.h>
@@ -45,6 +46,8 @@
 #include <QTextEdit>
 #include <QListView>
 #include <QDialogButtonBox>
+#include <QMessageBox>
+#include <QSpinBox>
 
 using wallet::AddWallet;
 using wallet::CWallet;
@@ -380,6 +383,51 @@ void TestGUI(interfaces::Node& node, const std::shared_ptr<CWallet>& wallet)
 
     // Check removal from wallet
     QCOMPARE(walletModel.wallet().getAddressReceiveRequests().size(), size_t{0});
+
+    // Cancelling the Hive BCT confirmation must not create or commit a wallet transaction.
+    WalletView walletView(&walletModel, platformStyle.get(), nullptr);
+    walletView.gotoHivePage();
+    auto* hive_bee_count = walletView.findChild<QSpinBox*>("createHiveBeeCount");
+    auto* hive_contribution = walletView.findChild<QCheckBox*>("createHiveCommunityContribution");
+    auto* create_hive_bct = walletView.findChild<QPushButton*>("createHiveBctButton");
+    QVERIFY(hive_bee_count);
+    QVERIFY(hive_contribution);
+    QVERIFY(create_hive_bct);
+    hive_bee_count->setValue(13);
+    hive_contribution->setChecked(false);
+    const auto wallet_tx_count = walletModel.wallet().getWalletTxs().size();
+    QString hive_confirmation_text;
+    QTimer::singleShot(0, [&hive_confirmation_text] {
+        for (QWidget* widget : QApplication::topLevelWidgets()) {
+            auto* dialog = qobject_cast<QMessageBox*>(widget);
+            if (!dialog) continue;
+            hive_confirmation_text = dialog->text();
+            if (auto* cancel_button = dialog->button(QMessageBox::Cancel)) cancel_button->click();
+        }
+    });
+    create_hive_bct->click();
+    QVERIFY(hive_confirmation_text.contains("13 bees"));
+    QVERIFY(hive_confirmation_text.contains("without"));
+    QCOMPARE(walletModel.wallet().getWalletTxs().size(), wallet_tx_count);
+
+    // The affirmative path must route the requested Maza count and contribution
+    // choice into the wallet API, even when this fixture cannot fund the request.
+    hive_bee_count->setValue(std::numeric_limits<int>::max());
+    hive_contribution->setChecked(true);
+    QString affirmative_text;
+    QTimer::singleShot(0, [&affirmative_text] {
+        for (QWidget* widget : QApplication::topLevelWidgets()) {
+            auto* dialog = qobject_cast<QMessageBox*>(widget);
+            if (!dialog) continue;
+            affirmative_text = dialog->text();
+            if (auto* yes_button = dialog->button(QMessageBox::Yes)) yes_button->click();
+        }
+    });
+    create_hive_bct->click();
+    QVERIFY(affirmative_text.contains("2147483647 bees"));
+    QVERIFY(affirmative_text.contains("with"));
+    QVERIFY(walletView.findChild<QLabel*>("hivePageStatus")->text().size() > 0);
+    QCOMPARE(walletModel.wallet().getWalletTxs().size(), wallet_tx_count);
 }
 
 void TestGUIWatchOnly(interfaces::Node& node, TestChain100Setup& test)

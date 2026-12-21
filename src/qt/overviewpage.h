@@ -44,6 +44,7 @@ public Q_SLOTS:
 Q_SIGNALS:
     void transactionClicked(const QModelIndex &index);
     void outOfSyncWarningClicked();
+    void beeButtonClicked();
 
 protected:
     void changeEvent(QEvent* e) override;
