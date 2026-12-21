@@ -67,6 +67,16 @@ void CheckMazaChain(ChainType type, const uint256& expected_hash, const MessageS
     Check(consensus.maza.min_hive_weight == 2 && consensus.maza.max_pow_weight == 5, "Hive weight bounds");
     Check(consensus.maza.hive_activation_height == (type == ChainType::MAIN ? 2128895 : 630579),
           "audit-pinned Hive weighting activation height");
+    const auto& csv_deployment{consensus.vDeployments[Consensus::DEPLOYMENT_MAZA_CSV]};
+    Check(csv_deployment.nStartTime == (type == ChainType::MAIN ? 1644645600 : 1639090000),
+          "legacy CSV deployment start time");
+    Check(csv_deployment.nTimeout == (type == ChainType::MAIN ? 1644645600 + 31536000 : 1639090000 + 315360),
+          "legacy CSV deployment timeout");
+    const auto& segwit_deployment{consensus.vDeployments[Consensus::DEPLOYMENT_MAZA_SEGWIT]};
+    Check(segwit_deployment.nStartTime == (type == ChainType::MAIN ? 1644645600 : 1639094400),
+          "legacy SegWit deployment start time");
+    Check(segwit_deployment.nTimeout == (type == ChainType::MAIN ? 1644645600 + 31536000 : 1639094400 + 315360),
+          "legacy SegWit deployment timeout");
     // Live Hive block-gate parameters (P0-2e), pinned from legacy 0.16.4.
     Check(HexStr(consensus.maza.hive_gate.bee_creation_script) ==
               (type == ChainType::MAIN ? "76a914365f0c7a256dfaa12a5db732587a67c6c2f010f488ac"
@@ -77,9 +87,15 @@ void CheckMazaChain(ChainType type, const uint256& expected_hash, const MessageS
                                        : "76a9142d06221104ae184ef1027c013add7f314f63d32788ac"),
           "legacy Hive community donation script");
     Check(consensus.maza.hive_gate.contribution_factor == 10, "legacy Hive contribution factor");
-    Check(consensus.maza.hive_gate.bee_gestation_blocks == (type == ChainType::MAIN ? 30 * 24 : 40) &&
+    Check(consensus.maza.hive_gate.hive_block_spacing_target == 2 &&
+              consensus.maza.hive_gate.hive_block_spacing_typical == 2,
+          "legacy Hive block spacing parameters");
+    Check(consensus.maza.hive_gate.bee_gestation_blocks == (type == ChainType::MAIN ? 720 : 40) &&
               consensus.maza.hive_gate.bee_lifespan_blocks == (type == ChainType::MAIN ? 30 * 24 * 14 : 48 * 24 * 14),
           "legacy Hive bee age limits");
+    Check(type == ChainType::MAIN ? consensus.maza.hive_gate.bee_gestation_blocks != 40
+                                  : consensus.maza.hive_gate.bee_gestation_blocks == 40,
+          "mainnet maturity is distinct from testnet 40-block maturity");
     Check(consensus.maza.hive_gate.bee_min_difficulty == (type != ChainType::MAIN) &&
               consensus.maza.hive_gate.bee_halving_interval == 950000 &&
               consensus.maza.hive_gate.bee_cost_factor == 2500 && consensus.maza.hive_gate.bee_min_cost == 10000,
@@ -124,10 +140,53 @@ int main()
         for (const ChainType chain : {ChainType::MAIN, ChainType::TESTNET}) {
             Check(CChainParams::MazaPublic(chain)->MazaTaprootSignallingStart() == start,
                   "Maza Taproot/Tapscript signalling starts 4 months out (2027-04-08)");
+            Check(!CChainParams::MazaPublic(chain)->MazaTaprootActivationHeight().has_value(),
+                  "Taproot signalling does not activate Taproot");
+            const auto schedule = CChainParams::MazaPublic(chain)->MazaHistoricalDeployments();
+            Check(schedule.has_value(), "Maza historical deployment schedule exists");
+            const bool mainnet{chain == ChainType::MAIN};
+            Check(schedule->pow_fork_time == (mainnet ? 1644645600 : 1639094400) &&
+                      schedule->pow_deployment_timeout == schedule->pow_fork_time + 31536000,
+                  "branch-aware Maza deployment interval");
+            Check(schedule->confirmation_window == (mainnet ? 8064U : 20U) &&
+                      schedule->activation_threshold == (mainnet ? 6048U : 15U),
+                  "legacy branch-specific activation threshold and window");
+            Check(schedule->future_time_limit_seconds == 1350,
+                  "legacy Maza future timestamp allowance");
+            const auto& params = CChainParams::MazaPublic(chain)->GetConsensus();
+            const int64_t csv_start{mainnet ? schedule->pow_fork_time : 1639090000};
+            const int64_t csv_timeout{mainnet ? schedule->pow_deployment_timeout : 1639090000 + 315360};
+            Check(params.vDeployments[Consensus::DEPLOYMENT_MAZA_CSV].nStartTime == csv_start &&
+                      params.vDeployments[Consensus::DEPLOYMENT_MAZA_CSV].nTimeout == csv_timeout &&
+                      params.vDeployments[Consensus::DEPLOYMENT_MAZA_CSV].period == schedule->confirmation_window &&
+                      params.vDeployments[Consensus::DEPLOYMENT_MAZA_CSV].threshold == schedule->activation_threshold,
+                  "Maza CSV deployment is wired to live versionbits");
+            const std::array expected_bits{0, 1, 7};
+            const std::array deployments{Consensus::DEPLOYMENT_MAZA_CSV,
+                                         Consensus::DEPLOYMENT_MAZA_SEGWIT,
+                                         Consensus::DEPLOYMENT_MAZA_MINOTAURX};
+            for (std::size_t i = 0; i < deployments.size(); ++i) {
+                const auto& deployment = params.vDeployments[deployments[i]];
+                const bool testnet_csv{!mainnet && deployments[i] == Consensus::DEPLOYMENT_MAZA_CSV};
+                const bool testnet_segwit{!mainnet && deployments[i] == Consensus::DEPLOYMENT_MAZA_SEGWIT};
+                const int64_t expected_start{testnet_csv ? 1639090000 : schedule->pow_fork_time};
+                const int64_t expected_timeout{testnet_csv ? 1639090000 + 315360
+                    : testnet_segwit ? schedule->pow_fork_time + 315360
+                                     : schedule->pow_deployment_timeout};
+                Check(deployment.bit == expected_bits[i] &&
+                          deployment.nStartTime == expected_start &&
+                          deployment.nTimeout == expected_timeout &&
+                          deployment.period == schedule->confirmation_window &&
+                          deployment.threshold == schedule->activation_threshold &&
+                          deployment.min_activation_height == 0,
+                      "Maza deployment slots preserve their configured branch schedules");
+            }
         }
         Check(!CChainParams::Main()->MazaTaprootSignallingStart(), "upstream main parameters have no Maza deployment schedule");
         Check(!CChainParams::TestNet()->MazaTaprootSignallingStart(), "upstream test parameters have no Maza deployment schedule");
         Check(!CChainParams::RegTest()->MazaTaprootSignallingStart(), "upstream regtest has no Maza deployment schedule");
+        Check(!CChainParams::Main()->MazaHistoricalDeployments(), "upstream main has no Maza deployment schedule");
+        Check(!CChainParams::TestNet()->MazaHistoricalDeployments(), "upstream test has no Maza deployment schedule");
         // Upstream chains keep the Maza consensus struct inert; regtest IS the
         // Maza regression chain (operator directive 2026-12-09).
         Check(!CChainParams::Main()->GetConsensus().maza.enabled, "upstream main Maza struct inert");

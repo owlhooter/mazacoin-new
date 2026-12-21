@@ -7,6 +7,7 @@
 
 #include <chain.h>
 #include <chainparams.h>
+#include <deploymentstatus.h>
 #include <common/args.h>
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
@@ -76,9 +77,7 @@ bool ProcessHiveBlock(ChainstateManager& chainman, const CBlockTemplate& block_t
         return false;
     }
     const auto& params{chainman.GetParams()};
-    const auto network{params.GetChainType() == ChainType::MAIN
-                           ? maza::HiveProofNetwork::MAINNET
-                           : maza::HiveProofNetwork::TESTNET};
+    const auto network{GetMazaHiveProofNetwork(params.GetChainType())};
     const auto proof{maza::DecodeHiveCoinbase(
         *block_template.block.vtx.front(),
         static_cast<uint32_t>(chainman.ActiveChain().Height() + 1),
@@ -110,6 +109,13 @@ bool ProcessHiveBlock(ChainstateManager& chainman, const CBlockTemplate& block_t
     LogInfo("Maza BeeKeeper processing Hive block hash=%s prev=%s tip=%s existing=%s\n",
             block_hash.ToString(), block.hashPrevBlock.ToString(), tip->GetBlockHash().ToString(),
             existing_index ? strprintf("height=%d status=%d", existing_index->nHeight, existing_index->nStatus) : "none");
+    // A worker retry may resubmit the same solved block after the first
+    // ProcessNewBlock call succeeded but before its result reached the
+    // worker. Treat an already-indexed candidate as an idempotent success;
+    // never send the same block through chainstate a second time.
+    if (existing_index) {
+        return true;
+    }
     const auto block_ref{std::make_shared<const CBlock>(std::move(block))};
     const bool processed{chainman.ProcessNewBlock(block_ref, /*force_processing=*/true,
                                                    /*min_pow_checked=*/true, new_block, validation_state)};
@@ -231,12 +237,10 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlockInternal(std::opti
     nHeight = pindexPrev->nHeight + 1;
 
     const Consensus::Params& consensus{chainparams.GetConsensus()};
-    // Maza: Hive: Make sure Hive is enabled if a Hive block is requested.
-    // Legacy gates on IsMinotaurXEnabled (BIP9 deployment ACTIVE); the port's
-    // audit-pinned boundary for that deployment is hive_activation_height
-    // (first Minotaur/LWMA block = activation height + 1).
-    if (hive_proof_script &&
-        (!consensus.maza.enabled || nHeight <= consensus.maza.hive_activation_height)) {
+    const auto maza_activation{MazaMinotaurXStateAfter(
+        pindexPrev, consensus, m_chainstate.m_chainman.m_versionbitscache)};
+    // Maza: Hive eligibility follows the exact parent branch, as in legacy.
+    if (hive_proof_script && !maza_activation.active_for_child) {
         throw std::runtime_error("Error: The Hive is not yet enabled on the network");
     }
 
@@ -246,7 +250,7 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlockInternal(std::opti
     // Templates carry block type 0 (SHA256D) in bits 16-23 for non-Hive
     // candidates; Hive candidates take the Hive SMA difficulty and the nonce
     // marker below instead of a PoW type.
-    if (consensus.maza.enabled && nHeight > consensus.maza.hive_activation_height) {
+    if (maza_activation.active_for_child) {
         pblock->nVersion = 0;
     }
     // -regtest only: allow overriding block.nVersion with
@@ -290,8 +294,9 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlockInternal(std::opti
         coinbaseTx.vout[0].scriptPubKey = *hive_proof_script;
         coinbaseTx.vout[0].nValue = 0;
         coinbaseTx.vout[1].scriptPubKey = *payout_script;
-        CAmount hive_reward{nFees + GetBlockSubsidy(nHeight, consensus)};
-        hive_reward += hive_reward >> 1;
+        const CAmount hive_reward{GetMazaBlockReward(
+            nHeight, nFees, consensus,
+            maza_activation.active_for_child)};
         coinbaseTx.vout[1].nValue = hive_reward;
         coinbase_tx.block_reward_remaining = hive_reward;
     } else {
@@ -356,7 +361,7 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlockInternal(std::opti
             maza::HiveSmaParams{UintToArith256(gate_params.hive_sma_pow_limit),
                                 consensus.maza.hive_nonce_marker,
                                 gate_params.hive_sma_window, gate_params.hive_sma_spacing},
-            consensus.maza.hive_activation_height);
+            maza_activation.first_active_parent_height);
         pblock->nNonce = consensus.maza.hive_nonce_marker;
     } else {
         pblock->nBits          = GetNextWorkRequired(pindexPrev, pblock, chainparams.GetConsensus());

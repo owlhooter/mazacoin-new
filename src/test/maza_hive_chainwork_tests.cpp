@@ -92,6 +92,16 @@ int main()
 {
     History a, b{false};
     int failures{0};
+    {
+        auto malformed = MAIN;
+        malformed.max_hive_difficulty = 0;
+        if (Work(a.blocks[1], malformed, true).has_value()) {
+            std::fprintf(stderr, "malformed chainwork parameters were accepted\n");
+            ++failures;
+        } else {
+            std::printf("malformed chainwork parameters rejected\n");
+        }
+    }
     const auto check = [&](const char* name, std::optional<arith_uint256> expected, const CBlockIndex& block,
                            bool active, const Weights& weights = MAIN) {
         const auto got = Work(block, weights, active);
@@ -109,7 +119,7 @@ int main()
     mixed.blocks[11].pprev = &pow.blocks[10];
     mixed.Hive(11, 0x200fffff);
     const auto accumulate = [&](CBlockIndex& block) {
-        const auto proof = Work(block, MAIN, block.nHeight >= 11);
+        const auto proof = Work(block, MAIN, block.nHeight > 10);
         if (!proof) std::abort();
         block.nChainWork = (block.pprev ? block.pprev->nChainWork : arith_uint256{}) + *proof;
     };
@@ -249,6 +259,24 @@ int main()
     History truncated;
     truncated.blocks[6].pprev = nullptr; // Fifth non-Hive miss; legacy asserts on this predecessor.
     check("truncated history on the final PoW lookback miss", std::nullopt, truncated.blocks[11], true);
+
+    History streamed;
+    streamed.Hive(4, 0x200fffff);
+    streamed.Hive(5, 0x201fffff);
+    streamed.Hive(11, 0x1e00c7ff);
+    maza::HiveChainworkState stream{streamed.blocks[0], MAIN, /*activation_height=*/3};
+    for (int height = 1; height < static_cast<int>(streamed.blocks.size()); ++height) {
+        const auto& index{streamed.blocks[height]};
+        CBlockHeader header;
+        header.nBits = index.nBits;
+        header.nNonce = index.nNonce;
+        const auto expected{Work(index, MAIN, height > 3)};
+        const auto actual{stream.AddHeader(header, height)};
+        if (actual != expected) {
+            std::fprintf(stderr, "streamed chainwork differs from indexed proof at height %d\n", height);
+            ++failures;
+        }
+    }
 #endif
     return failures != 0;
 }

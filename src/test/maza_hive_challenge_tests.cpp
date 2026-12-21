@@ -43,6 +43,25 @@ int main()
             }
         }
     }
+    // Pinned ancestry differential: this branch vector is independent of the
+    // loop above and catches accidental tip-only challenge construction.
+    const std::string pinned_branch =
+        "0000000000000000000000000000000000000000000000000000000000abc554"
+        "0000000000000000000000000000000000000000000000000000000000abc547"
+        "0000000000000000000000000000000000000000000000000000000000abc4a7"
+        "0000000000000000000000000000000000000000000000000000000000abc37d"
+        "0000000000000000000000000000000000000000000000000000000000def001";
+    if (maza::HiveChallenge(branch[1364]) != pinned_branch) {
+        std::fprintf(stderr, "pinned branch ancestry challenge mismatch\n");
+        return 1;
+    }
+    // The genesis boundary is a valid one-sample challenge, not a missing
+    // ancestry error.  Keep this explicit because Hive validation reaches the
+    // boundary on short test chains.
+    if (maza::HiveChallenge(chain[0]) != HashText(0, false)) {
+        std::fprintf(stderr, "genesis challenge boundary was not preserved\n");
+        return 1;
+    }
     // A truncated link or a missing sampled hash cannot stand in for a real branch.
     chain[0].phashBlock = nullptr;
     if (maza::HiveChallenge(chain[13])) return 1;

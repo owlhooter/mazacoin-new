@@ -172,6 +172,56 @@ BOOST_AUTO_TEST_CASE(GetBlockProofEquivalentTime_test)
     }
 }
 
+BOOST_AUTO_TEST_CASE(GetBlockProofEquivalentTime_uses_maza_hive_tip_work)
+{
+    const auto chainParams = CreateChainParams(*m_node.args, ChainType::REGTEST);
+    const auto& consensus = chainParams->GetConsensus();
+    BOOST_REQUIRE(consensus.maza.enabled);
+
+    CBlockIndex from, to, tip;
+    from.nHeight = 100;
+    from.nTime = 1269211443;
+    from.nBits = 0x207fffff;
+    to.nHeight = 101;
+    to.nTime = from.nTime + consensus.nPowTargetSpacing;
+    to.nBits = from.nBits;
+    to.pprev = &from;
+    tip.nHeight = 102;
+    tip.nTime = to.nTime + consensus.nPowTargetSpacing;
+    tip.nBits = 0x1d00ffff;
+    tip.nNonce = consensus.maza.hive_nonce_marker;
+    tip.pprev = &to;
+
+    const arith_uint256 tip_work = GetMazaBlockProof(tip, consensus);
+    BOOST_REQUIRE(tip_work > GetBlockProof(tip));
+    from.nChainWork = 0;
+    to.nChainWork = from.nChainWork + GetMazaBlockProof(to, consensus);
+    tip.nChainWork = to.nChainWork + tip_work;
+
+    BOOST_CHECK_EQUAL(GetBlockProofEquivalentTime(tip, from, tip, consensus),
+                      consensus.nPowTargetSpacing);
+}
+
+BOOST_AUTO_TEST_CASE(GetBlockProofEquivalentTime_rejects_zero_maza_tip_work)
+{
+    const auto chainParams = CreateChainParams(*m_node.args, ChainType::REGTEST);
+    const auto& consensus = chainParams->GetConsensus();
+    BOOST_REQUIRE(consensus.maza.enabled);
+
+    CBlockIndex from, to, malformed_tip;
+    from.nHeight = 100;
+    to.nHeight = 101;
+    to.nBits = 0x207fffff;
+    to.pprev = &from;
+    from.nChainWork = 0;
+    to.nChainWork = GetMazaBlockProof(to, consensus);
+    malformed_tip.nHeight = 102;
+    malformed_tip.nBits = 0;
+    malformed_tip.pprev = &to;
+
+    BOOST_CHECK_EQUAL(GetBlockProofEquivalentTime(malformed_tip, from, malformed_tip, consensus), 0);
+}
+
 void sanity_check_chainparams(const ArgsManager& args, ChainType chain_type)
 {
     const auto chainParams = CreateChainParams(args, chain_type);

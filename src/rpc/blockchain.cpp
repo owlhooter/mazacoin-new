@@ -993,9 +993,11 @@ static RPCMethod pruneblockchain()
         throw JSONRPCError(RPC_MISC_ERROR, "Blockchain is too short for pruning.");
     } else if (height > chainHeight) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Blockchain is shorter than the attempted prune height.");
-    } else if (height > chainHeight - MIN_BLOCKS_TO_KEEP) {
+    } else if (height > static_cast<unsigned int>(std::max(
+                   0, active_chain.Height() - GetMinimumBlocksToKeep(chainman.GetConsensus())))) {
         LogDebug(BCLog::RPC, "Attempt to prune blocks close to the tip.  Retaining the minimum number of blocks.\n");
-        height = chainHeight - MIN_BLOCKS_TO_KEEP;
+        height = static_cast<unsigned int>(std::max(
+            0, active_chain.Height() - GetMinimumBlocksToKeep(chainman.GetConsensus())));
     }
 
     PruneBlockFilesManual(active_chainstate, height);

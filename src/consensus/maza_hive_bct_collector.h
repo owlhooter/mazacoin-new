@@ -14,6 +14,7 @@
 
 #include <consensus/maza_hive_age.h>
 #include <consensus/maza_hive_bct_script.h>
+#include <consensus/maza_hive_bct_lookup.h>
 #include <consensus/maza_hive_bee_count.h>
 #include <consensus/maza_hive_solver.h> // HiveBeeRange (Step 2 bin input)
 
@@ -55,39 +56,33 @@ struct HiveBctCandidate {
 
 enum class BctExtract { OK, NO_BCT, DONATION_SCRIPT, DONATION_AMOUNT };
 
-/** Classify a creation transaction exactly as LookupBct reads it back: any
- * output may be the 52-byte BCT envelope; if the immediately following output
- * matches the donation script it must satisfy d == (v+d)/factor +
- * ((v+d)/factor)/2 (LookupBct lines 103-123), otherwise it is wallet change and
+/** Classify a creation transaction exactly as LookupBct reads it: only the
+ * canonical output zero may be the 52-byte BCT envelope; output one, when
+ * present, is the contribution candidate and must satisfy d == q+(q>>1), where
+ * q=floor((v+d)/factor) (LookupBct), otherwise it is wallet change and
  * carries no contribution — legacy only validates a donation when the mined
  * proof claims one (CheckHiveProof), so a change output never disqualifies the
  * BCT. */
 inline BctExtract ExtractBct(const CTransaction& tx, const CScript& creation, const CScript& donation_script,
                              CAmount contribution_factor, uint32_t creation_height, HiveBctCandidate& out)
 {
-    if (tx.vout.empty()) return BctExtract::NO_BCT;
-    // Wallet coin selection may place change before the BCT output.  LookupBct
-    // is output-order agnostic, so the wallet-side collector must be as well.
-    size_t bct_index{tx.vout.size()};
-    for (size_t index{0}; index < tx.vout.size(); ++index) {
-        if (BctHoneyScript(tx.vout[index].scriptPubKey, creation)) {
-            bct_index = index;
-            break;
-        }
-    }
-    if (bct_index == tx.vout.size()) return BctExtract::NO_BCT;
+    const CTxOut* bct_output{CanonicalBctOutput(tx.vout)};
+    if (!bct_output || !BctHoneyScript(bct_output->scriptPubKey, creation)) return BctExtract::NO_BCT;
     out.txid = tx.GetHash();
     out.creation_height = creation_height;
-    out.value = tx.vout[bct_index].nValue;
-    out.script = tx.vout[bct_index].scriptPubKey;
+    out.value = bct_output->nValue;
+    out.script = bct_output->scriptPubKey;
     out.community_contribution = false;
-    if (bct_index + 1 >= tx.vout.size()) return BctExtract::OK;
-    const auto& donation{tx.vout[bct_index + 1]};
+    const CTxOut* donation_output{CanonicalContributionOutput(tx.vout)};
+    if (!donation_output) return BctExtract::OK;
+    const auto& donation{*donation_output};
     if (donation.scriptPubKey != donation_script) return BctExtract::OK;
-    assert(contribution_factor > 0);
+    // The collector is a production-facing pre-validation filter.  Do not
+    // rely on an assertion here: malformed chain parameters must fail closed
+    // even in release builds, before quotient arithmetic can divide by zero.
+    if (contribution_factor <= 0) return BctExtract::DONATION_AMOUNT;
     const CAmount total{out.value + donation.nValue};
-    CAmount expected{total / contribution_factor};
-    expected += expected >> 1;
+    const CAmount expected{LegacyHiveContribution(total, contribution_factor)};
     if (donation.nValue != expected) return BctExtract::DONATION_AMOUNT;
     out.value = total;
     out.community_contribution = true;
@@ -124,7 +119,9 @@ struct MatureHiveBct {
  * uses the exact consensus cost math via CheckBeeCount; count 0 (below
  * minimum/cost) drops the candidate the same way a NONCE_OUT_OF_RANGE probe
  * with nonce 0 would reject it. Windows carry offset 0 and the full count; the
- * caller's binning (Step 4) splits them. */
+ * caller's binning (Step 4) splits them. Sort by canonical txid so every
+ * eligible wallet window reaches the solver in stable, wallet-order-independent
+ * scan order. */
 inline std::vector<MatureHiveBct> CollectMatureBcts(std::span<const HiveBctCandidate> candidates, int tip_height,
                                                     BeeAgeLimits limits, BeeCostParams cost)
 {
@@ -137,21 +134,20 @@ inline std::vector<MatureHiveBct> CollectMatureBcts(std::span<const HiveBctCandi
         mature.push_back({HiveBeeRange{candidate.txid.GetHex(), 0, count.count},
                           candidate.creation_height, count.cost, candidate.community_contribution});
     }
+    std::sort(mature.begin(), mature.end(), [](const MatureHiveBct& left, const MatureHiveBct& right) {
+        return left.window.txid_text < right.window.txid_text;
+    });
     return mature;
 }
 
 /** Select one wallet-owned window deterministically for the BeeKeeper attempt.
- * Wallet/map iteration order is not a consensus input; ordering by the
- * canonical transaction id makes the worker retry the same BCT after a tip
- * notification or wallet reload. */
+ * Wallet/map iteration order is not a consensus input; choose the first entry
+ * from the collector's canonical txid order. */
 inline std::optional<MatureHiveBct> SelectMatureBct(std::span<const HiveBctCandidate> candidates, int tip_height,
                                                     BeeAgeLimits limits, BeeCostParams cost)
 {
     auto mature{CollectMatureBcts(candidates, tip_height, limits, cost)};
     if (mature.empty()) return std::nullopt;
-    std::sort(mature.begin(), mature.end(), [](const MatureHiveBct& left, const MatureHiveBct& right) {
-        return left.window.txid_text < right.window.txid_text;
-    });
     return mature.front();
 }
 

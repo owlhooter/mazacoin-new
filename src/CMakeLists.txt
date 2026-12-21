@@ -175,6 +175,7 @@ if(ENABLE_WALLET)
       wallet/wallettool.cpp
     )
     add_windows_application_manifest(bitcoin-wallet)
+    set_target_properties(bitcoin-wallet PROPERTIES OUTPUT_NAME maza-wallet)
     target_link_libraries(bitcoin-wallet
       core_interface
       bitcoin_wallet

@@ -8,6 +8,7 @@
 #include <consensus/params.h>
 #include <tinyformat.h>
 #include <util/check.h>
+#include <versionbits.h>
 
 std::string CBlockIndex::ToString() const
 {
@@ -142,9 +143,24 @@ arith_uint256 GetMazaBlockProof(const CBlockIndex& block, const Consensus::Param
         params.maza.max_hive_weight, params.maza.max_pow_weight,
         params.maza.max_hive_difficulty, params.maza.pow_split1,
         params.maza.pow_split2};
-    const bool active_for_child = block.nHeight >= params.maza.hive_activation_height;
+    static VersionBitsCache versionbitscache;
+    const bool active_for_child{params.fPowNoRetargeting && params.maza.hive_activation_height == 0
+        ? true
+        : versionbitscache.IsActiveAfter(block.pprev, params, Consensus::DEPLOYMENT_MAZA_MINOTAURX)};
     return maza::GetHiveWeightedBlockProof(block, hive_params, active_for_child)
         .value_or(GetBitsProof(block.nBits));
+}
+
+arith_uint256 GetMazaBlockProof(const CBlockHeader& block, const CBlockIndex& parent,
+                                const Consensus::Params& params)
+{
+    CBlockIndex candidate{block};
+    // GetMazaBlockProof reads parent ancestry but does not mutate it. The block
+    // index graph is mutable by design, while network lookup exposes a const
+    // view under cs_main; bind that existing parent for this stack-only index.
+    candidate.pprev = const_cast<CBlockIndex*>(&parent);
+    candidate.nHeight = parent.nHeight + 1;
+    return GetMazaBlockProof(candidate, params);
 }
 
 int64_t GetBlockProofEquivalentTime(const CBlockIndex& to, const CBlockIndex& from, const CBlockIndex& tip, const Consensus::Params& params)
@@ -157,7 +173,14 @@ int64_t GetBlockProofEquivalentTime(const CBlockIndex& to, const CBlockIndex& fr
         r = from.nChainWork - to.nChainWork;
         sign = -1;
     }
-    r = r * arith_uint256(params.nPowTargetSpacing) / GetBlockProof(tip);
+    // Maza Hive headers carry weighted chainwork.  Equivalent-time calculations
+    // must use the same validated per-block work as chain selection, rather than
+    // silently reverting to the raw nBits proof at the current tip.
+    // A malformed tip compact target can produce zero validated work. Do not
+    // divide by zero or manufacture equivalent time from an invalid denominator.
+    const arith_uint256 tip_work{GetMazaBlockProof(tip, params)};
+    if (tip_work == 0) return 0;
+    r = r * arith_uint256(params.nPowTargetSpacing) / tip_work;
     if (r.bits() > 63) {
         return sign * std::numeric_limits<int64_t>::max();
     }

@@ -78,6 +78,11 @@ public:
     //! Return whether wallet is locked.
     virtual bool isLocked() = 0;
 
+    //! Enable or disable Maza wallet-owned BeeKeeper work.
+    virtual void setBeeKeeperEnabled(bool enabled) = 0;
+    //! Return whether wallet-owned BeeKeeper work is enabled.
+    virtual bool isBeeKeeperEnabled() = 0;
+
     //! Change wallet passphrase.
     virtual bool changeWalletPassphrase(const SecureString& old_wallet_passphrase,
         const SecureString& new_wallet_passphrase) = 0;
@@ -143,6 +148,12 @@ public:
         const wallet::CCoinControl& coin_control,
         bool sign,
         std::optional<unsigned int> change_pos) = 0;
+
+    //! Create and commit a wallet-owned Maza Hive BCT, preserving consensus output order.
+    virtual util::Result<CTransactionRef> createHiveBct(int bee_count,
+        bool community_contribution,
+        const std::optional<CTxDestination>& honey_destination,
+        const std::optional<CTxDestination>& change_destination) = 0;
 
     //! Commit transaction.
     virtual void commitTransaction(CTransactionRef tx, const std::vector<std::string>& messages) = 0;

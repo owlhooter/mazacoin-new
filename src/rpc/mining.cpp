@@ -14,6 +14,7 @@
 #include <chain.h>
 #include <chainparams.h>
 #include <chainparamsbase.h>
+#include <common/args.h>
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
 #include <consensus/maza_hive_proof_decode.h>
@@ -22,6 +23,7 @@
 #include <consensus/validation.h>
 #include <core_io.h>
 #include <crypto/hex_base.h>
+#include <deploymentstatus.h>
 #include <interfaces/types.h>
 #include <key_io.h>
 #include <maza_pow_validation.h>
@@ -176,8 +178,14 @@ static bool GenerateBlock(ChainstateManager& chainman, CBlock&& block, uint64_t&
     block.hashMerkleRoot = BlockMerkleRoot(block);
 
     const auto& consensus{chainman.GetConsensus()};
-    const bool maza_pow{consensus.maza.enabled &&
-                        chainman.ActiveChain().Height() + 1 > consensus.maza.hive_activation_height};
+    bool maza_pow{false};
+    if (consensus.maza.enabled) {
+        LOCK(cs_main);
+        const auto* previous{chainman.m_blockman.LookupBlockIndex(block.hashPrevBlock)};
+        if (!previous) return false;
+        maza_pow = MazaMinotaurXStateAfter(
+            previous, consensus, chainman.m_versionbitscache).active_for_child;
+    }
     auto proof_valid = [&]() {
         if (!maza_pow) return CheckProofOfWork(block.GetHash(), block.nBits, consensus);
         return maza::CheckLiveHeaderProof(block, consensus) == maza::LiveProofStatus::VALID;
@@ -541,6 +549,55 @@ static RPCMethod getmininginfo()
     };
 }
 
+
+static RPCMethod gethiveparams()
+{
+    return RPCMethod{
+        "gethiveparams",
+        "Returns the legacy Hive mining parameters.",
+        {},
+        RPCResult{RPCResult::Type::OBJ, "", "",
+                  {
+                      {RPCResult::Type::NUM, "hivecheckdelay", "Time between Hive checks in milliseconds"},
+                      {RPCResult::Type::NUM, "hivecheckthreads", "Bee-checking threads (-1 all cores, -2 one less than all cores)"},
+                      {RPCResult::Type::BOOL, "hiveearlyout", "Abort Hive checking when a new tip arrives"},
+                  }},
+        RPCExamples{HelpExampleCli("gethiveparams", "") + HelpExampleRpc("gethiveparams", "")},
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue {
+            if (!request.params.empty()) throw JSONRPCError(RPC_INVALID_PARAMETER, "gethiveparams takes no arguments");
+            UniValue result{UniValue::VOBJ};
+            result.pushKV("hivecheckdelay", gArgs.GetIntArg("-hivecheckdelay", 1));
+            result.pushKV("hivecheckthreads", gArgs.GetIntArg("-hivecheckthreads", -2));
+            result.pushKV("hiveearlyout", gArgs.GetBoolArg("-hiveearlyout", true));
+            return result;
+        },
+    };
+}
+
+static RPCMethod sethiveparams()
+{
+    return RPCMethod{
+        "sethiveparams",
+        "Sets the legacy Hive mining parameters for this node.",
+        {
+            {"hivecheckdelay", RPCArg::Type::NUM, RPCArg::Optional::NO, "Time between Hive checks in milliseconds"},
+            {"hivecheckthreads", RPCArg::Type::NUM, RPCArg::Optional::NO, "Bee-checking threads (-1 all cores, -2 one less than all cores)"},
+            {"hiveearlyout", RPCArg::Type::BOOL, RPCArg::Optional::NO, "Abort Hive checking when a new tip arrives"},
+        },
+        RPCResult{RPCResult::Type::NONE, "", ""},
+        RPCExamples{HelpExampleCli("sethiveparams", "500 -1 false") + HelpExampleRpc("sethiveparams", "500 -1 false")},
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue {
+            const int64_t delay{request.params[0].getInt<int64_t>()};
+            const int threads{request.params[1].getInt<int>()};
+            if (delay < 0) throw JSONRPCError(RPC_INVALID_PARAMETER, "hivecheckdelay must not be negative");
+            if (threads == 0 || threads < -2) throw JSONRPCError(RPC_INVALID_PARAMETER, "hivecheckthreads must be positive, -1, or -2");
+            gArgs.ForceSetArg("-hivecheckdelay", std::to_string(delay));
+            gArgs.ForceSetArg("-hivecheckthreads", std::to_string(threads));
+            gArgs.ForceSetArg("-hiveearlyout", request.params[2].get_bool() ? "1" : "0");
+            return UniValue::VNULL;
+        },
+    };
+}
 
 // NOTE: Unlike wallet RPC (which use BTC values), mining RPCs follow GBT (BIP 22) in using satoshi amounts
 static RPCMethod prioritisetransaction()
@@ -1295,6 +1352,8 @@ void RegisterMiningRPCCommands(CRPCTable& t)
     static const CRPCCommand commands[]{
         {"mining", &getnetworkhashps},
         {"mining", &getmininginfo},
+        {"mining", &gethiveparams},
+        {"mining", &sethiveparams},
         {"mining", &prioritisetransaction},
         {"mining", &getprioritisedtransactions},
         {"mining", &getblocktemplate},

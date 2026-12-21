@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <uint256.h>
 
 namespace maza {
 enum class HiveProofNetwork { MAINNET, TESTNET, REGTEST };
@@ -27,6 +28,9 @@ struct HiveProofFields {
  * or proof. candidate_height is the height of the containing block (not its parent).
  */
 std::optional<HiveProofFields> DecodeHiveProofScript(std::span<const unsigned char> script, uint32_t candidate_height, HiveProofNetwork network);
+/** Parse the proof's txid with legacy SetHex semantics before canonicalization,
+ * and strict canonical lowercase hex at/after the network fork height. */
+std::optional<uint256> ParseHiveBctTxid(std::string_view txid, uint32_t candidate_height, HiveProofNetwork network);
 /** Serialize the legacy fixed-offset Hive proof script consumed by consensus. */
 std::optional<std::vector<unsigned char>> EncodeHiveProofScript(const HiveProofFields& fields);
 /** Hash the legacy deterministic BusyBees challenge before wallet signing. */

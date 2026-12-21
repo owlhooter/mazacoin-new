@@ -9,7 +9,9 @@ namespace maza {
  * The deployment state is for the parent's child, not the parent itself. */
 inline bool HiveStreakAllowsChild(const CBlockIndex& parent, bool active_for_child)
 {
-    if (!active_for_child || parent.nHeight < 0) return false;
+    if (parent.nHeight < 0 || !active_for_child) return false;
+    // CheckHiveProof is only valid once MinotaurX is active. After activation,
+    // enforce the bounded consecutive-Hive policy below.
     const CBlockIndex* p = &parent;
     // On both public chains a third consecutive Hive block is disallowed.
     for (int i = 0; i < 2; ++i) {

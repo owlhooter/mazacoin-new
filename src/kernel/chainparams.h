@@ -76,6 +76,13 @@ struct HeadersSyncParams {
 class CChainParams
 {
 public:
+    struct MazaHistoricalDeploymentSchedule {
+        int64_t pow_fork_time;
+        int64_t pow_deployment_timeout;
+        uint32_t confirmation_window;
+        uint32_t activation_threshold;
+        int64_t future_time_limit_seconds;
+    };
     enum Base58Type {
         PUBKEY_ADDRESS,
         SCRIPT_ADDRESS,
@@ -181,6 +188,9 @@ public:
     static std::unique_ptr<const CChainParams> MazaPublic(ChainType chain);
     /** Planned BIP341/342 signalling start (MTP) for public Maza, not an activation time. */
     std::optional<int64_t> MazaTaprootSignallingStart() const;
+    /** Taproot activation is deliberately unset until a separate deployment is configured. */
+    std::optional<int> MazaTaprootActivationHeight() const;
+    std::optional<MazaHistoricalDeploymentSchedule> MazaHistoricalDeployments() const;
 
 protected:
     CChainParams() = default;

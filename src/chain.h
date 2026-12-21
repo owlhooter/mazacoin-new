@@ -312,6 +312,8 @@ inline arith_uint256 GetBlockProof(const CBlockIndex& block) { return GetBitsPro
  * the unweighted proof rather than failing.
  */
 arith_uint256 GetMazaBlockProof(const CBlockIndex& block, const Consensus::Params& params);
+arith_uint256 GetMazaBlockProof(const CBlockHeader& block, const CBlockIndex& parent,
+                                const Consensus::Params& params);
 
 /** Compute how much work a block header corresponds to. */
 inline arith_uint256 GetBlockProof(const CBlockHeader& header) { return GetBitsProof(header.nBits); }

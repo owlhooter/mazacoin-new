@@ -7,6 +7,7 @@
 #include <serialize.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 
 namespace maza {
@@ -27,6 +28,49 @@ uint32_t CanonicalBctHeight(HiveProofNetwork network)
     std::abort();
 }
 } // namespace
+
+std::optional<uint256> ParseHiveBctTxid(std::string_view txid, uint32_t candidate_height,
+                                        HiveProofNetwork network)
+{
+    if (candidate_height >= CanonicalBctHeight(network)) {
+        if (txid.size() != 64 || !std::ranges::all_of(txid, [](unsigned char ch) {
+                return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+            })) return std::nullopt;
+        return uint256::FromHex(txid);
+    }
+
+    // Match Maza 0.16.4 base_blob::SetHex: skip leading whitespace and an
+    // optional 0x prefix, parse hex until the first non-hex byte, then consume
+    // pairs from the right into the uint256's little-endian byte storage.
+    // Proof text is fixed at 64 bytes, but alternate legacy encodings such as
+    // a leading space replacing a zero nibble are consensus-relevant before
+    // the canonical-txid fork.
+    const auto hex_digit = [](unsigned char ch) -> int {
+        if (ch >= '0' && ch <= '9') return ch - '0';
+        if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+        if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+        return -1;
+    };
+    std::size_t begin{0};
+    while (begin < txid.size() && std::isspace(static_cast<unsigned char>(txid[begin]))) ++begin;
+    if (begin + 1 < txid.size() && txid[begin] == '0' &&
+        (txid[begin + 1] == 'x' || txid[begin + 1] == 'X')) begin += 2;
+    std::size_t end{begin};
+    while (end < txid.size() && hex_digit(static_cast<unsigned char>(txid[end])) != -1) ++end;
+
+    uint256 value;
+    value.SetNull();
+    std::size_t cursor{end};
+    std::size_t byte_index{0};
+    while (cursor > begin && byte_index < uint256::size()) {
+        unsigned char byte{static_cast<unsigned char>(hex_digit(static_cast<unsigned char>(txid[--cursor])))};
+        if (cursor > begin) {
+            byte |= static_cast<unsigned char>(hex_digit(static_cast<unsigned char>(txid[--cursor])) << 4);
+        }
+        value.begin()[byte_index++] = byte;
+    }
+    return value;
+}
 
 std::optional<HiveProofFields> DecodeHiveProofScript(std::span<const unsigned char> script, uint32_t candidate_height, HiveProofNetwork network)
 {

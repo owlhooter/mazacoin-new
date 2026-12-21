@@ -5,13 +5,19 @@
 #include <chain.h>
 #include <chainparams.h>
 #include <consensus/params.h>
+#include <deploymentstatus.h>
 #include <test/util/random.h>
 #include <test/util/common.h>
+#include <test/util/maza_legacy_script_flags.h>
 #include <test/util/setup_common.h>
 #include <test/util/versionbits.h>
 #include <util/chaintype.h>
+#include <validation.h>
 #include <versionbits.h>
 #include <versionbits_impl.h>
+
+#include <algorithm>
+#include <limits>
 
 #include <boost/test/unit_test.hpp>
 
@@ -55,6 +61,288 @@ struct Deployments
 }
 
 #define CHECKERS 6
+
+BOOST_AUTO_TEST_CASE(versionbits_malformed_deployment_fails_closed)
+{
+    for (const auto& [period, threshold] : {std::pair<uint32_t, uint32_t>{0, 0},
+                                             {100, 0},
+                                             {100, 101}}) {
+        Consensus::BIP9Deployment malformed{
+            .bit = 0,
+            .nStartTime = 1,
+            .nTimeout = 2,
+            .min_activation_height = 0,
+            .period = period,
+            .threshold = threshold,
+        };
+        TestConditionChecker checker{malformed};
+        BOOST_CHECK_EQUAL(checker.StateFor(nullptr), ThresholdState::DEFINED);
+        const auto stats{checker.GetStateStatisticsFor(nullptr, nullptr)};
+        BOOST_CHECK_EQUAL(stats.period, period);
+        BOOST_CHECK_EQUAL(stats.threshold, threshold);
+        BOOST_CHECK_EQUAL(stats.elapsed, 0);
+        BOOST_CHECK_EQUAL(stats.count, 0);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(maza_testnet_versionbits_follow_fork_branch)
+{
+    const auto params{CChainParams::MazaPublic(ChainType::TESTNET)};
+    const auto& consensus{params->GetConsensus()};
+    std::vector<CBlockIndex> common(20);
+    const auto first_time{uint32_t{1'639'094'401}};
+    for (size_t height = 0; height < common.size(); ++height) {
+        auto& index{common[height]};
+        index.nHeight = static_cast<int>(height);
+        index.pprev = height == 0 ? nullptr : &common[height - 1];
+        index.nTime = first_time + static_cast<uint32_t>(height * 600);
+        index.nVersion = VERSIONBITS_TOP_BITS;
+        index.BuildSkip();
+    }
+
+    const auto make_branch = [&](const Consensus::BIP9Deployment& deployment, size_t signal_count) {
+        std::vector<CBlockIndex> branch(deployment.period);
+        for (size_t offset = 0; offset < branch.size(); ++offset) {
+            auto& index{branch[offset]};
+            index.nHeight = static_cast<int>(common.size() + offset);
+            index.pprev = offset == 0 ? &common.back() : &branch[offset - 1];
+            index.nTime = first_time + static_cast<uint32_t>(index.nHeight * 600);
+            index.nVersion = VERSIONBITS_TOP_BITS;
+            if (offset < signal_count) index.nVersion |= uint32_t{1} << deployment.bit;
+            index.BuildSkip();
+        }
+        return branch;
+    };
+    for (const auto position : {Consensus::DEPLOYMENT_MAZA_CSV,
+                                Consensus::DEPLOYMENT_MAZA_SEGWIT,
+                                Consensus::DEPLOYMENT_MAZA_MINOTAURX}) {
+        const auto& deployment{consensus.vDeployments[position]};
+        BOOST_REQUIRE_EQUAL(deployment.period, 20U);
+        BOOST_REQUIRE_EQUAL(deployment.threshold, 15U);
+        auto threshold_branch{make_branch(deployment, deployment.threshold)};
+        auto below_threshold_branch{make_branch(deployment, deployment.threshold - 1)};
+        TestConditionChecker checker{deployment};
+        BOOST_CHECK_EQUAL(checker.StateFor(&common.back()), ThresholdState::STARTED);
+        BOOST_CHECK_EQUAL(checker.StateFor(&threshold_branch.back()), ThresholdState::LOCKED_IN);
+        BOOST_CHECK_EQUAL(checker.StateFor(&below_threshold_branch.back()), ThresholdState::STARTED);
+
+        const auto make_time_branch = [&](uint32_t block_time, size_t block_count) {
+            std::vector<CBlockIndex> branch(block_count);
+            for (size_t height = 0; height < branch.size(); ++height) {
+                auto& index{branch[height]};
+                index.nHeight = static_cast<int>(height);
+                index.pprev = height == 0 ? nullptr : &branch[height - 1];
+                index.nTime = block_time;
+                index.nVersion = VERSIONBITS_TOP_BITS;
+                index.BuildSkip();
+            }
+            return branch;
+        };
+        auto before_start{make_time_branch(static_cast<uint32_t>(deployment.nStartTime - 1), deployment.period)};
+        auto after_start{make_time_branch(static_cast<uint32_t>(deployment.nStartTime + 1), deployment.period)};
+        auto after_timeout{make_time_branch(static_cast<uint32_t>(deployment.nTimeout + 1), 2 * deployment.period)};
+        TestConditionChecker mtp_checker{deployment};
+        BOOST_CHECK_EQUAL(mtp_checker.StateFor(&before_start.back()), ThresholdState::DEFINED);
+        BOOST_CHECK_EQUAL(mtp_checker.StateFor(&after_start.back()), ThresholdState::STARTED);
+        TestConditionChecker timeout_checker{deployment};
+        BOOST_CHECK_EQUAL(timeout_checker.StateFor(&after_timeout.back()), ThresholdState::FAILED);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(maza_testnet_minotaurx_activation_follows_parent_branch)
+{
+    const auto params{CChainParams::MazaPublic(ChainType::TESTNET)};
+    auto consensus{params->GetConsensus()};
+    // Make the legacy height shortcut report active on these compact fixtures;
+    // the BIP9 state must still be determined independently on each branch.
+    consensus.maza.hive_activation_height = 30;
+    const auto& deployment{consensus.vDeployments[Consensus::DEPLOYMENT_MAZA_MINOTAURX]};
+    constexpr int COMMON_HEIGHTS{20};
+    constexpr uint32_t FIRST_TIME{1'639'094'401};
+    std::vector<CBlockIndex> common(COMMON_HEIGHTS);
+    for (int height = 0; height < COMMON_HEIGHTS; ++height) {
+        auto& index{common[height]};
+        index.nHeight = height;
+        index.pprev = height == 0 ? nullptr : &common[height - 1];
+        index.nTime = FIRST_TIME + static_cast<uint32_t>(height * 600);
+        index.nVersion = VERSIONBITS_TOP_BITS;
+        index.BuildSkip();
+    }
+
+    const auto fill_period = [&](std::vector<CBlockIndex>& period, CBlockIndex* parent,
+                                 int first_height, size_t signal_count) {
+        for (size_t offset = 0; offset < period.size(); ++offset) {
+            auto& index{period[offset]};
+            index.nHeight = first_height + static_cast<int>(offset);
+            index.pprev = offset == 0 ? parent : &period[offset - 1];
+            index.nTime = FIRST_TIME + static_cast<uint32_t>(index.nHeight * 600);
+            index.nVersion = VERSIONBITS_TOP_BITS;
+            if (offset < signal_count) index.nVersion |= uint32_t{1} << deployment.bit;
+            index.BuildSkip();
+        }
+    };
+
+    std::vector<CBlockIndex> active_signalling(deployment.period);
+    std::vector<CBlockIndex> inactive_signalling(deployment.period);
+    fill_period(active_signalling, &common.back(), COMMON_HEIGHTS, deployment.threshold);
+    fill_period(inactive_signalling, &common.back(), COMMON_HEIGHTS, deployment.threshold - 1);
+    std::vector<CBlockIndex> active_lockin(deployment.period);
+    std::vector<CBlockIndex> inactive_followup(deployment.period);
+    fill_period(active_lockin, &active_signalling.back(), COMMON_HEIGHTS + deployment.period, 0);
+    fill_period(inactive_followup, &inactive_signalling.back(), COMMON_HEIGHTS + deployment.period, 0);
+
+    BOOST_REQUIRE_EQUAL(active_lockin.back().nHeight, inactive_followup.back().nHeight);
+    VersionBitsCache cache;
+    const bool active_branch{DeploymentActiveAfter(&active_lockin.back(), consensus,
+                                                    Consensus::DEPLOYMENT_MAZA_MINOTAURX, cache)};
+    const bool inactive_branch{DeploymentActiveAfter(&inactive_followup.back(), consensus,
+                                                      Consensus::DEPLOYMENT_MAZA_MINOTAURX, cache)};
+    const auto active_state{MazaMinotaurXStateAfter(&active_lockin.back(), consensus, cache)};
+    const auto inactive_state{MazaMinotaurXStateAfter(&inactive_followup.back(), consensus, cache)};
+    BOOST_CHECK(active_branch);
+    BOOST_CHECK(!inactive_branch);
+    BOOST_CHECK(active_state.active_for_child);
+    BOOST_CHECK(!inactive_state.active_for_child);
+    // createbees uses this exact branch-aware availability predicate, not the
+    // synthetic height cutoff below.
+    BOOST_CHECK(MazaCreateBeesAvailableAfter(&active_lockin.back(), consensus, cache));
+    BOOST_CHECK(!MazaCreateBeesAvailableAfter(&inactive_followup.back(), consensus, cache));
+    BOOST_CHECK(active_state.first_active_parent_height.has_value());
+    BOOST_CHECK_EQUAL(*active_state.first_active_parent_height, active_lockin.back().nHeight);
+    BOOST_CHECK(!inactive_state.first_active_parent_height.has_value());
+
+    // Both candidates are above the old height cutoff; only BIP9 on the
+    // candidate's parent branch determines the deployment state.
+    BOOST_CHECK(inactive_followup.back().nHeight + 1 > consensus.maza.hive_activation_height);
+    BOOST_CHECK_NE(inactive_followup.back().nHeight + 1 > consensus.maza.hive_activation_height,
+                   inactive_state.active_for_child);
+
+    const auto regtest{CChainParams::RegTest()->GetConsensus()};
+    VersionBitsCache regtest_cache;
+    const auto regtest_state{MazaMinotaurXStateAfter(nullptr, regtest, regtest_cache)};
+    BOOST_CHECK(regtest_state.active_for_child);
+    BOOST_CHECK(MazaCreateBeesAvailableAfter(nullptr, regtest, regtest_cache));
+    BOOST_REQUIRE(regtest_state.first_active_parent_height.has_value());
+    BOOST_CHECK_EQUAL(*regtest_state.first_active_parent_height, 0);
+}
+
+BOOST_AUTO_TEST_CASE(maza_buried_csv_and_segwit_gates_follow_parent_branch)
+{
+    const auto params{CChainParams::MazaPublic(ChainType::TESTNET)};
+    auto consensus{params->GetConsensus()};
+    consensus.maza.hive_activation_height = 30;
+    constexpr int COMMON_HEIGHTS{20};
+    const auto& csv_deployment{consensus.vDeployments[Consensus::DEPLOYMENT_MAZA_CSV]};
+    const auto& segwit_deployment{consensus.vDeployments[Consensus::DEPLOYMENT_MAZA_SEGWIT]};
+    const uint32_t first_time{static_cast<uint32_t>(std::max(csv_deployment.nStartTime,
+                                                             segwit_deployment.nStartTime) + 1)};
+    std::vector<CBlockIndex> common(COMMON_HEIGHTS);
+    for (int height{0}; height < COMMON_HEIGHTS; ++height) {
+        auto& index{common[height]};
+        index.nHeight = height;
+        index.pprev = height == 0 ? nullptr : &common[height - 1];
+        index.nTime = first_time + static_cast<uint32_t>(height * 600);
+        index.nVersion = VERSIONBITS_TOP_BITS;
+        index.BuildSkip();
+    }
+
+    const auto check_parent_branch = [&](const Consensus::BIP9Deployment& deployment,
+                                         Consensus::BuriedDeployment buried_deployment) {
+        const auto fill_period = [&](std::vector<CBlockIndex>& period, CBlockIndex* parent,
+                                     int first_height, size_t signal_count) {
+            for (size_t offset{0}; offset < period.size(); ++offset) {
+                auto& index{period[offset]};
+                index.nHeight = first_height + static_cast<int>(offset);
+                index.pprev = offset == 0 ? parent : &period[offset - 1];
+                index.nTime = first_time + static_cast<uint32_t>(index.nHeight * 600);
+                index.nVersion = VERSIONBITS_TOP_BITS;
+                if (offset < signal_count) index.nVersion |= uint32_t{1} << deployment.bit;
+                index.BuildSkip();
+            }
+        };
+
+        std::vector<CBlockIndex> active_signalling(deployment.period);
+        std::vector<CBlockIndex> inactive_signalling(deployment.period);
+        fill_period(active_signalling, &common.back(), COMMON_HEIGHTS, deployment.threshold);
+        fill_period(inactive_signalling, &common.back(), COMMON_HEIGHTS, deployment.threshold - 1);
+        std::vector<CBlockIndex> active_followup(deployment.period);
+        std::vector<CBlockIndex> inactive_followup(deployment.period);
+        fill_period(active_followup, &active_signalling.back(), COMMON_HEIGHTS + deployment.period, 0);
+        fill_period(inactive_followup, &inactive_signalling.back(), COMMON_HEIGHTS + deployment.period, 0);
+
+        TestConditionChecker active_checker{deployment};
+        TestConditionChecker inactive_checker{deployment};
+        BOOST_REQUIRE_EQUAL(active_checker.StateFor(&active_followup.back()), ThresholdState::ACTIVE);
+        BOOST_REQUIRE_EQUAL(inactive_checker.StateFor(&inactive_followup.back()), ThresholdState::STARTED);
+        BOOST_REQUIRE(active_followup.back().nHeight > consensus.maza.hive_activation_height);
+        BOOST_REQUIRE_EQUAL(active_followup.back().nHeight, inactive_followup.back().nHeight);
+
+        VersionBitsCache versionbitscache;
+        BOOST_CHECK(DeploymentActiveAfter(&active_followup.back(), consensus, buried_deployment,
+                                          versionbitscache));
+        BOOST_CHECK(!DeploymentActiveAfter(&inactive_followup.back(), consensus, buried_deployment,
+                                           versionbitscache));
+        CBlockIndex active_candidate;
+        active_candidate.nHeight = active_followup.back().nHeight + 1;
+        active_candidate.pprev = &active_followup.back();
+        const uint256 active_candidate_hash{uint256::ONE};
+        active_candidate.phashBlock = &active_candidate_hash;
+        CBlockIndex inactive_candidate;
+        inactive_candidate.nHeight = inactive_followup.back().nHeight + 1;
+        inactive_candidate.pprev = &inactive_followup.back();
+        const uint256 inactive_candidate_hash{uint256::ONE};
+        inactive_candidate.phashBlock = &inactive_candidate_hash;
+        BOOST_CHECK(DeploymentActiveAt(active_candidate, consensus, buried_deployment, versionbitscache));
+        BOOST_CHECK(!DeploymentActiveAt(inactive_candidate, consensus, buried_deployment, versionbitscache));
+        const bool active_segwit{DeploymentActiveAt(active_candidate, consensus,
+            Consensus::BuriedDeployment::DEPLOYMENT_SEGWIT, versionbitscache)};
+        const bool inactive_segwit{DeploymentActiveAt(inactive_candidate, consensus,
+            Consensus::BuriedDeployment::DEPLOYMENT_SEGWIT, versionbitscache)};
+        const bool active_csv{DeploymentActiveAt(active_candidate, consensus,
+            Consensus::BuriedDeployment::DEPLOYMENT_CSV, versionbitscache)};
+        const bool inactive_csv{DeploymentActiveAt(inactive_candidate, consensus,
+            Consensus::BuriedDeployment::DEPLOYMENT_CSV, versionbitscache)};
+        const auto active_flags{GetBlockScriptFlagsForDeployments(
+            active_candidate, consensus, /*dersig_active=*/false, /*cltv_active=*/false,
+            /*csv_active=*/active_csv, /*segwit_active=*/active_segwit)};
+        const auto inactive_flags{GetBlockScriptFlagsForDeployments(
+            inactive_candidate, consensus, /*dersig_active=*/false, /*cltv_active=*/false,
+            /*csv_active=*/inactive_csv, /*segwit_active=*/inactive_segwit)};
+        const auto legacy_active_flags{maza::test::LegacyBlockScriptFlags(
+            active_candidate.nHeight, {0, std::numeric_limits<int>::max(),
+                                       std::numeric_limits<int>::max()},
+            /*csv_active=*/active_csv,
+            /*segwit_active=*/active_segwit)};
+        const auto legacy_inactive_flags{maza::test::LegacyBlockScriptFlags(
+            inactive_candidate.nHeight, {0, std::numeric_limits<int>::max(),
+                                         std::numeric_limits<int>::max()},
+            /*csv_active=*/inactive_csv, /*segwit_active=*/inactive_segwit)};
+        BOOST_CHECK(active_flags == legacy_active_flags);
+        BOOST_CHECK(inactive_flags == legacy_inactive_flags);
+        BOOST_CHECK_EQUAL(bool(active_flags & SCRIPT_VERIFY_WITNESS), active_segwit);
+        BOOST_CHECK_EQUAL(bool(inactive_flags & SCRIPT_VERIFY_WITNESS), inactive_segwit);
+        BOOST_CHECK(!(active_flags & SCRIPT_VERIFY_TAPROOT));
+        BOOST_CHECK(!(inactive_flags & SCRIPT_VERIFY_TAPROOT));
+    };
+
+    check_parent_branch(csv_deployment, Consensus::BuriedDeployment::DEPLOYMENT_CSV);
+    check_parent_branch(segwit_deployment, Consensus::BuriedDeployment::DEPLOYMENT_SEGWIT);
+
+    const auto regtest{CChainParams::RegTest()->GetConsensus()};
+    VersionBitsCache regtest_cache;
+    BOOST_CHECK(!DeploymentActiveAfter(nullptr, regtest,
+                                       Consensus::BuriedDeployment::DEPLOYMENT_CSV,
+                                       regtest_cache));
+    BOOST_CHECK(DeploymentActiveAfter(&common.front(), regtest,
+                                     Consensus::BuriedDeployment::DEPLOYMENT_CSV,
+                                     regtest_cache));
+    BOOST_CHECK(!DeploymentActiveAfter(nullptr, regtest,
+                                       Consensus::BuriedDeployment::DEPLOYMENT_SEGWIT,
+                                       regtest_cache));
+    BOOST_CHECK(DeploymentActiveAfter(&common.front(), regtest,
+                                     Consensus::BuriedDeployment::DEPLOYMENT_SEGWIT,
+                                     regtest_cache));
+}
 
 class VersionBitsTester
 {
@@ -467,7 +755,9 @@ BOOST_FIXTURE_TEST_CASE(versionbits_computeblockversion, BlockVersionTest)
                     BOOST_CHECK_EQUAL(dep_info.nStartTime, Consensus::BIP9Deployment::NEVER_ACTIVE);
                     BOOST_CHECK_EQUAL(dep_info.nTimeout, Consensus::BIP9Deployment::NO_TIMEOUT);
                 } else {
-                    BOOST_CHECK(dep_info.bit < VERSIONBITS_NUM_BITS);
+                    BOOST_CHECK_MESSAGE(dep_info.bit < VERSIONBITS_NUM_BITS,
+                                        "deployment bit out of range: dep=" << i << " chain=" << static_cast<int>(chain_type)
+                                                                            << " bit=" << dep_info.bit);
                 }
             }
             check_computeblockversion(vbcache, chainParams->GetConsensus(), dep);

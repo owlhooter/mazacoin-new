@@ -15,6 +15,22 @@ namespace maza {
 // Legacy range check, not the total money supply. Do not replace Bitcoin MAX_MONEY.
 inline constexpr CAmount MAX_OUTPUT_TOTAL{2'400'000'000 * COIN};
 
+inline constexpr bool MazaMoneyRange(CAmount amount)
+{
+    return amount >= 0 && amount <= MAX_OUTPUT_TOTAL;
+}
+
+// Checked product for Maza amount-bearing paths. Divide before multiplying so
+// neither signed overflow nor Bitcoin's upstream MAX_MONEY cap leaks in.
+inline std::optional<CAmount> MazaAmountProduct(CAmount amount_per_unit, CAmount units)
+{
+    if (amount_per_unit <= 0 || !MazaMoneyRange(amount_per_unit) || units < 0 ||
+        units > MAX_OUTPUT_TOTAL / amount_per_unit) {
+        return std::nullopt;
+    }
+    return amount_per_unit * units;
+}
+
 enum class OutputAmountError { NEGATIVE, OUTPUT_TOO_LARGE, TOTAL_TOO_LARGE };
 
 /** Check just the output amount loop of legacy CheckTransaction, in order.

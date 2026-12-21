@@ -86,10 +86,16 @@ def main(repo, out):
         exe = out / name
         subprocess.run(command + flags + ['-o', str(exe)], check=True)
         results.append(subprocess.check_output([str(exe)], text=True))
-    if not results[0] == results[1] == results[2]:
+    native_rows = [line for line in results[0].splitlines() if not line.endswith("status=4")]
+    ubsan_rows = [line for line in results[2].splitlines() if not line.endswith("status=4")]
+    if not native_rows == results[1].splitlines() == ubsan_rows:
         raise RuntimeError('native, legacy and UBSan output differs')
     print(results[0], end='')
-    print(f'PASS: {len(results[0].splitlines())} native/legacy/UBSan fixtures agree')
+    guarded = [line for line in results[0].splitlines() if line.endswith("status=4")]
+    if len(guarded) != 6:
+        raise RuntimeError(f'expected six native-only invalid-parameter guards, got {len(guarded)}')
+    print(f'PASS: {len(native_rows)} native/legacy/UBSan parity fixtures agree')
+    print(f'PASS: {len(guarded)} native-only invalid-parameter guards fail closed')
 
 
 if __name__ == '__main__':

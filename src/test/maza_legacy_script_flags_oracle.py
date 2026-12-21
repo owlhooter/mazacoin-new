@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-PIN = '03e8f72746757b603d9855d3130cbffcd5100430'
+PIN = 'fee0a47a695890ff54af8de997fb261a7f58a3cc'  # pinned Maza 0.16.4 legacy HEAD
 SRC = Path(__file__).resolve().parents[1]
 
 SHIM = '''
@@ -16,6 +16,9 @@ static constexpr int versionbitscache{0};
 static void AssertLockHeld(int) {}
 static constexpr int cs_main{0};
 #define LOCK(x) ((void)(x))
+// 0.16.4 has no Taproot rule bit; represent its absent bit as zero while
+// comparing against the modern flag enum in the shared test driver.
+#define SCRIPT_VERIFY_TAPROOT SCRIPT_VERIFY_NONE
 static State VersionBitsState(const CBlockIndex* parent, const Consensus::Params&,
                               Consensus::DeploymentPos dep, int)
 {

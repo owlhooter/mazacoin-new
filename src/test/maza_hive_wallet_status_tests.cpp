@@ -16,10 +16,12 @@ bool Check(bool condition, const char* reason)
 
 int main()
 {
-    if (!Check(maza::qt::BeeKeeperAvailability(true) == "locked; unlock the wallet to allow Hive attempts",
+    if (!Check(maza::qt::BeeKeeperAvailability(true, true) == "locked; unlock the wallet to allow Hive attempts",
                "Locked wallet must be shown as unable to attempt Hive mining")) return 1;
-    if (!Check(maza::qt::BeeKeeperAvailability(false) == "available; attempts wake automatically on validated tip changes",
+    if (!Check(maza::qt::BeeKeeperAvailability(false, true) == "enabled; attempts wake automatically on validated tip changes",
                "Unlocked wallet must be shown as automatically waking on validated tips")) return 1;
+    if (!Check(maza::qt::BeeKeeperAvailability(false, false) == "disabled by wallet owner",
+               "Disabled wallet BeeKeeper must be shown as disabled")) return 1;
 
     maza::qt::HiveWalletStatus status;
     maza::qt::AddWalletBct(status, 0, 40, 100);

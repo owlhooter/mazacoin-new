@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -96,6 +97,16 @@ inline std::vector<std::vector<HiveBeeRange>> BinHiveBees(std::span<const Mature
     return bins;
 }
 
+/** Resolve legacy -hivecheckthreads values against the process-visible cores. */
+inline int ResolveHiveThreadCount(int64_t requested, int available_cores)
+{
+    const int cores{std::max(1, available_cores)};
+    if (requested == -2) return std::max(1, cores - 1);
+    if (requested < 0) return cores; // -1 means all; other negatives match legacy fallback.
+    if (requested == 0) return 1;
+    return static_cast<int>(std::min<int64_t>(requested, cores));
+}
+
 namespace detail {
 struct HiveThreadedHit {
     size_t bin{0};
@@ -115,7 +126,8 @@ struct HiveThreadedHit {
  * SolveHiveBees on the flattened ranges (bins in order, bees ascending). */
 inline std::optional<detail::HiveThreadedHit> SolveHiveBeesThreaded(const std::string& challenge,
                                                                     const std::vector<std::vector<HiveBeeRange>>& bins,
-                                                                    uint32_t bee_target_bits, int thread_count)
+                                                                    uint32_t bee_target_bits, int thread_count,
+                                                                    const std::function<bool()>& abort_requested = {})
 {
     if (thread_count < 1) thread_count = 1;
     if (bins.empty()) return std::nullopt;
@@ -124,17 +136,24 @@ inline std::optional<detail::HiveThreadedHit> SolveHiveBeesThreaded(const std::s
     std::mutex result_mutex;
     std::optional<detail::HiveThreadedHit> winner;
     std::atomic<bool> stop{false};
+    std::atomic<uint64_t> checked{0};
 
     // Worker w owns bins w, w+workers, w+2*workers, ... so every bin is
     // scanned exactly once, in its own ascending bee order.
     auto scan_bins = [&](size_t worker) {
         for (size_t bin_index = worker; bin_index < bins.size(); bin_index += workers) {
+        if (stop.load(std::memory_order_relaxed)) return;
         const auto& ranges{bins[bin_index]};
         for (size_t r = 0; r < ranges.size() && !stop.load(std::memory_order_relaxed); ++r) {
             const HiveBeeRange& range{ranges[r]};
             const uint64_t end{uint64_t{range.offset} + range.count};
             for (uint64_t bee = range.offset; bee < end; ++bee) {
                 if (stop.load(std::memory_order_relaxed)) return;
+                if ((checked.fetch_add(1, std::memory_order_relaxed) % 1000 == 0) &&
+                    abort_requested && abort_requested()) {
+                    stop.store(true, std::memory_order_relaxed);
+                    return;
+                }
                 if (BeeSelectionPass(BeeSelectionHash(challenge, range.txid_text, uint32_t(bee)), bee_target_bits)) {
                     const std::lock_guard<std::mutex> lock(result_mutex);
                     if (!winner.has_value()) {

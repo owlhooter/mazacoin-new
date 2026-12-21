@@ -3,7 +3,10 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <core_io.h>
+#include <addresstype.h>
+#include <consensus/maza_hive_bct_lookup.h>
 #include <interfaces/chain.h>
+#include <key_io.h>
 #include <node/context.h>
 #include <rpc/blockchain.h>
 #include <rpc/client.h>
@@ -21,6 +24,8 @@
 #include <boost/test/unit_test.hpp>
 
 using util::SplitString;
+
+void RegisterRawTransactionRPCCommands(CRPCTable& table);
 
 static UniValue JSON(std::string_view json)
 {
@@ -204,6 +209,63 @@ BOOST_AUTO_TEST_CASE(rpc_rawparams)
     BOOST_CHECK_THROW(CallRPC(std::string("sendrawtransaction ")+rawtx+" extra"), std::runtime_error);
 }
 
+BOOST_AUTO_TEST_CASE(rpc_legacy_hive_params)
+{
+    const UniValue result{CallRPC("gethiveparams")};
+    BOOST_REQUIRE(result.isObject());
+    BOOST_CHECK_EQUAL(result["hivecheckdelay"].getInt<int>(), 1);
+    BOOST_CHECK_EQUAL(result["hivecheckthreads"].getInt<int>(), -2);
+    BOOST_CHECK(result["hiveearlyout"].get_bool());
+    BOOST_CHECK_THROW(CallRPC("gethiveparams 1"), std::runtime_error);
+}
+
+BOOST_AUTO_TEST_CASE(rpc_legacy_hive_params_set)
+{
+    try {
+        CallRPC("sethiveparams 500 -1 false");
+    } catch (const std::exception& e) {
+        BOOST_FAIL(e.what());
+    }
+    const UniValue result{CallRPC("gethiveparams")};
+    BOOST_CHECK_EQUAL(result["hivecheckdelay"].getInt<int>(), 500);
+    BOOST_CHECK_EQUAL(result["hivecheckthreads"].getInt<int>(), -1);
+    BOOST_CHECK(!result["hiveearlyout"].get_bool());
+    BOOST_CHECK_NO_THROW(CallRPC("sethiveparams 60001 1 true"));
+    BOOST_CHECK_EQUAL(CallRPC("gethiveparams")["hivecheckdelay"].getInt<int>(), 60001);
+    BOOST_CHECK_NO_THROW(CallRPC("sethiveparams 0 -2 false"));
+    BOOST_CHECK_EQUAL(CallRPC("gethiveparams")["hivecheckdelay"].getInt<int>(), 0);
+    BOOST_CHECK_EQUAL(CallRPC("gethiveparams")["hivecheckthreads"].getInt<int>(), -2);
+    BOOST_CHECK_THROW(CallRPC("sethiveparams -1 1 true"), std::runtime_error);
+    BOOST_CHECK_THROW(CallRPC("sethiveparams 1 0 true"), std::runtime_error);
+}
+
+BOOST_AUTO_TEST_CASE(rpc_getbeecreationtxid_requires_wallet_transaction)
+{
+    BOOST_CHECK_THROW(CallRPC("getbeecreationtxid 0000000000000000000000000000000000000000000000000000000000000000"), std::runtime_error);
+    BOOST_CHECK_THROW(CallRPC("getbeecreationtxid not-a-txid"), std::runtime_error);
+}
+
+BOOST_AUTO_TEST_CASE(rpc_getbctinfo_rejects_non_wallet_transaction)
+{
+    BOOST_CHECK_THROW(CallRPC("getbctinfo 0000000000000000000000000000000000000000000000000000000000000000"), std::runtime_error);
+}
+
+BOOST_AUTO_TEST_CASE(rpc_gethiveinfo_requires_wallet)
+{
+    BOOST_CHECK_THROW(CallRPC("gethiveinfo"), std::runtime_error);
+}
+
+BOOST_AUTO_TEST_CASE(rpc_gethiveinfo_accepts_legacy_filters)
+{
+    BOOST_CHECK_THROW(CallRPC("gethiveinfo false 1 2"), std::runtime_error);
+    BOOST_CHECK_THROW(CallRPC("gethiveinfo false -1"), std::runtime_error);
+}
+
+BOOST_AUTO_TEST_CASE(rpc_getnetworkhiveinfo_rejects_extra_arguments)
+{
+    BOOST_CHECK_THROW(CallRPC("getnetworkhiveinfo false true"), std::runtime_error);
+}
+
 BOOST_AUTO_TEST_CASE(rpc_togglenetwork)
 {
     UniValue r;
@@ -269,6 +331,66 @@ BOOST_AUTO_TEST_CASE(rpc_createrawbct)
     // verify the method is registered and reaches its guarded validation.
     BOOST_CHECK_THROW(CallRPC("createrawbct " + input + " 0 " + address), std::runtime_error);
     BOOST_CHECK_THROW(CallRPC("createrawbct " + input + " 1 2NinvalidLegacyAddress"), std::runtime_error);
+
+
+    // Pin the shared 0.16.4 quotient-plus-half contribution vectors. The
+    // functional RPC test checks the serialized createbees and createrawbct
+    // outputs against this consensus rule.
+    BOOST_CHECK_EQUAL(maza::LegacyHiveContribution(11111, 10), 1666);
+    BOOST_CHECK_EQUAL(maza::LegacyHiveContribution(13716, 10), 2056);
+}
+
+BOOST_AUTO_TEST_CASE(rpc_createrawbct_preserves_high_maza_money_range)
+{
+    auto& consensus{const_cast<Consensus::Params&>(m_node.chainman->GetConsensus())};
+    consensus.maza.hive_gate.bee_min_cost = 30'000'000 * COIN;
+    consensus.maza.hive_gate.contribution_factor = 10;
+
+    JSONRPCRequest request;
+    request.context = &m_node;
+    request.strMethod = "createrawbct";
+    request.params.setArray();
+    request.params.push_back(JSON("[{\"txid\":\"a3b807410df0b60fcb9736768df5823938b2f838694939ba45f3c0a1bff150ed\",\"vout\":0}]"));
+    request.params.push_back(1);
+    request.params.push_back(EncodeDestination(PKHash{uint160{}}));
+    request.params.push_back(true);
+    request.params.push_back(0);
+
+    CRPCTable raw_rpc_table;
+    RegisterRawTransactionRPCCommands(raw_rpc_table);
+    if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
+    UniValue encoded;
+    try {
+        encoded = raw_rpc_table.execute(request);
+    } catch (const UniValue& error) {
+        BOOST_FAIL("createrawbct RPC failed: " << error.write());
+    }
+    CMutableTransaction decoded;
+    BOOST_REQUIRE(DecodeHexTx(decoded, encoded.get_str()));
+    BOOST_REQUIRE_EQUAL(decoded.vout.size(), 2U);
+    const CAmount expected_contribution{
+        maza::LegacyHiveContribution(30'000'000 * COIN,
+                                     consensus.maza.hive_gate.contribution_factor)};
+    BOOST_CHECK_GT(decoded.vout[0].nValue, MAX_MONEY);
+    BOOST_CHECK_EQUAL(decoded.vout[0].nValue, 30'000'000 * COIN - expected_contribution);
+    BOOST_CHECK_EQUAL(decoded.vout[1].nValue, expected_contribution);
+    BOOST_CHECK_LE(decoded.vout[0].nValue + decoded.vout[1].nValue,
+                   consensus.max_money);
+    BOOST_CHECK_EQUAL(decoded.vout[0].nValue + decoded.vout[1].nValue,
+                      30'000'000 * COIN);
+}
+
+BOOST_AUTO_TEST_CASE(rpc_getbeecost_matches_consensus_shift_bound)
+{
+    // Regtest has a 150-block subsidy interval and a 10-block minimum-
+    // difficulty boundary. At 10 + 63*150, CheckBeeCount permits the largest
+    // defined signed-CAmount shift and returns the minimum subsidy floor.
+    JSONRPCRequest request;
+    request.context = &m_node;
+    request.strMethod = "getbeecost";
+    request.params.setArray();
+    request.params.push_back(9460);
+    BOOST_CHECK_EQUAL(tableRPC.execute(request).write(), "0.00040000");
 }
 
 BOOST_AUTO_TEST_CASE(rpc_format_monetary_values)

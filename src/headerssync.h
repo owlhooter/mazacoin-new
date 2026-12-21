@@ -7,6 +7,7 @@
 
 #include <arith_uint256.h>
 #include <chain.h>
+#include <consensus/maza_hive_chainwork.h>
 #include <consensus/params.h>
 #include <net.h>
 #include <primitives/block.h>
@@ -15,6 +16,7 @@
 #include <util/hasher.h>
 
 #include <deque>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -186,6 +188,11 @@ public:
     CBlockLocator NextHeadersRequestLocator() const;
 
 protected:
+    /** Deterministic offset constructor for derived test fixtures. */
+    HeadersSyncState(NodeId id, const Consensus::Params& consensus_params,
+                     const HeadersSyncParams& params, const CBlockIndex& chain_start,
+                     const arith_uint256& minimum_required_work, size_t commitment_offset);
+
     /** The (secret) offset on the heights for which to create commitments.
      *
      * m_header_commitments entries are created at any height h for which
@@ -235,6 +242,10 @@ private:
 
     /** Work that we've seen so far on the peer's chain */
     arith_uint256 m_current_chain_work;
+
+    /** Maza Hive work calculators retain bounded ancestry summaries, not all peer headers. */
+    std::optional<maza::HiveChainworkState> m_presync_weighted_work;
+    std::optional<maza::HiveChainworkState> m_redownload_weighted_work;
 
     /** m_hasher is a salted hasher for making our 1-bit commitments to headers we've seen. */
     const SaltedUint256Hasher m_hasher;

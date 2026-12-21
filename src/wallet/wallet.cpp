@@ -24,6 +24,7 @@
 #include <consensus/maza_hive_bct_collector.h>
 #include <consensus/maza_hive_challenge.h>
 #include <consensus/maza_hive_sma.h>
+#include <consensus/maza_hive_streak.h>
 #include <consensus/maza_hive_proof_decode.h>
 #include <consensus/maza_hive_bee_selection.h>
 #include <consensus/maza_hive_beekeeper.h>
@@ -38,6 +39,8 @@
 #include <key_io.h>
 #include <node/types.h>
 #include <node/miner.h>
+#include <node/context.h>
+#include <validation.h>
 #include <outputtype.h>
 #include <policy/feerate.h>
 #include <policy/truc_policy.h>
@@ -192,6 +195,9 @@ bool RemoveWallet(WalletContext& context, const std::shared_ptr<CWallet>& wallet
 
     // Unregister with the validation interface which also drops shared pointers.
     wallet->DisconnectChainNotifications();
+    // Stop accepting BeeKeeper wakes before removing the wallet. Replacing the
+    // callback outside cs_wallet lets its queue cancel/join without lock inversion.
+    wallet->SetBeeKeeperWakeCallback({});
     {
         LOCK(context.wallets_mutex);
         std::vector<std::shared_ptr<CWallet>>::iterator i = std::find(context.wallets.begin(), context.wallets.end(), wallet);
@@ -638,6 +644,7 @@ static bool DecryptMasterKey(const SecureString& wallet_passphrase, const CMaste
 bool CWallet::Unlock(const SecureString& strWalletPassphrase)
 {
     CKeyingMaterial plain_master_key;
+    bool unlocked{false};
 
     {
         LOCK(cs_wallet);
@@ -649,11 +656,18 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase)
             if (Unlock(plain_master_key)) {
                 // Now that we've unlocked, upgrade the descriptor cache
                 UpgradeDescriptorCache();
-                return true;
+                unlocked = true;
+                break;
             }
         }
     }
-    return false;
+    if (unlocked) {
+        // Unlock can make a previously gated Hive attempt eligible without a
+        // new block arriving. Wake outside cs_wallet: the continuation may
+        // inspect wallet state and enqueue work.
+        WakeBeeKeeperForTip();
+    }
+    return unlocked;
 }
 
 bool CWallet::ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase, const SecureString& strNewWalletPassphrase)
@@ -1658,23 +1672,55 @@ void CWallet::blockDisconnected(const interfaces::BlockInfo& block)
 void CWallet::updatedBlockTip()
 {
     m_best_block_time = GetTime();
+    // Wallet notifications can race a node-side continuation while startup is
+    // still loading wallets. Keep the wake boundary a no-op until the node has
+    // installed its wallet-owned BeeKeeper callback.
     WakeBeeKeeperForTip();
 }
 
 void CWallet::SetBeeKeeperWakeCallback(std::function<void(const BeeKeeperAttempt&)> callback)
 {
-    LOCK(cs_wallet);
-    m_beekeeper_wake_callback = std::move(callback);
+    std::function<void(const BeeKeeperAttempt&)> previous;
+    {
+        LOCK(cs_wallet);
+        previous = std::move(m_beekeeper_wake_callback);
+        m_beekeeper_wake_callback = std::move(callback);
+    }
+}
+
+void CWallet::SetBeeKeeperEnabled(bool enabled)
+{
+    if (enabled) {
+        UnsetWalletFlag(WALLET_FLAG_BEEKEEPER_DISABLED);
+    } else {
+        SetWalletFlag(WALLET_FLAG_BEEKEEPER_DISABLED);
+    }
+    const bool previous{m_beekeeper_enabled.exchange(enabled, std::memory_order_relaxed)};
+    if (enabled && !previous) {
+        // A user re-enable is an explicit retry boundary for the current tip.
+        {
+            std::lock_guard lock{m_beekeeper_state_mutex};
+            m_beekeeper_wake_state.Reset();
+        }
+        WakeBeeKeeperForTip();
+    }
 }
 
 maza::BeeKeeperWakeState::GateResult CWallet::WakeBeeKeeperForTip()
 {
+    if (!IsBeeKeeperEnabled()) return maza::BeeKeeperWakeState::GateResult::DISABLED;
     const auto height{chain().getHeight()};
     if (!height || *height < 0) return maza::BeeKeeperWakeState::GateResult::WAIT_CHAIN;
 
     const uint256 tip_hash{chain().getBlockHash(*height)};
-    if (!m_beekeeper_wake_state.ShouldAttempt(tip_hash, *height)) {
-        return maza::BeeKeeperWakeState::GateResult::WAIT_CHAIN;
+    {
+        std::lock_guard lock{m_beekeeper_state_mutex};
+        if (!m_beekeeper_enabled.load(std::memory_order_relaxed)) {
+            return maza::BeeKeeperWakeState::GateResult::DISABLED;
+        }
+        if (!m_beekeeper_wake_state.ShouldAttempt(tip_hash, *height)) {
+            return maza::BeeKeeperWakeState::GateResult::WAIT_CHAIN;
+        }
     }
 
     // Apply the legacy BusyBees pre-gates at the lifecycle boundary. Build the
@@ -1683,11 +1729,37 @@ maza::BeeKeeperWakeState::GateResult CWallet::WakeBeeKeeperForTip()
     maza::BeeKeeperWakeState::GateInput gates;
     gates.initial_download = chain().isInitialBlockDownload();
     gates.chain_connected = chain().isReadyToBroadcast();
+    // isInitialBlockDownload() is not a sufficient Hive safety gate: once
+    // minimum chainwork is reached the node may still be downloading bodies.
+    // Snapshot chain-owned index state under cs_main; wallet notifications can
+    // race with header processing and a reorganization.
+    if (const auto* node_context{chain().context()}; node_context) {
+        const auto* chainman{node_context->chainman.get()};
+        if (chainman) {
+            LOCK(cs_main);
+            const auto* active_tip{chainman->ActiveChainstate().m_chain.Tip()};
+            const auto* best_header{chainman->m_best_header};
+            if (active_tip) {
+                const auto& consensus{chainman->GetParams().GetConsensus()};
+                const auto activation{MazaMinotaurXStateAfter(
+                    active_tip, consensus, chainman->m_versionbitscache)};
+                gates.hive_active = activation.active_for_child;
+                gates.hive_streak_available = !activation.active_for_child ||
+                    maza::HiveStreakAllowsChild(*active_tip, activation.active_for_child);
+            }
+            gates.best_header_height = best_header ? best_header->nHeight : -1;
+            gates.best_header_matches_tip = active_tip && active_tip->nHeight == *height &&
+                                            active_tip->GetBlockHash() == tip_hash && best_header &&
+                                            best_header->GetAncestor(active_tip->nHeight) == active_tip;
+        }
+    }
     gates.wallet_available = true;
     gates.wallet_unlocked = !IsLocked();
     gates.tip_height = *height;
     std::vector<maza::HiveBctCandidate> wallet_bcts;
     const auto& hive{Params().GetConsensus().maza.hive_gate};
+    gates.gestation_blocks = hive.bee_gestation_blocks;
+    gates.lifespan_blocks = hive.bee_lifespan_blocks;
     const CScript creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
     const CScript donation{hive.donation_script.begin(), hive.donation_script.end()};
     {
@@ -1698,53 +1770,71 @@ maza::BeeKeeperWakeState::GateResult CWallet::WakeBeeKeeperForTip()
             const auto candidate{maza::CandidateFromWalletTx(
                 *wallet_tx.GetTx(), confirmed->confirmed_block_height, creation, donation,
                 hive.contribution_factor)};
-            if (candidate) wallet_bcts.push_back(*candidate);
+            if (!candidate) continue;
+            // Do not let a confirmed BCT for someone else's honey destination
+            // win deterministic selection and starve wallet-owned candidates.
+            // CandidateFromWalletTx already enforces canonical output zero;
+            // repeat that contract here when binding its honey destination.
+            const auto* bct_output{maza::CanonicalBctOutput(wallet_tx.GetTx()->vout)};
+            if (!bct_output) continue;
+            const auto bct_honey{maza::BctHoneyScript(bct_output->scriptPubKey, creation)};
+            if (!bct_honey) continue;
+            CTxDestination honey_destination;
+            if (!ExtractDestination(CScript(bct_honey->begin(), bct_honey->end()), honey_destination) ||
+                !IsMine(honey_destination)) {
+                continue;
+            }
+            wallet_bcts.push_back(*candidate);
         }
     }
-    const auto selected{maza::SelectMatureBct(
+    const auto mature_bcts{maza::CollectMatureBcts(
         wallet_bcts, *height,
         maza::BeeAgeLimits{hive.bee_gestation_blocks, hive.bee_lifespan_blocks},
         maza::BeeCostParams{hive.bee_min_difficulty, hive.bee_halving_interval,
                             hive.bee_cost_factor, hive.bee_min_cost})};
-    gates.mature_bct_available = selected.has_value();
+    gates.mature_bct_available = !mature_bcts.empty();
     // EvaluateGates also requires the selected creation height to be present;
     // leaving the default -1 here made every otherwise-valid mature BCT wait
     // forever at the wallet wake boundary.
-    if (selected) gates.bct_height = static_cast<int>(selected->creation_height);
+    if (!mature_bcts.empty()) gates.bct_height = static_cast<int>(mature_bcts.front().creation_height);
     const auto result{maza::BeeKeeperWakeState::EvaluateGates(gates)};
     if (result == maza::BeeKeeperWakeState::GateResult::READY) {
-        // Complete the wallet-owned request binding before handing the attempt
-        // to the internal BeeKeeper worker.  The honey destination and
-        // challenge must come from the selected, confirmed BCT and active tip;
-        // neither may be supplied by an RPC caller or reconstructed from a
-        // guessed address.
-        std::optional<CScript> honey;
-        if (const auto txid{Txid::FromHex(selected->window.txid_text)}) {
+        // Bind every eligible window to a currently confirmed wallet BCT and
+        // its owned honey destination before passing the complete set to the
+        // node-owned solver. The canonical txid order comes from the collector.
+        std::vector<BeeKeeperBct> eligible_bcts;
+        {
             LOCK(cs_wallet);
-            const auto wallet_tx{mapWallet.find(*txid)};
-            if (wallet_tx != mapWallet.end()) {
-                for (const auto& output : wallet_tx->second.GetTx()->vout) {
-                    if (const auto candidate{maza::BctHoneyScript(output.scriptPubKey, creation)}) {
-                        honey = CScript(candidate->begin(), candidate->end());
-                        break;
-                    }
-                }
+            for (const auto& mature : mature_bcts) {
+                const auto txid{Txid::FromHex(mature.window.txid_text)};
+                if (!txid) continue;
+                const auto wallet_tx{mapWallet.find(*txid)};
+                if (wallet_tx == mapWallet.end() || GetTxDepthInMainChain(wallet_tx->second) <= 0) continue;
+                const auto* bct_output{maza::CanonicalBctOutput(wallet_tx->second.GetTx()->vout)};
+                if (!bct_output) continue;
+                const auto honey{maza::BctHoneyScript(bct_output->scriptPubKey, creation)};
+                if (!honey) continue;
+                CTxDestination honey_destination;
+                if (!ExtractDestination(CScript(honey->begin(), honey->end()), honey_destination) ||
+                    !IsMine(honey_destination)) continue;
+                eligible_bcts.push_back({honey_destination, mature.creation_height,
+                                         mature.community_contribution, mature.window.txid_text,
+                                         mature.window.offset, mature.window.count});
             }
         }
-        CTxDestination honey_destination;
-        if (!honey || !ExtractDestination(CScript(honey->begin(), honey->end()), honey_destination) ||
-            !IsMine(honey_destination)) {
-            LogInfo("Maza BeeKeeper deferred at tip %d (%s), selected BCT binding is incomplete\n",
+        if (eligible_bcts.empty()) {
+            LogInfo("Maza BeeKeeper deferred at tip %d (%s), mature BCT bindings are incomplete\n",
                     *height, tip_hash.ToString());
             return maza::BeeKeeperWakeState::GateResult::WAIT_MATURE_BCT;
         }
+        const auto& selected{eligible_bcts.front()};
         LogInfo("Maza BeeKeeper attempt prepared at tip %d (%s), BCT=%s, honey=%s\n",
-                *height, tip_hash.ToString(), selected->window.txid_text,
-                EncodeDestination(honey_destination));
-        BeeKeeperAttempt attempt{honey_destination, selected->creation_height,
-                                 selected->community_contribution, selected->window.txid_text,
-                                 selected->window.offset, selected->window.count,
-                                 tip_hash.ToString()};
+                *height, tip_hash.ToString(), selected.bct_txid,
+                EncodeDestination(selected.honey_destination));
+        BeeKeeperAttempt attempt{selected.honey_destination, selected.bct_height,
+                                 selected.community_contribution, selected.bct_txid,
+                                 selected.window_offset, selected.window_count,
+                                 {}, tip_hash.ToString(), std::move(eligible_bcts)};
         std::function<void(const BeeKeeperAttempt&)> callback;
         {
             LOCK(cs_wallet);
@@ -1752,6 +1842,15 @@ maza::BeeKeeperWakeState::GateResult CWallet::WakeBeeKeeperForTip()
         }
         if (callback) callback(attempt);
     } else {
+        if (result == maza::BeeKeeperWakeState::GateResult::WAIT_WALLET) {
+            // A locked wallet is a temporary lifecycle gate. Reserve the
+            // bounded same-tip retry for the unlock transition; unrelated
+            // gates and failed/expired BCTs must wait for a new tip.
+            std::lock_guard lock{m_beekeeper_state_mutex};
+            if (m_beekeeper_enabled.load(std::memory_order_relaxed)) {
+                m_beekeeper_wake_state.RetryCurrentTip();
+            }
+        }
         LogInfo("Maza BeeKeeper deferred at tip %d (%s), gate=%d\n",
                 *height, tip_hash.ToString(), static_cast<int>(result));
     }
@@ -1943,6 +2042,8 @@ bool CWallet::LoadWalletFlags(uint64_t flags)
         return false;
     }
     m_wallet_flags = flags;
+    m_beekeeper_enabled.store((flags & WALLET_FLAG_BEEKEEPER_DISABLED) == 0,
+                              std::memory_order_relaxed);
 
     return true;
 }
@@ -3647,6 +3748,14 @@ bool CWallet::Lock()
             memory_cleanse(vMasterKey.data(), vMasterKey.size() * sizeof(decltype(vMasterKey)::value_type));
             vMasterKey.clear();
         }
+    }
+
+    // Locking can suspend a same-tip BeeKeeper attempt. Re-arm its single
+    // lifecycle retry so the next successful unlock can wake it even when no
+    // new block arrives in between.
+    {
+        std::lock_guard lock{m_beekeeper_state_mutex};
+        m_beekeeper_wake_state.Reset();
     }
 
     NotifyStatusChanged(this);

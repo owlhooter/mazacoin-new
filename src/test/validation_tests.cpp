@@ -22,6 +22,51 @@
 
 BOOST_FIXTURE_TEST_SUITE(validation_tests, BasicTestingSetup)
 
+BOOST_AUTO_TEST_CASE(maza_hive_live_gate_preserves_chain_proof_domains)
+{
+    BOOST_CHECK(static_cast<int>(GetMazaHiveProofNetwork(ChainType::MAIN)) == static_cast<int>(maza::HiveProofNetwork::MAINNET));
+    BOOST_CHECK(static_cast<int>(GetMazaHiveProofNetwork(ChainType::TESTNET)) == static_cast<int>(maza::HiveProofNetwork::TESTNET));
+    BOOST_CHECK(static_cast<int>(GetMazaHiveProofNetwork(ChainType::REGTEST)) == static_cast<int>(maza::HiveProofNetwork::REGTEST));
+    BOOST_CHECK(static_cast<int>(GetMazaHiveProofNetwork(ChainType::SIGNET)) == static_cast<int>(maza::HiveProofNetwork::TESTNET));
+}
+
+BOOST_AUTO_TEST_CASE(maza_future_timestamp_limit_uses_chain_schedule)
+{
+    const auto maza{CChainParams::MazaPublic(ChainType::TESTNET)};
+    BOOST_CHECK_EQUAL(GetMazaFutureTimeLimitSeconds(*maza, /*minotaurx_active=*/false), MAX_FUTURE_BLOCK_TIME);
+    BOOST_CHECK_EQUAL(GetMazaFutureTimeLimitSeconds(*maza, /*minotaurx_active=*/true), 1350);
+    BOOST_CHECK_EQUAL(GetMazaFutureTimeLimitSeconds(*CChainParams::MazaPublic(ChainType::MAIN), false), MAX_FUTURE_BLOCK_TIME);
+    BOOST_CHECK_EQUAL(GetMazaFutureTimeLimitSeconds(*CChainParams::MazaPublic(ChainType::MAIN), true), 1350);
+    BOOST_CHECK_EQUAL(GetMazaFutureTimeLimitSeconds(*CChainParams::Main(), false), MAX_FUTURE_BLOCK_TIME);
+    BOOST_CHECK_EQUAL(GetMazaFutureTimeLimitSeconds(*CChainParams::Main(), true), MAX_FUTURE_BLOCK_TIME);
+    BOOST_CHECK_EQUAL(GetMazaFutureTimeLimitSeconds(*CChainParams::TestNet(), false), MAX_FUTURE_BLOCK_TIME);
+    BOOST_CHECK_EQUAL(GetMazaFutureTimeLimitSeconds(*CChainParams::TestNet(), true), MAX_FUTURE_BLOCK_TIME);
+    constexpr int64_t NOW{1'000'000};
+    BOOST_CHECK(IsMazaFutureBlockTimeAllowed(*maza, NOW + MAX_FUTURE_BLOCK_TIME, NOW, false));
+    BOOST_CHECK(!IsMazaFutureBlockTimeAllowed(*maza, NOW + MAX_FUTURE_BLOCK_TIME + 1, NOW, false));
+    BOOST_CHECK(IsMazaFutureBlockTimeAllowed(*maza, NOW + 1350, NOW, true));
+    BOOST_CHECK(!IsMazaFutureBlockTimeAllowed(*maza, NOW + 1351, NOW, true));
+}
+
+BOOST_AUTO_TEST_CASE(maza_hive_pruning_retains_full_bct_age_window)
+{
+    Consensus::Params consensus;
+    BOOST_CHECK_EQUAL(GetMinimumBlocksToKeep(consensus), MIN_BLOCKS_TO_KEEP);
+
+    consensus.maza.enabled = true;
+    consensus.maza.hive_gate.bee_gestation_blocks = 720;
+    consensus.maza.hive_gate.bee_lifespan_blocks = 10080;
+    BOOST_CHECK_EQUAL(GetMinimumBlocksToKeep(consensus), 11088);
+
+    consensus.maza.hive_gate.bee_gestation_blocks = 40;
+    consensus.maza.hive_gate.bee_lifespan_blocks = 16128;
+    BOOST_CHECK_EQUAL(GetMinimumBlocksToKeep(consensus), 16456);
+
+    consensus.maza.hive_gate.bee_gestation_blocks = -1;
+    consensus.maza.hive_gate.bee_lifespan_blocks = -1;
+    BOOST_CHECK_EQUAL(GetMinimumBlocksToKeep(consensus), MIN_BLOCKS_TO_KEEP);
+}
+
 static void TestBlockSubsidyHalvings(const Consensus::Params& consensusParams)
 {
     int maxHalvings = 64;
@@ -95,6 +140,163 @@ BOOST_AUTO_TEST_CASE(maza_public_base_subsidy)
         // there is no defined legacy C++ output to compare at this height.
         check(drop + 64 * interval, COIN);
     }
+}
+
+BOOST_AUTO_TEST_CASE(block_subsidy_rejects_zero_halving_interval)
+{
+    Consensus::Params params;
+    params.nSubsidyHalvingInterval = 0;
+    BOOST_CHECK_EQUAL(GetBlockSubsidy(0, params), 0);
+    BOOST_CHECK_EQUAL(GetBlockSubsidy(100, params), 0);
+}
+
+BOOST_AUTO_TEST_CASE(maza_hive_reward_excludes_fees_from_bonus)
+{
+    const auto params = CChainParams::MazaPublic(ChainType::TESTNET);
+    const CAmount subsidy{GetBlockSubsidy(100, params->GetConsensus())};
+    const CAmount fees{1234};
+
+    BOOST_CHECK_EQUAL(GetMazaBlockReward(100, fees, params->GetConsensus(), true),
+                      subsidy + subsidy / 2 + fees);
+    BOOST_CHECK_EQUAL(GetMazaBlockReward(100, fees, params->GetConsensus(), false),
+                      subsidy + fees);
+
+    // Changing fees must move the reward one-for-one, never by 150% of the
+    // fee delta; the Hive increment is independent of fees.
+    const CAmount more_fees{98765};
+    BOOST_CHECK_EQUAL(
+        GetMazaBlockReward(100, more_fees, params->GetConsensus(), true) -
+            GetMazaBlockReward(100, fees, params->GetConsensus(), true),
+        more_fees - fees);
+    BOOST_CHECK_EQUAL(
+        GetMazaBlockReward(100, fees, params->GetConsensus(), true) -
+            GetMazaBlockReward(100, fees, params->GetConsensus(), false),
+        subsidy / 2);
+}
+
+BOOST_AUTO_TEST_CASE(maza_hive_honey_pot_uses_legacy_typical_spacing)
+{
+    const auto params = CChainParams::MazaPublic(ChainType::TESTNET);
+    const auto& consensus = params->GetConsensus();
+    const auto& hive = consensus.maza.hive_gate;
+    const CAmount reward{GetMazaBlockReward(100, 0, consensus, true)};
+    const CAmount expected{hive.bee_lifespan_blocks * reward / hive.hive_block_spacing_typical};
+
+    BOOST_CHECK_EQUAL(hive.hive_block_spacing_target, 2);
+    BOOST_CHECK_EQUAL(hive.hive_block_spacing_typical, 2);
+    BOOST_CHECK_GT(reward, 0);
+    BOOST_CHECK_EQUAL(expected, hive.bee_lifespan_blocks * reward / 2);
+}
+
+BOOST_AUTO_TEST_CASE(maza_hive_population_projection_fixture)
+{
+    const auto params = CChainParams::MazaPublic(ChainType::TESTNET);
+    const auto& hive = params->GetConsensus().maza.hive_gate;
+    const int bees{3};
+    const int bct_age{0};
+    const int window{hive.bee_gestation_blocks + hive.bee_lifespan_blocks};
+    std::vector<int> immature(window, 0), mature(window, 0);
+
+    for (int offset = 1; offset < window - bct_age; ++offset) {
+        const int projected_age{bct_age + offset};
+        if (projected_age < hive.bee_gestation_blocks) immature[offset] += bees;
+        else if (projected_age < window) mature[offset] += bees;
+    }
+
+    BOOST_CHECK_EQUAL(immature.at(1), bees);
+    BOOST_CHECK_EQUAL(immature.at(hive.bee_gestation_blocks - 1), bees);
+    BOOST_CHECK_EQUAL(mature.at(hive.bee_gestation_blocks), bees);
+    BOOST_CHECK_EQUAL(mature.at(window - 1), bees);
+}
+
+BOOST_AUTO_TEST_CASE(maza_hive_marker_requires_maza_consensus)
+{
+    const auto params = CChainParams::MazaPublic(ChainType::TESTNET);
+    CBlock block;
+    block.nNonce = params->GetConsensus().maza.hive_nonce_marker;
+    BOOST_CHECK(IsMazaHiveBlock(block, params->GetConsensus()));
+
+    auto upstream = CreateChainParams(*m_node.args, ChainType::TESTNET4);
+    block.nNonce = upstream->GetConsensus().maza.hive_nonce_marker;
+    BOOST_CHECK(!IsMazaHiveBlock(block, upstream->GetConsensus()));
+}
+
+BOOST_AUTO_TEST_CASE(maza_hive_coinbase_reward_gate_accepts_exact_and_rejects_excess)
+{
+    const auto params = CChainParams::MazaPublic(ChainType::TESTNET);
+    const int height{100};
+    const CAmount fees{1234};
+    const CAmount limit{GetMazaBlockReward(height, fees, params->GetConsensus(), true)};
+
+    BOOST_CHECK(IsMazaCoinbaseRewardValid(limit, height, fees, params->GetConsensus(), true));
+    BOOST_CHECK(!IsMazaCoinbaseRewardValid(limit + 1, height, fees, params->GetConsensus(), true));
+    BOOST_CHECK(IsMazaCoinbaseRewardValid(
+        GetMazaBlockReward(height, fees, params->GetConsensus(), false), height, fees,
+        params->GetConsensus(), false));
+    BOOST_CHECK(!IsMazaCoinbaseRewardValid(
+        GetMazaBlockReward(height, fees, params->GetConsensus(), false) + 1, height, fees,
+        params->GetConsensus(), false));
+    BOOST_CHECK(!IsMazaCoinbaseRewardValid(-1, height, fees, params->GetConsensus(), true));
+    BOOST_CHECK(!IsMazaCoinbaseRewardValid(0, height, -1, params->GetConsensus(), true));
+
+    // The shared production reward helper must also fail closed when called
+    // directly with an invalid aggregate fee total; this protects template
+    // and wallet callers from manufacturing an overflowed reward bound.
+    BOOST_CHECK_EQUAL(GetMazaBlockReward(height, -1, params->GetConsensus(), true), 0);
+    BOOST_CHECK_GT(GetMazaBlockReward(height, MAX_MONEY + 1, params->GetConsensus(), true), MAX_MONEY);
+    BOOST_CHECK_EQUAL(GetMazaBlockReward(height, params->GetConsensus().max_money + 1,
+                                         params->GetConsensus(), true), 0);
+
+    // The upstream 21M threshold is not Maza's consensus amount limit.
+    BOOST_CHECK(IsMazaCoinbaseRewardValid(MAX_MONEY + 1, height, MAX_MONEY,
+                                          params->GetConsensus(), true));
+    BOOST_CHECK(!IsMazaCoinbaseRewardValid(params->GetConsensus().max_money + 1, height,
+                                           params->GetConsensus().max_money,
+                                           params->GetConsensus(), true));
+
+    // ConnectBlock validates against the exact reward value it just computed;
+    // keep the production boundary fail-closed for exact, excess, and invalid
+    // reward values without recomputing consensus inputs in the gate.
+    BOOST_CHECK(IsMazaCoinbaseRewardValid(limit, limit));
+    BOOST_CHECK(!IsMazaCoinbaseRewardValid(limit + 1, limit));
+    BOOST_CHECK(!IsMazaCoinbaseRewardValid(MAX_MONEY + 1, limit));
+    BOOST_CHECK(!IsMazaCoinbaseRewardValid(0, 0));
+}
+
+BOOST_AUTO_TEST_CASE(maza_hive_reward_limit_may_exceed_money_range_due_to_fees)
+{
+    const auto params = CChainParams::MazaPublic(ChainType::TESTNET);
+    const auto& consensus{params->GetConsensus()};
+    const int height{100};
+    const CAmount fees{MAX_MONEY};
+    const CAmount subsidy{GetBlockSubsidy(height, consensus)};
+    const CAmount legacy_hive_limit{subsidy + subsidy / 2 + fees};
+    const CAmount legacy_pow_limit{subsidy + fees};
+
+    // Legacy ConnectBlock adds the validated fee total to the subsidy limit;
+    // the limit is not itself a transaction output and need not MoneyRange.
+    BOOST_CHECK_GT(legacy_hive_limit, MAX_MONEY);
+    BOOST_CHECK_GT(legacy_pow_limit, MAX_MONEY);
+    BOOST_CHECK_EQUAL(GetMazaBlockReward(height, fees, consensus, true), legacy_hive_limit);
+    BOOST_CHECK_EQUAL(GetMazaBlockReward(height, fees, consensus, false), legacy_pow_limit);
+    BOOST_CHECK(IsMazaCoinbaseRewardValid(MAX_MONEY, height, fees, consensus, true));
+    BOOST_CHECK(IsMazaCoinbaseRewardValid(MAX_MONEY, legacy_hive_limit));
+    BOOST_CHECK(IsMazaCoinbaseRewardValid(MAX_MONEY + 1, legacy_hive_limit));
+    BOOST_CHECK(!IsMazaCoinbaseRewardValid(consensus.max_money + 1, legacy_hive_limit));
+
+    // A Maza-valid fee total may exceed Bitcoin's upstream 21M cap. Its
+    // subsidy-plus-fees ceiling can exceed Maza's output limit, but the
+    // coinbase itself must remain within that limit.
+    BOOST_CHECK_EQUAL(consensus.max_money, maza::MAX_OUTPUT_TOTAL);
+    const CAmount maza_max_fee_limit{GetMazaBlockReward(height, consensus.max_money, consensus, true)};
+    BOOST_CHECK_EQUAL(maza_max_fee_limit, subsidy + subsidy / 2 + consensus.max_money);
+    BOOST_CHECK_GT(maza_max_fee_limit, consensus.max_money);
+    BOOST_CHECK(IsMazaCoinbaseRewardValid(consensus.max_money, height, consensus.max_money,
+                                          consensus, true));
+    BOOST_CHECK(!IsMazaCoinbaseRewardValid(consensus.max_money + 1, height, consensus.max_money,
+                                           consensus, true));
+    BOOST_CHECK(IsMazaCoinbaseRewardValid(consensus.max_money, maza_max_fee_limit));
+    BOOST_CHECK(!IsMazaCoinbaseRewardValid(consensus.max_money + 1, maza_max_fee_limit));
 }
 
 BOOST_AUTO_TEST_CASE(signet_parse_tests)

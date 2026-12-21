@@ -6,7 +6,10 @@
 
 #include <common/args.h>
 #include <consensus/amount.h>
+#include <consensus/maza_hive_bct_script.h>
+#include <deploymentstatus.h>
 #include <interfaces/chain.h>
+#include <kernel/chainparams.h>
 #include <interfaces/handler.h>
 #include <primitives/transaction.h>
 #include <rpc/server.h>
@@ -23,14 +26,17 @@
 #include <wallet/export.h>
 #include <wallet/feebumper.h>
 #include <wallet/fees.h>
+#include <wallet/hive_bct_cost.h>
 #include <wallet/load.h>
 #include <wallet/receive.h>
 #include <wallet/rpc/wallet.h>
 #include <wallet/spend.h>
 #include <wallet/wallet.h>
 #include <node/context.h>
+#include <validation.h>
 
 #include <memory>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -146,6 +152,8 @@ public:
     bool lock() override { return m_wallet->Lock(); }
     bool unlock(const SecureString& wallet_passphrase) override { return m_wallet->Unlock(wallet_passphrase); }
     bool isLocked() override { return m_wallet->IsLocked(); }
+    void setBeeKeeperEnabled(bool enabled) override { m_wallet->SetBeeKeeperEnabled(enabled); }
+    bool isBeeKeeperEnabled() override { return m_wallet->IsBeeKeeperEnabled(); }
     bool changeWalletPassphrase(const SecureString& old_wallet_passphrase,
         const SecureString& new_wallet_passphrase) override
     {
@@ -266,6 +274,87 @@ public:
     {
         LOCK(m_wallet->cs_wallet);
         return CreateTransaction(*m_wallet, recipients, change_pos, coin_control, sign);
+    }
+    util::Result<CTransactionRef> createHiveBct(int bee_count,
+        bool community_contribution,
+        const std::optional<CTxDestination>& honey_destination,
+        const std::optional<CTxDestination>& change_destination) override
+    {
+        if (bee_count <= 0) return util::Error{Untranslated("bee_count must be positive")};
+        if (!m_context.chain) return util::Error{Untranslated("Wallet chain context unavailable")};
+        auto* node_context{m_context.chain->context()};
+        if (!node_context || !node_context->chainman) {
+            return util::Error{Untranslated("Wallet node chain manager unavailable")};
+        }
+        ChainstateManager& chainman{*node_context->chainman};
+        const auto& consensus{chainman.GetConsensus()};
+        if (!consensus.maza.enabled) return util::Error{Untranslated("createbees is only available on Maza chains")};
+        const auto& hive{consensus.maza.hive_gate};
+        std::optional<int> height;
+        bool active{false};
+        {
+            LOCK(cs_main);
+            const auto* tip{chainman.ActiveChain().Tip()};
+            if (tip && tip->nHeight < std::numeric_limits<int>::max()) {
+                height = tip->nHeight + 1;
+                active = MazaCreateBeesAvailableAfter(tip, consensus, chainman.m_versionbitscache);
+            }
+        }
+        if (!height || !active) return util::Error{Untranslated("createbees is not available before Hive activation")};
+        if (*height <= 0) return util::Error{Untranslated("BCT cost is undefined at this height")};
+
+        LOCK(m_wallet->cs_wallet);
+        if (m_wallet->IsLocked()) return util::Error{Untranslated("Wallet is locked")};
+        CTxDestination honey;
+        if (honey_destination) {
+            honey = *honey_destination;
+        } else {
+            auto destination{m_wallet->GetNewDestination(OutputType::LEGACY, "Hivemined Honey")};
+            if (!destination) return util::Error{Untranslated("Wallet honey address unavailable")};
+            honey = *destination;
+        }
+        if (!IsValidDestination(honey) || !m_wallet->IsMine(honey)) {
+            return util::Error{Untranslated("honey destination must be spendable by this wallet")};
+        }
+        const auto honey_script{m_wallet->GetHivePayoutScript(honey)};
+        if (!honey_script) return util::Error{Untranslated("honey destination must be spendable by this wallet")};
+        CScript creation_script{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+        const auto bct_script{maza::BuildBctHoneyScript(creation_script, *honey_script)};
+        if (!bct_script) return util::Error{Untranslated("Configured BCT creation script is invalid")};
+        const auto cost_result{CalculateHiveBctCost(hive, *height, bee_count, community_contribution)};
+        if (!cost_result) return util::Error{util::ErrorString(cost_result)};
+        CScript donation_script{hive.donation_script.begin(), hive.donation_script.end()};
+        const auto outputs{BuildHiveBctConsensusOutputs(*cost_result, community_contribution,
+                                                        hive.contribution_factor, *bct_script, donation_script)};
+        if (!outputs) return util::Error{Untranslated("BCT output values or scripts are out of range")};
+        const auto required{HiveBctRequiredFunding(*cost_result, DEFAULT_TRANSACTION_MINFEE)};
+        if (!required) return util::Error{Untranslated("BCT cost plus fee is out of range")};
+        std::vector<CRecipient> recipients;
+        recipients.reserve(outputs->size());
+        for (const auto& output : *outputs) recipients.push_back({CNoDestination{}, output.value, false, output.script});
+        CCoinControl coin_control;
+        coin_control.m_feerate = CFeeRate{DEFAULT_TRANSACTION_MINFEE};
+        if (change_destination) {
+            if (!IsValidDestination(*change_destination) || !m_wallet->IsMine(*change_destination)) {
+                return util::Error{Untranslated("change destination must be spendable by this wallet")};
+            }
+            coin_control.destChange = *change_destination;
+        }
+        const auto created{CreateTransaction(*m_wallet, recipients, HiveBctChangePosition(community_contribution),
+                                             coin_control, /*sign=*/true)};
+        if (!created) return util::Error{util::ErrorString(created)};
+        std::optional<CScript> expected_change;
+        if (change_destination) expected_change = GetScriptForDestination(*change_destination);
+        if (!HiveBctTransactionLayoutMatches(created->tx->vout, *bct_script,
+                                             outputs->front().value, community_contribution,
+                                             donation_script,
+                                             community_contribution ? outputs->at(HIVE_CONTRIBUTION_OUTPUT_INDEX).value : 0,
+                                             expected_change)) {
+            return util::Error{Untranslated("createbees produced an invalid BCT output layout")};
+        }
+        m_wallet->CommitTransaction(created->tx, /*replaces_txid=*/std::nullopt,
+                                    /*comment=*/std::nullopt, /*comment_to=*/std::nullopt, {});
+        return created->tx;
     }
     void commitTransaction(CTransactionRef tx, const std::vector<std::string>& messages) override
     {

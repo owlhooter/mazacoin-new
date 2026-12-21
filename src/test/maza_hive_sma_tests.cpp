@@ -113,7 +113,7 @@ int main()
     mixed.Hive(17, 0x01070000);
     mixed.blocks[11].nVersion = 0x20000000; // The PoW LWMA cutoff is not the Hive cutoff.
     mixed.blocks[17].nTime = 1; // ACTIVE does not compare a sample's raw time.
-    check("deployment boundary, mixed history, round before scaling", 0x01050000, &mixed.blocks[17], 11);
+    check("candidate SMA target, not preceding block nBits", 0x01050000, &mixed.blocks[17], 11);
     check("trailing PoW counts in spacing", 0x01060000, &mixed.blocks[18], 11);
     check("do not cross LOCKED_IN parent", LIMIT_BITS, &mixed.blocks[16], 11);
     check("cap after scaling", 0x01040000, &mixed.blocks[17], 11, 3, 2, arith_uint256{4});
@@ -135,6 +135,8 @@ int main()
     check("36 Hive samples and uint256 wrap", 0x2001c71b, &wide.blocks[83], 11, 36);
 #ifndef MAZA_HIVE_LEGACY_ORACLE
     check("empty offline history", LIMIT_BITS, nullptr, -1);
+    check("zero window fails closed", LIMIT_BITS, &mixed.blocks[17], 11, 0, 2);
+    check("zero spacing fails closed", LIMIT_BITS, &mixed.blocks[17], 11, 3, 0);
 #endif
     return failed != 0;
 }

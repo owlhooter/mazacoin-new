@@ -48,6 +48,7 @@ struct CBlockTemplate;
 }
 
 #include <atomic>
+#include <mutex>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -165,18 +166,21 @@ inline constexpr uint64_t KNOWN_WALLET_FLAGS =
     |   WALLET_FLAG_BLANK_WALLET
     |   WALLET_FLAG_KEY_ORIGIN_METADATA
     |   WALLET_FLAG_LAST_HARDENED_XPUB_CACHED
+    |   WALLET_FLAG_BEEKEEPER_DISABLED
     |   WALLET_FLAG_DISABLE_PRIVATE_KEYS
     |   WALLET_FLAG_DESCRIPTORS
     |   WALLET_FLAG_EXTERNAL_SIGNER;
 
 inline constexpr uint64_t MUTABLE_WALLET_FLAGS =
-        WALLET_FLAG_AVOID_REUSE;
+        WALLET_FLAG_AVOID_REUSE
+    |   WALLET_FLAG_BEEKEEPER_DISABLED;
 
 static const std::map<WalletFlags, std::string> WALLET_FLAG_TO_STRING{
     {WALLET_FLAG_AVOID_REUSE, "avoid_reuse"},
     {WALLET_FLAG_BLANK_WALLET, "blank"},
     {WALLET_FLAG_KEY_ORIGIN_METADATA, "key_origin_metadata"},
     {WALLET_FLAG_LAST_HARDENED_XPUB_CACHED, "last_hardened_xpub_cached"},
+    {WALLET_FLAG_BEEKEEPER_DISABLED, "beekeeper_disabled"},
     {WALLET_FLAG_DISABLE_PRIVATE_KEYS, "disable_private_keys"},
     {WALLET_FLAG_DESCRIPTORS, "descriptor_wallet"},
     {WALLET_FLAG_EXTERNAL_SIGNER, "external_signer"}
@@ -187,6 +191,7 @@ static const std::map<std::string, WalletFlags> STRING_TO_WALLET_FLAG{
     {WALLET_FLAG_TO_STRING.at(WALLET_FLAG_BLANK_WALLET), WALLET_FLAG_BLANK_WALLET},
     {WALLET_FLAG_TO_STRING.at(WALLET_FLAG_KEY_ORIGIN_METADATA), WALLET_FLAG_KEY_ORIGIN_METADATA},
     {WALLET_FLAG_TO_STRING.at(WALLET_FLAG_LAST_HARDENED_XPUB_CACHED), WALLET_FLAG_LAST_HARDENED_XPUB_CACHED},
+    {WALLET_FLAG_TO_STRING.at(WALLET_FLAG_BEEKEEPER_DISABLED), WALLET_FLAG_BEEKEEPER_DISABLED},
     {WALLET_FLAG_TO_STRING.at(WALLET_FLAG_DISABLE_PRIVATE_KEYS), WALLET_FLAG_DISABLE_PRIVATE_KEYS},
     {WALLET_FLAG_TO_STRING.at(WALLET_FLAG_DESCRIPTORS), WALLET_FLAG_DESCRIPTORS},
     {WALLET_FLAG_TO_STRING.at(WALLET_FLAG_EXTERNAL_SIGNER), WALLET_FLAG_EXTERNAL_SIGNER}
@@ -472,6 +477,17 @@ private:
 public:
     /** Wake the wallet-owned BeeKeeper once for each distinct active tip. */
     maza::BeeKeeperWakeState::GateResult WakeBeeKeeperForTip();
+    void SetBeeKeeperEnabled(bool enabled);
+    bool IsBeeKeeperEnabled() const { return m_beekeeper_enabled.load(std::memory_order_relaxed); }
+
+    struct BeeKeeperBct {
+        CTxDestination honey_destination;
+        uint32_t bct_height{0};
+        bool community_contribution{false};
+        std::string bct_txid;
+        uint32_t window_offset{0};
+        uint32_t window_count{0};
+    };
 
     struct BeeKeeperAttempt {
         CTxDestination honey_destination;
@@ -481,6 +497,9 @@ public:
         uint32_t window_offset{0};
         uint32_t window_count{0};
         std::string deterministic_challenge;
+        std::string tip_hash;
+        //! All mature wallet-owned BCT windows in canonical txid scan order.
+        std::vector<BeeKeeperBct> eligible_bcts;
     };
 
     /** Install the node-owned continuation for a ready BeeKeeper wake. */
@@ -551,6 +570,9 @@ public:
 
     /** Tip-driven state for the wallet-owned BeeKeeper worker. */
     maza::BeeKeeperWakeState m_beekeeper_wake_state;
+    mutable std::mutex m_beekeeper_state_mutex;
+    /** User-controlled mining gate; active solver callbacks observe it for cancellation. */
+    std::atomic<bool> m_beekeeper_enabled{true};
 
     //! Node-owned continuation invoked after wallet binding and gate checks.
     std::function<void(const BeeKeeperAttempt&)> m_beekeeper_wake_callback;

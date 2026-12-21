@@ -375,6 +375,8 @@ void BlockManager::FindFilesToPrune(
     }
 
     const auto [min_block_to_prune, last_block_can_prune] = chain.GetPruneRange(last_prune);
+    const int retention_limit{std::max(
+        0, chain.m_chain.Height() - GetMinimumBlocksToKeep(chainman.GetConsensus()))};
 
     uint64_t nCurrentUsage = CalculateCurrentUsage();
     // We don't check to prune until after we've allocated new space for files
@@ -421,6 +423,14 @@ void BlockManager::FindFilesToPrune(
             nCurrentUsage -= nBytesToPrune;
             count++;
         }
+    }
+
+    if (MazaPruneTargetBlockedByRetention(chainman.GetConsensus().maza.enabled, nCurrentUsage,
+                                          target, last_prune, retention_limit,
+                                          last_block_can_prune)) {
+        LogInfo("Maza Hive retention floor prevents reaching prune target: target=%dMiB actual=%dMiB retain=%d blocks\n",
+                target / 1_MiB, nCurrentUsage / 1_MiB,
+                GetMinimumBlocksToKeep(chainman.GetConsensus()));
     }
 
     LogDebug(BCLog::PRUNE, "[%s] target=%dMiB actual=%dMiB diff=%dMiB min_height=%d max_prune_height=%d removed %d blk/rev pairs\n",

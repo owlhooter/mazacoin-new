@@ -74,6 +74,23 @@ int main()
         check("failed terminal despite signaling", 5 * w, {FAILED, 2 * w});
         std::fill_n(headers.begin(), w, ReplayHeader{v.timeout, v.bit});
         check("first boundary at timeout goes directly to failed", w, {FAILED, w});
+
+        // The live replay path is incremental; compare it with the bounded
+        // historical replay at every boundary so cursor state cannot drift
+        // from the pinned legacy result.
+        ReplayVersionBitsCursor cursor{v.network};
+        for (std::size_t height = 0; height < headers.size(); ++height) {
+            cursor.Append(headers[height]);
+            ++checks;
+            const auto batch{ReplayVersionBits(std::span{headers}.first(height + 1), v.network, v.deployment)};
+            const auto incremental{cursor.Next(v.deployment)};
+            if (incremental != batch) {
+                ++failures;
+                std::fprintf(stderr, "%s / cursor height %zu: got (%d, %zu), want (%d, %zu)\n", v.name,
+                             height + 1, int(incremental.state), incremental.since_height,
+                             int(batch.state), batch.since_height);
+            }
+        }
     }
     std::printf("%u/%u historical versionbits checks passed\n", checks - failures, checks);
     return failures != 0;

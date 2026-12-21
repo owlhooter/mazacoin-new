@@ -39,6 +39,9 @@ constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_
 
 enum DeploymentPos : uint16_t {
     DEPLOYMENT_TESTDUMMY,
+    DEPLOYMENT_MAZA_CSV,
+    DEPLOYMENT_MAZA_SEGWIT,
+    DEPLOYMENT_MAZA_MINOTAURX,
     // NOTE: Also add new deployments to VersionBitsDeploymentInfo in deploymentinfo.cpp
     // Removing an entry may require bumping MinBIP9WarningHeight.
     MAX_VERSION_BITS_DEPLOYMENTS
@@ -88,6 +91,24 @@ struct BIP9Deployment {
  * Parameters that influence chain consensus.
  */
 struct Params {
+    Params()
+    {
+        // Keep the Maza-only deployment slots inert and well-formed on
+        // upstream parameter sets.  Their public Maza constructors replace
+        // these defaults with the legacy schedule; leaving the slots at the
+        // generic bit-28 default collides with TESTDUMMY and fails versionbits
+        // validation before any deployment can be evaluated.
+        constexpr std::array<int, 3> maza_bits{3, 4, 5};
+        for (std::size_t i = 0; i < maza_bits.size(); ++i) {
+            auto& deployment = vDeployments[static_cast<std::size_t>(DEPLOYMENT_MAZA_CSV) + i];
+            deployment.bit = maza_bits[i];
+            deployment.nStartTime = BIP9Deployment::NEVER_ACTIVE;
+            deployment.nTimeout = BIP9Deployment::NO_TIMEOUT;
+            deployment.period = 2016;
+            deployment.threshold = 1916;
+        }
+    }
+
     uint256 hashGenesisBlock;
     int nSubsidyHalvingInterval;
     /** Maza's initial 5000-to-1000 subsidy reduction; unset for Bitcoin rules. */
@@ -150,6 +171,8 @@ struct Params {
             uint256 hive_sma_pow_limit;
             uint32_t hive_sma_window{0};
             uint32_t hive_sma_spacing{0};
+            int hive_block_spacing_target{0};
+            int hive_block_spacing_typical{0};
         } hive_gate;
     } maza;
     /**

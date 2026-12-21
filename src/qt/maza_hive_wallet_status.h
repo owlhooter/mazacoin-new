@@ -19,10 +19,11 @@ struct HiveWalletStatus {
     int expired{0};
 };
 
-inline std::string_view BeeKeeperAvailability(bool wallet_locked)
+inline std::string_view BeeKeeperAvailability(bool wallet_locked, bool enabled)
 {
-    return wallet_locked ? "locked; unlock the wallet to allow Hive attempts"
-                         : "available; attempts wake automatically on validated tip changes";
+    if (wallet_locked) return "locked; unlock the wallet to allow Hive attempts";
+    return enabled ? "enabled; attempts wake automatically on validated tip changes"
+                   : "disabled by wallet owner";
 }
 
 inline bool IsWalletBct(const interfaces::WalletTx& wallet_tx, const CScript& creation_script)

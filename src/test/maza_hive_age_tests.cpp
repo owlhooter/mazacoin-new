@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <iostream>
+#include <limits>
 
 int main()
 {
@@ -16,6 +17,27 @@ int main()
         bool expected;
     };
     using namespace maza;
+    constexpr BeeAgeLimits extreme_limits{std::numeric_limits<int>::max(),
+                                          std::numeric_limits<int>::max()};
+    if (MaxBeeAgeDepth(extreme_limits) != int64_t{std::numeric_limits<int>::max()} * 2 ||
+        !CheckBeeCreationAge(std::numeric_limits<int>::max(), 0, 0, extreme_limits)) {
+        std::cerr << "Bee age depth sum overflowed int before widening\n";
+        return 1;
+    }
+    if (IsValidBeeAgeLimits({-1, 10}) || IsValidBeeAgeLimits({10, -1}) ||
+        CheckBeeCreationAge(5, 0, 0, {-1, 10}) ||
+        CheckBeeCreationAge(5, 0, 0, {0, -1})) {
+        std::cerr << "Negative Hive age parameters did not fail closed\n";
+        return 1;
+    }
+    // Keep subtraction in the widened domain at the signed-height boundary.
+    // A wrapped candidate depth could otherwise appear mature on malformed
+    // block-index input even though normal chain heights are nonnegative.
+    if (CheckBeeCreationAge(std::numeric_limits<int>::min(), found, found,
+                            TESTNET_BEE_AGE)) {
+        std::cerr << "Extreme negative candidate height passed Hive maturity\n";
+        return 1;
+    }
     constexpr Case cases[]{
         {MAIN_BEE_AGE, 719, found, false}, {MAIN_BEE_AGE, 720, found, true},
         {MAIN_BEE_AGE, 721, found, true}, {MAIN_BEE_AGE, 10799, found, true},

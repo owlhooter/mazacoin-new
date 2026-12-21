@@ -12,6 +12,7 @@
 #include <checkqueue.h>
 #include <coins.h>
 #include <consensus/amount.h>
+#include <consensus/maza_hive_block_gate.h>
 #include <cuckoocache.h>
 #include <deploymentstatus.h>
 #include <kernel/chain.h>
@@ -74,6 +75,8 @@ class SignalInterrupt;
 
 /** Block files containing a block-height within MIN_BLOCKS_TO_KEEP of ActiveChain().Tip() will not be pruned. */
 inline constexpr unsigned int MIN_BLOCKS_TO_KEEP = 288;
+/** Minimum block history required for pruning; Maza adds the full BCT age window. */
+int GetMinimumBlocksToKeep(const Consensus::Params& consensus);
 inline constexpr signed int DEFAULT_CHECKBLOCKS = 6;
 inline constexpr int DEFAULT_CHECKLEVEL{3};
 // Require that user allocate at least 550 MiB for block & undo files (blk???.dat and rev???.dat)
@@ -103,11 +106,24 @@ enum class SynchronizationState {
 extern const std::vector<std::string> CHECKLEVEL_DOC;
 
 CAmount GetBlockSubsidy(int nHeight, const Consensus::Params& consensusParams);
+CAmount GetMazaBlockReward(int nHeight, CAmount fees, const Consensus::Params& consensusParams, bool hive_bonus);
+int64_t GetMazaFutureTimeLimitSeconds(const CChainParams& chainparams, bool minotaurx_active);
+bool IsMazaFutureBlockTimeAllowed(const CChainParams& chainparams, int64_t block_time,
+                                  int64_t now_seconds, bool minotaurx_active);
+maza::HiveProofNetwork GetMazaHiveProofNetwork(ChainType chain_type);
+bool IsMazaHiveBlock(const CBlock& block, const Consensus::Params& consensusParams);
+bool IsMazaCoinbaseRewardValid(CAmount coinbase_value, int nHeight, CAmount fees,
+                               const Consensus::Params& consensusParams, bool hive_bonus);
+bool IsMazaCoinbaseRewardValid(CAmount coinbase_value, CAmount block_reward);
 
 bool FatalError(kernel::Notifications& notifications, BlockValidationState& state, const bilingual_str& message);
 
 /** Prune block files up to a given height */
 void PruneBlockFilesManual(Chainstate& active_chainstate, int nManualPruneHeight);
+
+/** Read a block for the live Hive BCT lookup, preserving pruned versus unreadable status. */
+maza::DiskBlock ReadLiveHiveBctBlock(const node::BlockManager& blockman, const CBlockIndex& index,
+                                    const uint256& txid);
 
 /**
 * Validation result for a transaction evaluated by MemPoolAccept (single or package).
@@ -421,6 +437,10 @@ bool IsBlockMutated(const CBlock& block, bool check_witness_root);
 
 /** Return the sum of the claimed work on a given set of headers. No verification of PoW is done. */
 arith_uint256 CalculateClaimedHeadersWork(std::span<const CBlockHeader> headers);
+/** Calculate claimed work with Maza branch context for an untrusted header chain. */
+arith_uint256 CalculateClaimedHeadersWork(std::span<const CBlockHeader> headers,
+                                          const CBlockIndex& chain_start,
+                                          const Consensus::Params& consensus_params);
 
 enum class VerifyDBResult {
     SUCCESS,
@@ -1423,5 +1443,9 @@ bool IsBIP30Unspendable(const uint256& block_hash, int block_height);
 
 // Returns the script flags which should be checked for a given block
 script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const ChainstateManager& chainman);
+script_verify_flags GetBlockScriptFlagsForDeployments(const CBlockIndex& block_index,
+                                                       const Consensus::Params& consensusparams,
+                                                       bool dersig_active, bool cltv_active,
+                                                       bool csv_active, bool segwit_active);
 
 #endif // BITCOIN_VALIDATION_H

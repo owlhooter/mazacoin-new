@@ -27,6 +27,13 @@ namespace maza {
 
 enum class Binding { ACCEPT, NO_DESTINATION, NOT_KEY_ID, RECOVERY_FAILED, KEY_MISMATCH };
 
+inline bool IsLegacyHiveKeyDestination(const CTxDestination& destination)
+{
+    // Pinned Maza 0.16.4 CheckHiveProof accepts only CKeyID destinations;
+    // witness, script-hash and other destination forms are not equivalent.
+    return std::holds_alternative<PKHash>(destination);
+}
+
 inline uint256 ChallengeHash(const std::string& challenge)
 {
     HashWriter writer;
@@ -75,20 +82,16 @@ inline bool MatchesBctHoney(const CScript& payout, const CScript& bct, const CSc
     const auto honey = BctHoneyScript(bct, creation);
     if (!honey) return false;
     const CScript honey_script{honey->begin(), honey->end()};
+    std::optional<CKeyID> payout_key, bct_key;
+    if (PayoutKey(payout, payout_key) != Binding::ACCEPT ||
+        PayoutKey(honey_script, bct_key) != Binding::ACCEPT) return false;
     // The legacy BCT contract binds the exact P2PKH script embedded in the
-    // envelope.  Check the canonical bytes first; destination decoding is only
-    // a compatibility fallback for equivalent script representations accepted
-    // by the legacy wallet.  Comparing decoded destinations alone can hide a
-    // malformed envelope and, more importantly, loses the persisted script
-    // binding at the live consensus boundary.
+    // envelope. Check canonical bytes after enforcing the legacy CKeyID class;
+    // destination decoding is only a compatibility fallback for equivalent
+    // key scripts such as bare P2PK. Unsupported scripts must not pass merely
+    // because the same non-key script appears on both sides.
     if (payout == honey_script) return true;
-    CTxDestination payout_destination, bct_destination;
-    if (!ExtractDestination(payout, payout_destination) ||
-        !ExtractDestination(honey_script, bct_destination) ||
-        !IsValidDestination(payout_destination) || !IsValidDestination(bct_destination)) {
-        return false;
-    }
-    return payout_destination == bct_destination;
+    return payout_key == bct_key;
 }
 
 } // namespace maza

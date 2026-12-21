@@ -19,8 +19,19 @@ HeadersSyncState::HeadersSyncState(NodeId id,
                                    const HeadersSyncParams& params,
                                    const CBlockIndex& chain_start,
                                    const arith_uint256& minimum_required_work)
-    : m_commit_offset((assert(params.commitment_period > 0), // HeadersSyncParams field must be initialized to non-zero.
-                       FastRandomContext().randrange(params.commitment_period))),
+    : HeadersSyncState{id, consensus_params, params, chain_start, minimum_required_work,
+                       (assert(params.commitment_period > 0),
+                        FastRandomContext().randrange(params.commitment_period))}
+{
+}
+
+HeadersSyncState::HeadersSyncState(NodeId id,
+                                   const Consensus::Params& consensus_params,
+                                   const HeadersSyncParams& params,
+                                   const CBlockIndex& chain_start,
+                                   const arith_uint256& minimum_required_work,
+                                   size_t commitment_offset)
+    : m_commit_offset{commitment_offset},
       m_id(id),
       m_consensus_params(consensus_params),
       m_params(params),
@@ -30,6 +41,15 @@ HeadersSyncState::HeadersSyncState(NodeId id,
       m_last_header_received(m_chain_start.GetBlockHeader()),
       m_current_height(chain_start.nHeight)
 {
+    assert(params.commitment_period > 0); // HeadersSyncParams field must be initialized to non-zero.
+    assert(commitment_offset < params.commitment_period);
+    if (m_consensus_params.maza.enabled) {
+        const auto& p{m_consensus_params.maza};
+        m_presync_weighted_work.emplace(m_chain_start,
+            maza::HiveChainworkParams{p.hive_nonce_marker, p.min_hive_weight,
+                p.max_hive_weight, p.max_pow_weight, p.max_hive_difficulty,
+                p.pow_split1, p.pow_split2}, m_consensus_params);
+    }
     // Estimate the number of blocks that could possibly exist on the peer's
     // chain *right now* using 6 blocks/second (fastest blockrate given the MTP
     // rule) times the number of seconds from the last allowed block until
@@ -176,6 +196,13 @@ bool HeadersSyncState::ValidateAndStoreHeadersCommitments(std::span<const CBlock
         m_redownload_buffer_first_prev_hash = m_chain_start.GetBlockHash();
         m_redownload_buffer_last_hash = m_chain_start.GetBlockHash();
         m_redownload_chain_work = m_chain_start.nChainWork;
+        if (m_consensus_params.maza.enabled) {
+            const auto& p{m_consensus_params.maza};
+            m_redownload_weighted_work.emplace(m_chain_start,
+                maza::HiveChainworkParams{p.hive_nonce_marker, p.min_hive_weight,
+                    p.max_hive_weight, p.max_pow_weight, p.max_hive_difficulty,
+                    p.pow_split1, p.pow_split2}, m_consensus_params);
+        }
         m_download_state = State::REDOWNLOAD;
         LogDebug(BCLog::NET, "Initial headers sync transition with peer=%d: reached sufficient work at height=%i, redownloading from height=%i\n", m_id, m_current_height, m_redownload_buffer_last_height);
     }
@@ -213,7 +240,14 @@ bool HeadersSyncState::ValidateAndProcessSingleHeader(const CBlockHeader& curren
         }
     }
 
-    m_current_chain_work += GetBlockProof(current);
+    const auto block_work{m_presync_weighted_work
+        ? m_presync_weighted_work->AddHeader(current, next_height)
+        : std::optional<arith_uint256>{GetBlockProof(current)}};
+    if (!block_work) {
+        LogDebug(BCLog::NET, "Initial headers sync aborted with peer=%d: missing Maza chainwork history at height=%i (presync phase)\n", m_id, next_height);
+        return false;
+    }
+    m_current_chain_work += *block_work;
     m_last_header_received = current;
     m_current_height = next_height;
 
@@ -248,8 +282,15 @@ bool HeadersSyncState::ValidateAndStoreRedownloadedHeader(const CBlockHeader& he
         return false;
     }
 
-    // Track work on the redownloaded chain
-    m_redownload_chain_work += GetBlockProof(header);
+    // Track the same consensus-weighted work during redownload as in presync.
+    const auto block_work{m_redownload_weighted_work
+        ? m_redownload_weighted_work->AddHeader(header, next_height)
+        : std::optional<arith_uint256>{GetBlockProof(header)}};
+    if (!block_work) {
+        LogDebug(BCLog::NET, "Initial headers sync aborted with peer=%d: missing Maza chainwork history at height=%i (redownload phase)\n", m_id, next_height);
+        return false;
+    }
+    m_redownload_chain_work += *block_work;
 
     if (m_redownload_chain_work >= m_minimum_required_work) {
         m_process_all_remaining_headers = true;

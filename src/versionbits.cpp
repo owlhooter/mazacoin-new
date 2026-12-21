@@ -41,6 +41,14 @@ ThresholdState AbstractThresholdConditionChecker::GetStateFor(const CBlockIndex*
         return ThresholdState::FAILED;
     }
 
+    // A malformed deployment period must not reach the height modulo below.
+    // Treat it as not yet active until the chain parameters are corrected;
+    // this is fail-closed and preserves consensus rather than accepting a
+    // deployment through an invalid configuration.
+    if (nPeriod <= 0 || nThreshold <= 0 || nThreshold > nPeriod) {
+        return ThresholdState::DEFINED;
+    }
+
     // A block's state is always the same as that of the first of its period, so it is computed based on a pindexPrev whose height equals a multiple of nPeriod - 1.
     if (pindexPrev != nullptr) {
         pindexPrev = pindexPrev->GetAncestor(pindexPrev->nHeight - ((pindexPrev->nHeight + 1) % nPeriod));
@@ -124,6 +132,10 @@ BIP9Stats AbstractThresholdConditionChecker::GetStateStatisticsFor(const CBlockI
     stats.threshold = Threshold();
 
     if (pindex == nullptr) return stats;
+    // Keep malformed Maza deployment parameters fail-closed here as well as
+    // in GetStateFor.  The statistics path otherwise divides by a zero period
+    // before the state checker can reject the configuration.
+    if (stats.period <= 0 || stats.threshold == 0 || stats.threshold > stats.period) return stats;
 
     // Find how many blocks are in the current period
     int blocks_in_period = 1 + (pindex->nHeight % stats.period);

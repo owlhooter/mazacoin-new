@@ -72,7 +72,12 @@ enum class HiveGateStatus {
     WRONG_BCT_HONEY,
     BAD_BEE_AGE,
     BAD_BEE_COUNT,
+    HIVE_DISABLED,
 };
+
+// Hive proof payout is distinct from the BCT creation output; keep the legacy
+// coinbase layout explicit so BCT_OUTPUT_INDEX cannot be applied here.
+inline constexpr unsigned HIVE_PAYOUT_OUTPUT_INDEX{1};
 
 // Trusted fixture inputs: hive_active, first_active_parent_height and the
 // whole sma block come from the caller's independently replayed deployment
@@ -103,12 +108,22 @@ inline HiveGateResult CheckArchivedHiveGate(const CBlock& block, const CBlockInd
     Assert(!block.vtx.empty());
     assert(parent.nHeight == lookup_parent.height);
     const int height{parent.nHeight + 1};
+    if (!params.hive_active) return {HiveGateStatus::HIVE_DISABLED};
     if (block.hashPrevBlock != parent.GetBlockHash()) return {HiveGateStatus::WRONG_PREVIOUS_BLOCK};
+    // The BCT envelope is a consensus discriminator, not an optional wallet
+    // hint.  A missing creation script must fail closed before any lookup can
+    // treat output zero as a candidate BCT.
+    if (params.creation.empty()) return {HiveGateStatus::NO_PROOF};
 
     const auto& coinbase{*Assert(block.vtx.front())};
     const auto proof{DecodeHiveCoinbase(coinbase, static_cast<uint32_t>(height), params.network)};
     if (!proof) return {HiveGateStatus::NO_PROOF};
-    if (!HiveStreakAllowsChild(parent, params.hive_active)) return {HiveGateStatus::STREAK_REJECTED};
+    // The proof decoder validates the proof payload, but the payout is a
+    // separate consensus output.  Reject a truncated coinbase before any
+    // indexed access below rather than allowing malformed input to abort.
+    if (coinbase.vout.size() < 2) return {HiveGateStatus::NO_PROOF};
+    if (coinbase.vout[HIVE_PAYOUT_OUTPUT_INDEX].scriptPubKey.empty()) return {HiveGateStatus::NO_PROOF};
+    if (!HiveStreakAllowsChild(parent, true)) return {HiveGateStatus::STREAK_REJECTED};
     // Legacy rejects Hivemined blocks that contain follower bee-creation
     // transactions: it classifies each follower's first output against the
     // creation script (pinned pow.cpp "Hivemined block contains BCTs").
@@ -128,13 +143,13 @@ inline HiveGateResult CheckArchivedHiveGate(const CBlock& block, const CBlockInd
     }
 
     const std::vector<unsigned char> signature{proof->compact_signature.begin(), proof->compact_signature.end()};
-    if (CheckBinding(coinbase.vout[1].scriptPubKey, ChallengeHash(*challenge), signature) != Binding::ACCEPT) {
+    if (CheckBinding(coinbase.vout[HIVE_PAYOUT_OUTPUT_INDEX].scriptPubKey, ChallengeHash(*challenge), signature) != Binding::ACCEPT) {
         return {HiveGateStatus::BAD_SIGNATURE};
     }
 
-    // A proof below the canonical boundary is not hex-checked by the decoder;
-    // fail closed instead of aborting on an unparseable claimed transaction.
-    const auto claimed_txid{uint256::FromHex(proof->bct_txid_text)};
+    // Before the canonical-txid fork, preserve legacy SetHex parsing; at and
+    // after the fork, accept only the canonical lowercase encoding.
+    const auto claimed_txid{ParseHiveBctTxid(proof->bct_txid_text, static_cast<uint32_t>(height), params.network)};
     if (!claimed_txid) return {HiveGateStatus::NO_PROOF};
     const BctRequest request{*claimed_txid, proof->claimed_bct_height, proof->community_contribution,
                              params.donation, params.contribution_factor, params.creation};
@@ -151,7 +166,7 @@ inline HiveGateResult CheckArchivedHiveGate(const CBlock& block, const CBlockInd
     }
 
     const auto& bct{*found.bct};
-    if (!MatchesBctHoney(coinbase.vout[1].scriptPubKey, bct.script, params.creation)) {
+    if (!MatchesBctHoney(coinbase.vout[HIVE_PAYOUT_OUTPUT_INDEX].scriptPubKey, bct.script, params.creation)) {
         return {HiveGateStatus::WRONG_BCT_HONEY, found.deep_drill};
     }
     if (!maza::CheckBeeCreationAge(height, proof->claimed_bct_height, bct.height, params.age)) {

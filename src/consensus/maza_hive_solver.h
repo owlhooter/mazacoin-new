@@ -5,6 +5,7 @@
 #include <consensus/maza_hive_bee_selection.h>
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -47,7 +48,11 @@ inline std::optional<HiveSolution> SolveHiveBees(const std::string& challenge,
         // so a window touching the top of the index space cannot wrap before
         // the comparison, and truncate only when hashing (bee nonces are
         // uint32 on the wire).
-        const uint64_t end{uint64_t{bin.offset} + bin.count};
+        // The legacy bee index is a uint32_t.  A range reaching UINT32_MAX
+        // is inclusive of that final bee but must never wrap and probe index 0.
+        const uint64_t end{std::min<uint64_t>(
+            uint64_t{std::numeric_limits<uint32_t>::max()} + 1,
+            uint64_t{bin.offset} + bin.count)};
         for (uint64_t bee = bin.offset; bee < end; ++bee) {
             if (BeeSelectionPass(BeeSelectionHash(challenge, bin.txid_text, uint32_t(bee)), bee_target_bits)) {
                 return HiveSolution{i, bin.txid_text, uint32_t(bee)};

@@ -43,6 +43,29 @@ int main()
         fields.bct_txid_text, std::span<const unsigned char>(fields.compact_signature.data(), 64)));
     check("encoder output decodes to the original proof", encoded &&
         DecodeHiveProofScript(*encoded, /*candidate_height=*/900000, HiveProofNetwork::TESTNET) == fields);
+    check("wallet honey lookup returns embedded BCT id", encoded &&
+        DecodeHiveProofScript(*encoded, /*candidate_height=*/900000, HiveProofNetwork::TESTNET)->bct_txid_text == id);
+    const std::string zero_prefixed_id{"0" + std::string(63, '1')};
+    const auto zero_prefixed_hash{uint256::FromHex(zero_prefixed_id)};
+    check("legacy pre-fork SetHex keeps leading-space encoding of a zero-prefixed txid",
+          zero_prefixed_hash && ParseHiveBctTxid(" " + zero_prefixed_id.substr(1),
+              4519999, MAINNET) == zero_prefixed_hash);
+    const std::string two_zero_prefixed_id{"00" + std::string(62, '1')};
+    const auto two_zero_prefixed_hash{uint256::FromHex(two_zero_prefixed_id)};
+    check("legacy pre-fork SetHex keeps 0x-prefixed txid encoding",
+          two_zero_prefixed_hash && ParseHiveBctTxid("0x" + two_zero_prefixed_id.substr(2),
+              4519999, MAINNET) == two_zero_prefixed_hash);
+    check("canonical txid gate rejects legacy alternate encoding",
+          !ParseHiveBctTxid(" " + zero_prefixed_id.substr(1), 4520000, MAINNET));
+    check("testnet keeps the legacy alias immediately before its fork",
+          ParseHiveBctTxid(" " + zero_prefixed_id.substr(1), 886289, TESTNET) == zero_prefixed_hash);
+    check("testnet rejects the legacy alias at its exact fork height",
+          !ParseHiveBctTxid(" " + zero_prefixed_id.substr(1), 886290, TESTNET));
+    check("testnet accepts canonical txid at its exact fork height",
+          ParseHiveBctTxid(zero_prefixed_id, 886290, TESTNET) == zero_prefixed_hash);
+    check("regtest requires canonical txid from genesis height zero",
+          !ParseHiveBctTxid(" " + zero_prefixed_id.substr(1), 0, REGTEST) &&
+          ParseHiveBctTxid(zero_prefixed_id, 0, REGTEST) == zero_prefixed_hash);
     auto bad_id = fields;
     bad_id.bct_txid_text[0] = 'A';
     check("encoder rejects noncanonical txid", !EncodeHiveProofScript(bad_id));

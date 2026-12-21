@@ -36,6 +36,17 @@
 
 using namespace util::hex_literals;
 
+static HeadersSyncParams MazaHeadersSyncParams()
+{
+    // The Maza public and regtest chains share this non-zero anti-DoS guard.
+    // Keep it in one constructor so a future chain-parameter edit cannot
+    // silently make one Maza network use upstream or stale values.
+    return HeadersSyncParams{
+        .commitment_period = 649,
+        .redownload_buffer_size = 15400, // ~23 commitments
+    };
+}
+
 static CBlock CreateGenesisBlock(const char* pszTimestamp, const CScript& genesisOutputScript, uint32_t nTime, uint32_t nNonce, uint32_t nBits, int32_t nVersion, const CAmount& genesisReward)
 {
     CMutableTransaction txNew;
@@ -196,6 +207,8 @@ public:
         hive.hive_sma_pow_limit = uint256{"0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
         hive.hive_sma_window = 36;
         hive.hive_sma_spacing = 2;
+        hive.hive_block_spacing_target = 2;
+        hive.hive_block_spacing_typical = 2;
 
         // Match upstream chain classes: TESTDUMMY is never active with no
         // timeout. Without this, the BIP9Deployment default member
@@ -207,6 +220,28 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].min_activation_height = 0; // No activation delay
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].threshold = 1815; // 90%
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].period = 2016;
+        const int64_t deployment_timeout = consensus.maza.pow_fork_time + 31536000;
+        for (const auto deployment : {Consensus::DEPLOYMENT_MAZA_CSV,
+                                      Consensus::DEPLOYMENT_MAZA_SEGWIT,
+                                      Consensus::DEPLOYMENT_MAZA_MINOTAURX}) {
+            auto& params = consensus.vDeployments[deployment];
+            params.nStartTime = consensus.maza.pow_fork_time;
+            params.nTimeout = deployment_timeout;
+            params.period = mainnet ? 8064 : 20;
+            params.threshold = mainnet ? 6048 : 15;
+        }
+        // Legacy 0.16.4 gives testnet CSV an earlier start and short timeout,
+        // and SegWit its own short timeout. Keep both buried-rule aliases on
+        // those exact branch-state schedules.
+        if (!mainnet) {
+            consensus.vDeployments[Consensus::DEPLOYMENT_MAZA_CSV].nStartTime = 1639090000;
+            consensus.vDeployments[Consensus::DEPLOYMENT_MAZA_CSV].nTimeout = 1639090000 + 315360;
+            consensus.vDeployments[Consensus::DEPLOYMENT_MAZA_SEGWIT].nTimeout =
+                consensus.maza.pow_fork_time + 315360;
+        }
+        consensus.vDeployments[Consensus::DEPLOYMENT_MAZA_CSV].bit = 0;
+        consensus.vDeployments[Consensus::DEPLOYMENT_MAZA_SEGWIT].bit = 1;
+        consensus.vDeployments[Consensus::DEPLOYMENT_MAZA_MINOTAURX].bit = 7;
 
         if (mainnet) {
             genesis = CreateMazaGenesisBlock(1390747675, 2091390249, 0x1e0ffff0);
@@ -242,7 +277,10 @@ public:
         fDefaultConsistencyChecks = false;
         m_is_mockable_chain = false;
         chainTxData = {};
-        m_headers_sync_params = {};
+        // Keep the low-work headers sync guard active on both Maza public
+        // networks. Zero values disable the commitment protocol and make the
+        // first sync path fail before it can apply its anti-DoS bound.
+        m_headers_sync_params = MazaHeadersSyncParams();
     }
 };
 
@@ -254,6 +292,24 @@ std::unique_ptr<const CChainParams> CChainParams::MazaPublic(ChainType chain)
 std::optional<int64_t> CChainParams::MazaTaprootSignallingStart() const
 {
     return m_maza_taproot_signalling_start;
+}
+
+std::optional<int> CChainParams::MazaTaprootActivationHeight() const
+{
+    // Signalling begins on its own schedule.  It is not an activation height:
+    // Taproot remains inactive until a separately configured deployment has
+    // completed threshold, timeout, and minimum-height checks.
+    return std::nullopt;
+}
+
+std::optional<CChainParams::MazaHistoricalDeploymentSchedule> CChainParams::MazaHistoricalDeployments() const
+{
+    if (!consensus.maza.enabled) return std::nullopt;
+    const bool mainnet{m_chain_type == ChainType::MAIN};
+    const int64_t fork_time{mainnet ? 1644645600 : 1639094400};
+    return MazaHistoricalDeploymentSchedule{
+        fork_time, fork_time + 31536000, mainnet ? 8064U : 20U,
+        mainnet ? 6048U : 15U, 1350};
 }
 
 /** Main network on which people trade goods and services. */
@@ -892,11 +948,9 @@ public:
             hive.hive_sma_spacing = 2;
         }
 
-        // Copied from Testnet4.
-        m_headers_sync_params = HeadersSyncParams{
-            .commitment_period = 275,
-            .redownload_buffer_size = 7017, // 7017/275 = ~25.5 commitments
-        };
+        // Keep Maza regtest on the same non-zero commitment guard as the
+        // public Maza networks; the shared constructor prevents drift.
+        m_headers_sync_params = MazaHeadersSyncParams();
     }
 };
 

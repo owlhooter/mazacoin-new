@@ -11,6 +11,8 @@
 #include <coins.h>
 #include <common/types.h>
 #include <consensus/amount.h>
+#include <consensus/maza_amount.h>
+#include <consensus/maza_hive_bct_lookup.h>
 #include <consensus/maza_hive_bct_script.h>
 #include <core_io.h>
 #include <crypto/common.h>
@@ -525,10 +527,24 @@ static RPCMethod createrawbct()
             if (halvings < 0 || halvings >= 63) throw JSONRPCError(RPC_INVALID_PARAMETER, "BCT cost is undefined at this height");
             const CAmount initial = (height >= drop_height ? 1000 : 5000) * COIN;
             const CAmount subsidy = std::max(COIN, initial >> halvings);
-            const CAmount total_cost = std::max(hive.bee_min_cost, subsidy / hive.bee_cost_factor) * bee_count;
+            if (hive.bee_cost_factor <= 0) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid Hive bee cost factor");
+            const CAmount cost_per_bee = std::max(hive.bee_min_cost, subsidy / hive.bee_cost_factor);
+            const auto total_cost{maza::MazaAmountProduct(cost_per_bee, bee_count)};
+            if (!total_cost) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "bee_count is too large");
+            }
             const bool contribute = request.params[3].isNull() || request.params[3].get_bool();
-            const CAmount donation = contribute ? total_cost / hive.contribution_factor : 0;
-            tx.vout.emplace_back(total_cost - donation, *bct_script);
+            CAmount donation{0};
+            if (contribute) {
+                if (hive.contribution_factor <= 1) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid Hive contribution factor");
+                }
+                donation = maza::LegacyHiveContribution(*total_cost, hive.contribution_factor);
+                if (!maza::MazaMoneyRange(donation) || donation > *total_cost) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "Hive contribution exceeds BCT cost");
+                }
+            }
+            tx.vout.emplace_back(*total_cost - donation, *bct_script);
             if (contribute) tx.vout.emplace_back(donation, CScript{hive.donation_script.begin(), hive.donation_script.end()});
             tx.nLockTime = request.params[4].isNull() ? 0 : request.params[4].getInt<int64_t>();
             return EncodeHexTx(CTransaction(tx));

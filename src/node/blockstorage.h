@@ -123,6 +123,16 @@ inline constexpr unsigned int UNDOFILE_CHUNK_SIZE{1_MiB};
 /** The maximum size of a blk?????.dat file (since 0.8) */
 inline constexpr unsigned int MAX_BLOCKFILE_SIZE{128_MiB};
 
+/** Whether the Hive retention floor, rather than a transient prune pass,
+ * prevents an automatic prune target from being met. */
+inline bool MazaPruneTargetBlockedByRetention(bool maza_enabled, uint64_t usage, uint64_t target,
+                                               int last_prune, int retention_limit,
+                                               int last_block_can_prune)
+{
+    return maza_enabled && usage > target && last_prune > retention_limit &&
+           last_block_can_prune == retention_limit;
+}
+
 /** Size of header written by WriteBlock before a serialized CBlock (8 bytes) */
 inline constexpr uint32_t STORAGE_HEADER_BYTES{std::tuple_size_v<MessageStartChars> + sizeof(unsigned int)};
 

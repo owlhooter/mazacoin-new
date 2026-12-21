@@ -42,6 +42,7 @@ int main()
         append(SCRIPT_VERIFY_CHECKSEQUENCEVERIFY, "CSV");
         append(SCRIPT_VERIFY_WITNESS, "WITNESS");
         append(SCRIPT_VERIFY_NULLDUMMY, "NULLDUMMY");
+        append(SCRIPT_VERIFY_TAPROOT, "TAPROOT");
         std::cout << label << ": " << (names.empty() ? "NONE" : names) << '\n';
         if (unaccounted || names != expected) {
             std::cerr << "FAIL: " << label << '\n';

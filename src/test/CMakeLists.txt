@@ -34,6 +34,10 @@ add_executable(test_maza_hive_age maza_hive_age_tests.cpp)
 target_link_libraries(test_maza_hive_age PRIVATE core_interface)
 add_test(NAME maza_hive_age COMMAND test_maza_hive_age)
 
+add_executable(maza_hive_wallet_status_tests maza_hive_wallet_status_tests.cpp)
+target_include_directories(maza_hive_wallet_status_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME maza_hive_wallet_status_tests COMMAND maza_hive_wallet_status_tests)
+
 add_executable(test_maza_hive_proof_decode maza_hive_proof_decode_tests.cpp)
 target_link_libraries(test_maza_hive_proof_decode PRIVATE core_interface bitcoin_common)
 add_test(NAME maza_hive_proof_decode COMMAND test_maza_hive_proof_decode)
@@ -293,6 +297,7 @@ target_raw_data_sources(test_bitcoin NAMESPACE test::data
 )
 
 add_windows_application_manifest(test_bitcoin)
+set_target_properties(test_bitcoin PROPERTIES OUTPUT_NAME test_maza)
 
 target_link_libraries(test_bitcoin
   core_interface

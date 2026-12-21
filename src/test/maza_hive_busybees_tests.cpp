@@ -8,6 +8,7 @@
 #include <consensus/maza_hive_bee_selection.h>
 #include <consensus/maza_hive_solver.h>
 
+#include <atomic>
 #include <cstdint>
 #include <iostream>
 #include <string>
@@ -17,6 +18,7 @@ using maza::BinHiveBees;
 using maza::BusyBeesPreGates;
 using maza::BusyBeesSkip;
 using maza::HiveBeeRange;
+using maza::ResolveHiveThreadCount;
 using maza::BeeSelectionHash;
 using maza::BeeSelectionPass;
 using maza::MatureHiveBct;
@@ -120,6 +122,11 @@ int main()
     const std::vector<MatureHiveBct> zero_bcts{Bct("dd", 0)};
     check("zero-count input: no bins", BinHiveBees(zero_bcts, 4).empty());
     check("thread clamp", BinHiveBees(bcts, 0).size() == 1);
+    check("thread setting: all cores", ResolveHiveThreadCount(-1, 8) == 8);
+    check("thread setting: all but one core", ResolveHiveThreadCount(-2, 8) == 7);
+    check("thread setting: positive count", ResolveHiveThreadCount(3, 8) == 3);
+    check("thread setting: capped at core count", ResolveHiveThreadCount(12, 8) == 8);
+    check("thread setting: zero clamps to one", ResolveHiveThreadCount(0, 8) == 1);
 
     // A single BCT larger than one bin is split with advancing offsets.
     const std::vector<MatureHiveBct> single_bct{Bct("ee", 7)};
@@ -184,6 +191,13 @@ int main()
     // Impossible target / empty inputs.
     check("threaded impossible target",
           !SolveHiveBeesThreaded(challenge, race_bins, 0, 2).has_value());
+    std::atomic<int> abort_checks{0};
+    const auto cancelled{SolveHiveBeesThreaded(
+        challenge, race_bins, 0, 2, [&] {
+            abort_checks.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        })};
+    check("threaded early-out cancels the scan", !cancelled.has_value() && abort_checks.load() > 0);
     check("threaded empty bins", !SolveHiveBeesThreaded(challenge, {}, BITS, 2).has_value());
     check("threaded clamp", SolveHiveBeesThreaded(challenge, binned, BITS, 0).has_value());
 

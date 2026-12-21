@@ -60,6 +60,64 @@ BOOST_AUTO_TEST_CASE(blockmanager_find_block_pos)
     BOOST_CHECK_EQUAL(actual.nPos, STORAGE_HEADER_BYTES + ::GetSerializeSize(TX_WITH_WITNESS(params->GenesisBlock())) + STORAGE_HEADER_BYTES);
 }
 
+BOOST_FIXTURE_TEST_CASE(blockmanager_pruned_marker_survives_manager_recreation, BasicTestingSetup)
+{
+    const auto params{CreateChainParams(ArgsManager{}, ChainType::REGTEST)};
+    KernelNotifications notifications{Assert(m_node.shutdown_request), m_node.exit_status, *Assert(m_node.warnings)};
+    const auto index_path{m_args.GetDataDirNet() / "blocks" / "pruned-marker-restart-index"};
+    const BlockManager::Options blockman_opts{
+        .chainparams = *params,
+        .blocks_dir = m_args.GetBlocksDirPath(),
+        .notifications = notifications,
+        .block_tree_db_params = DBParams{
+            .path = index_path,
+            .cache_bytes = 0,
+        },
+    };
+
+    FlatFilePos pruned_block_pos;
+    FlatFilePos retained_block_pos;
+    CBlock retained_block{params->GenesisBlock()};
+    retained_block.hashPrevBlock = params->GenesisBlock().GetHash();
+    ++retained_block.nTime;
+    ++retained_block.nNonce;
+    {
+        BlockManager blockman{*Assert(m_node.shutdown_signal), blockman_opts};
+        bool persisted_prune_flag{false};
+        BOOST_CHECK(!blockman.m_block_tree_db->ReadFlag("prunedblockfiles", persisted_prune_flag));
+        {
+            LOCK(::cs_main);
+            CBlockIndex* best_header{nullptr};
+            CBlockIndex* const genesis_index{blockman.AddToBlockIndex(params->GenesisBlock(), best_header)};
+            BOOST_REQUIRE(genesis_index);
+            pruned_block_pos = blockman.WriteBlock(params->GenesisBlock(), 0);
+            blockman.UpdateBlockInfo(params->GenesisBlock(), 0, pruned_block_pos);
+            blockman.GetBlockFileInfo(pruned_block_pos.nFile)->nSize = MAX_BLOCKFILE_SIZE;
+            genesis_index->nStatus |= BLOCK_HAVE_DATA;
+            genesis_index->nFile = pruned_block_pos.nFile;
+            genesis_index->nDataPos = pruned_block_pos.nPos;
+            genesis_index->nTx = 1;
+            retained_block_pos = blockman.WriteBlock(retained_block, 1);
+            blockman.UpdateBlockInfo(retained_block, 1, retained_block_pos);
+            blockman.PruneOneBlockFile(pruned_block_pos.nFile);
+            blockman.WriteBlockIndexDB();
+        }
+        blockman.m_block_tree_db->WriteFlag("prunedblockfiles", true);
+    }
+
+    BlockManager restarted{*Assert(m_node.shutdown_signal), blockman_opts};
+    BOOST_REQUIRE(restarted.LoadBlockIndexDB(std::nullopt));
+    BOOST_CHECK(restarted.m_have_pruned);
+    LOCK(::cs_main);
+    const CBlockIndex* const genesis_index{restarted.LookupBlockIndex(params->GenesisBlock().GetHash())};
+    BOOST_REQUIRE(genesis_index);
+    BOOST_CHECK_EQUAL(genesis_index->GetBlockHash(), params->GenesisBlock().GetHash());
+    BOOST_CHECK(restarted.IsBlockPruned(*genesis_index));
+    restarted.ScanAndUnlinkAlreadyPrunedFiles();
+    BOOST_CHECK(restarted.OpenBlockFile(pruned_block_pos, true).IsNull());
+    BOOST_CHECK(!restarted.OpenBlockFile(retained_block_pos, true).IsNull());
+}
+
 BOOST_FIXTURE_TEST_CASE(blockmanager_scan_unlink_already_pruned_files, TestChain100Setup)
 {
     // Cap last block file size, and mine new block in a new block file.
@@ -81,12 +139,21 @@ BOOST_FIXTURE_TEST_CASE(blockmanager_scan_unlink_already_pruned_files, TestChain
 
     // Check that the file is not unlinked after ScanAndUnlinkAlreadyPrunedFiles
     // if m_have_pruned is not yet set
+    bool persisted_prune_flag{false};
+    BOOST_CHECK(!blockman.m_block_tree_db->ReadFlag("prunedblockfiles", persisted_prune_flag));
     WITH_LOCK(chainman.GetMutex(), blockman.ScanAndUnlinkAlreadyPrunedFiles());
     BOOST_CHECK(!blockman.OpenBlockFile(pos, true).IsNull());
 
     // Check that the file is unlinked after ScanAndUnlinkAlreadyPrunedFiles
-    // once m_have_pruned is set
-    blockman.m_have_pruned = true;
+    // after reading back the persisted prune marker (the value loaded on restart).
+    WITH_LOCK(chainman.GetMutex(), blockman.WriteBlockIndexDB());
+    blockman.m_block_tree_db->WriteFlag("prunedblockfiles", true);
+    blockman.m_have_pruned = false;
+    BOOST_REQUIRE(blockman.LoadBlockIndexDB(std::nullopt));
+    BOOST_CHECK(blockman.m_have_pruned);
+    BOOST_CHECK(blockman.IsBlockPruned(*old_tip));
+    const CBlockIndex* retained_tip{WITH_LOCK(chainman.GetMutex(), return chainman.ActiveChain().Tip())};
+    BOOST_CHECK(!blockman.IsBlockPruned(*retained_tip));
     WITH_LOCK(chainman.GetMutex(), blockman.ScanAndUnlinkAlreadyPrunedFiles());
     BOOST_CHECK(blockman.OpenBlockFile(pos, true).IsNull());
 

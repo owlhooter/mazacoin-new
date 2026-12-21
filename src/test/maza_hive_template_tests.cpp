@@ -18,6 +18,7 @@
 #include <consensus/maza_hive_coinbase.h>
 #include <consensus/maza_hive_proof_decode.h>
 #include <node/miner.h>
+#include <node/maza_hive_beekeeper.h>
 #include <node/mining_types.h>
 #include <pow.h>
 #include <primitives/transaction.h>
@@ -88,6 +89,23 @@ BOOST_AUTO_TEST_CASE(hive_template_reaches_live_gate_on_maza_regtest)
                           });
 }
 
+// The internal template path must reject a malformed Hive payout before it
+// can reach the block-processing seam, rather than manufacturing an invalid
+// coinbase for ProcessNewBlock.
+BOOST_AUTO_TEST_CASE(hive_template_rejects_empty_payout_script)
+{
+    const CScript proof{MakeHiveProofScript(1, 0)};
+    BOOST_CHECK_EXCEPTION(
+        (node::BlockAssembler{m_node.chainman->ActiveChainstate(), nullptr,
+                              node::BlockCreateOptions{}})
+            .CreateNewBlock(proof, CScript{}),
+        std::runtime_error,
+        [](const std::runtime_error& e) {
+            return std::string(e.what()).find("Hive") != std::string::npos ||
+                   std::string(e.what()).find("hive") != std::string::npos;
+        });
+}
+
 // BeeKeeper's completed template enters validation through the internal
 // chainstate seam, rather than an externally serialized submitblock payload.
 BOOST_AUTO_TEST_CASE(wallet_hive_template_uses_internal_processing_seam)
@@ -95,8 +113,10 @@ BOOST_AUTO_TEST_CASE(wallet_hive_template_uses_internal_processing_seam)
     node::CBlockTemplate block_template;
     block_template.block = CBlock{};
     bool new_block{false};
-    BOOST_CHECK(!node::ProcessHiveBlock(*m_node.chainman, block_template, &new_block));
+    BlockValidationState empty_state;
+    BOOST_CHECK(!node::ProcessHiveBlock(*m_node.chainman, block_template, &new_block, &empty_state));
     BOOST_CHECK(!new_block);
+    BOOST_CHECK(empty_state.ToString().find("malformed Hive block template") != std::string::npos);
 
     // The wallet-owned seam must also fail closed for a non-coinbase first
     // transaction instead of passing malformed structure to chainstate.
@@ -130,6 +150,15 @@ BOOST_AUTO_TEST_CASE(wallet_hive_template_uses_internal_processing_seam)
     new_block = true;
     BOOST_CHECK(!node::ProcessHiveBlock(*m_node.chainman, block_template, &new_block));
     BOOST_CHECK(!new_block);
+}
+
+BOOST_AUTO_TEST_CASE(beekeeper_stale_solution_is_cancelled_before_processing)
+{
+    const uint256 expected{uint8_t{1}};
+    const uint256 current{uint8_t{2}};
+    BOOST_CHECK(node::IsHiveTipStale(expected, 100, current, 100));
+    BOOST_CHECK(node::IsHiveTipStale(expected, 100, expected, 101));
+    BOOST_CHECK(!node::IsHiveTipStale(expected, 100, expected, 100));
 }
 
 // The non-Hive template path must be unchanged on a non-Maza chain

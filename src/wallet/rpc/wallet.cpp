@@ -7,10 +7,16 @@
 
 #include <wallet/rpc/wallet.h>
 
+#include <limits>
+
 #include <coins.h>
 #include <consensus/maza_hive_bct_script.h>
+#include <consensus/maza_hive_proof_decode.h>
+#include <deploymentstatus.h>
 
 #include <kernel/chainparams.h>
+#include <interfaces/chain.h>
+#include <interfaces/wallet.h>
 #include <node/context.h>
 #include <node/coin.h>
 #include <rpc/server_util.h>
@@ -20,7 +26,9 @@
 #include <key_io.h>
 #include <rpc/server.h>
 #include <rpc/util.h>
+#include <sync.h>
 #include <univalue.h>
+#include <primitives/block.h>
 #include <util/bip32.h>
 #include <util/translation.h>
 #include <wallet/context.h>
@@ -28,6 +36,8 @@
 #include <wallet/receive.h>
 #include <wallet/rpc/util.h>
 #include <wallet/hive_bct_cost.h>
+#include <consensus/maza_hive_bee_count.h>
+#include <consensus/maza_hive_bct_lookup.h>
 #include <wallet/spend.h>
 #include <wallet/coincontrol.h>
 #include <wallet/wallet.h>
@@ -50,24 +60,303 @@ util::Result<CAmount> CalculateHiveBctCost(const Consensus::Params::Maza::HiveGa
     if (height < 0) return util::Error{Untranslated("BCT cost is undefined at this height")};
     if (hive.bee_halving_interval <= 0) return util::Error{Untranslated("Invalid Hive halving interval")};
     if (hive.bee_cost_factor <= 0) return util::Error{Untranslated("Invalid Hive cost factor")};
-    const int drop_height = hive.bee_min_difficulty ? 10 : 100000;
-    const int halvings = (height - drop_height) / hive.bee_halving_interval;
-    if (halvings < 0 || halvings >= 63) return util::Error{Untranslated("BCT cost is undefined at this height")};
-    const CAmount initial = (height >= drop_height ? 1000 : 5000) * COIN;
-    const CAmount cost_per_bee = std::max(hive.bee_min_cost, std::max(COIN, initial >> halvings) / hive.bee_cost_factor);
-    if (bee_count > MAX_MONEY / cost_per_bee) return util::Error{Untranslated("bee_count is too large")};
-    CAmount cost = cost_per_bee * bee_count;
+    if (hive.bee_min_cost <= 0) return util::Error{Untranslated("Invalid Hive minimum bee cost")};
+    const maza::BeeCostParams cost_params{hive.bee_min_difficulty, hive.bee_halving_interval,
+                                          hive.bee_cost_factor, hive.bee_min_cost};
+    const auto priced_one_bee{maza::CheckBeeCount({height, 0}, 0, cost_params)};
+    if (priced_one_bee.status == maza::BeeCountStatus::INVALID_PARAMETERS) {
+        return util::Error{Untranslated("BCT cost is undefined at this height")};
+    }
+    const CAmount cost_per_bee{priced_one_bee.cost};
+    if (cost_per_bee <= 0) return util::Error{Untranslated("Invalid Hive bee cost")};
+    const auto cost{maza::MazaAmountProduct(cost_per_bee, bee_count)};
+    if (!cost) return util::Error{Untranslated("bee_count is too large")};
     if (contribute) {
         if (hive.contribution_factor <= 1) return util::Error{Untranslated("Invalid Hive contribution factor")};
-        const CAmount denominator{hive.contribution_factor - 1};
-        if (denominator <= 0) return util::Error{Untranslated("Invalid Hive contribution factor")};
-        if (hive.bee_min_cost > MAX_MONEY / hive.contribution_factor) {
-            return util::Error{Untranslated("Hive contribution factor overflows BCT cost")};
+        // Legacy createbees sets gross = beeCost * bee_count, then splits
+        // that amount into vout[0] BCT value and vout[1] donation. Consensus
+        // validates the donation against that same gross amount.
+        const CAmount donation{maza::LegacyHiveContribution(*cost, hive.contribution_factor)};
+        if (!maza::MazaMoneyRange(donation) || donation > *cost) {
+            return util::Error{Untranslated("Hive contribution exceeds BCT cost")};
         }
-        const CAmount minimum_gross{(hive.bee_min_cost * hive.contribution_factor + denominator - 1) / denominator};
-        cost = std::max(cost, minimum_gross);
     }
-    return cost;
+    return *cost;
+}
+
+static RPCMethod getbeecreationtxid()
+{
+    return RPCMethod{
+        "getbeecreationtxid",
+        "Returns the BCT transaction id embedded in a wallet honey transaction.",
+        {{"honey_txid", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Wallet honey transaction id"}},
+        RPCResult{RPCResult::Type::STR_HEX, "bct_txid", "The BCT transaction id"},
+        RPCExamples{HelpExampleCli("getbeecreationtxid", "<honey-txid>")},
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue {
+            auto wallet = GetWalletForJSONRPCRequest(request);
+            if (!wallet) throw JSONRPCError(RPC_WALLET_NOT_FOUND, "Wallet not found");
+            const auto txid{Txid::FromHex(request.params[0].get_str())};
+            if (!txid) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid or non-wallet transaction id");
+            LOCK(wallet->cs_wallet);
+            const auto* wallet_tx{wallet->GetWalletTx(*txid)};
+            if (!wallet_tx) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid or non-wallet transaction id");
+            const auto tx{wallet_tx->GetTx()};
+            if (!tx->IsCoinBase() || tx->vout.empty()) throw JSONRPCError(RPC_INVALID_PARAMETER, "Not a honey transaction");
+            uint32_t height{0};
+            if (const auto* confirmed{wallet_tx->state<TxStateConfirmed>()}) {
+                if (confirmed->confirmed_block_height < 0) throw JSONRPCError(RPC_INVALID_PARAMETER, "Malformed honey transaction");
+                height = static_cast<uint32_t>(confirmed->confirmed_block_height);
+            }
+            const auto network{GetMazaHiveProofNetwork(Params().GetChainType())};
+            const auto proof{maza::DecodeHiveProofScript({tx->vout[0].scriptPubKey.data(), tx->vout[0].scriptPubKey.size()}, height, network)};
+            if (!proof) throw JSONRPCError(RPC_INVALID_PARAMETER, "Not a honey transaction");
+            return proof->bct_txid_text;
+        },
+    };
+}
+
+static RPCMethod getbctinfo()
+{
+    return RPCMethod{
+        "getbctinfo",
+        "Returns wallet-owned Bee Creation Transaction status.",
+        {{"bct_txid", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Wallet BCT transaction id"}},
+        RPCResult{RPCResult::Type::OBJ, "", "",
+                  {{RPCResult::Type::STR_HEX, "txid", "BCT transaction id"},
+                   {RPCResult::Type::NUM, "confirmations", "BCT confirmations"},
+                   {RPCResult::Type::NUM, "bct_value", "Canonical BCT output value"},
+                   {RPCResult::Type::NUM, "bee_count", /*optional=*/true, "Bee count when the consensus cost uniquely identifies it"},
+                   {RPCResult::Type::BOOL, "community_contrib", "Whether the BCT pays the community contribution"},
+                   {RPCResult::Type::NUM, "contribution_value", "Community contribution output value"},
+                   {RPCResult::Type::STR, "bee_status", "immature, mature, or expired"},
+                   {RPCResult::Type::NUM, "lifespan_blocks", "Configured bee lifespan in blocks"},
+                   {RPCResult::Type::NUM, "blocks_left", "Estimated blocks remaining in the bee lifespan"},
+                   {RPCResult::Type::NUM, "rewards_paid", "Confirmed wallet honey rewards attributed to this BCT"},
+                   {RPCResult::Type::NUM, "blocks_found", "Confirmed honey blocks attributed to this BCT"},
+                   {RPCResult::Type::NUM, "profit", "Confirmed rewards less the BCT gross cost"},
+                   {RPCResult::Type::STR, "honey_address", "BCT honey destination"}}},
+        RPCExamples{HelpExampleCli("getbctinfo", "<bct-txid>")},
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue {
+            auto wallet = GetWalletForJSONRPCRequest(request);
+            if (!wallet) throw JSONRPCError(RPC_WALLET_NOT_FOUND, "Wallet not found");
+            const auto txid{Txid::FromHex(request.params[0].get_str())};
+            if (!txid) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid or non-wallet transaction id");
+            LOCK(wallet->cs_wallet);
+            const auto* wallet_tx{wallet->GetWalletTx(*txid)};
+            if (!wallet_tx) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid or non-wallet transaction id");
+            const auto tx{wallet_tx->GetTx()};
+            const auto& hive{Params().GetConsensus().maza.hive_gate};
+            CScript creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+            const CTxOut* bct{maza::CanonicalBctOutput(tx->vout)};
+            const auto honey_suffix{bct ? maza::BctHoneyScript(bct->scriptPubKey, creation) : std::nullopt};
+            if (!bct || !honey_suffix) throw JSONRPCError(RPC_INVALID_PARAMETER, "Transaction is not a wallet BCT");
+            const CScript honey{honey_suffix->begin(), honey_suffix->end()};
+            const CTxOut* contribution{maza::CanonicalContributionOutput(tx->vout)};
+            const bool community_contrib{contribution &&
+                                         contribution->scriptPubKey ==
+                                             CScript{hive.donation_script.begin(), hive.donation_script.end()}};
+            CTxDestination destination;
+            if (!ExtractDestination(honey, destination)) throw JSONRPCError(RPC_INVALID_PARAMETER, "Malformed BCT honey destination");
+            UniValue result{UniValue::VOBJ};
+            const int confirmations{wallet->GetTxDepthInMainChain(*wallet_tx)};
+            const int bct_height{wallet_tx->state<TxStateConfirmed>() ? wallet_tx->state<TxStateConfirmed>()->confirmed_block_height : -1};
+            result.pushKV("txid", txid->GetHex());
+            result.pushKV("confirmations", confirmations);
+            result.pushKV("bct_value", ValueFromAmount(bct->nValue));
+            const CAmount gross{bct->nValue + (community_contrib ? contribution->nValue : 0)};
+            if (bct_height >= 0) {
+                for (int count = 1; count <= 1000000; ++count) {
+                    const auto candidate{CalculateHiveBctCost(hive, bct_height, count, community_contrib)};
+                    if (candidate && *candidate == gross) {
+                        result.pushKV("bee_count", count);
+                        break;
+                    }
+                    if (candidate && *candidate > gross) break;
+                }
+            }
+            result.pushKV("community_contrib", community_contrib);
+            result.pushKV("contribution_value", ValueFromAmount(community_contrib ? contribution->nValue : 0));
+            const auto age{CalculateHiveBctAge(confirmations, hive.bee_gestation_blocks,
+                                               hive.bee_lifespan_blocks)};
+            const char* bee_status{age.status == HiveBctAgeStatus::EXPIRED ? "expired" :
+                                   age.status == HiveBctAgeStatus::MATURE ? "mature" : "immature"};
+            result.pushKV("bee_status", bee_status);
+            result.pushKV("lifespan_blocks", hive.bee_lifespan_blocks);
+            result.pushKV("blocks_left", age.blocks_left);
+            CAmount rewards_paid{0};
+            int blocks_found{0};
+            const auto network{GetMazaHiveProofNetwork(Params().GetChainType())};
+            const CScript honey_script{honey};
+            for (const auto& [_, candidate] : wallet->mapWallet) {
+                const auto candidate_state{candidate.state<TxStateConfirmed>()};
+                const auto candidate_tx{candidate.GetTx()};
+                if (!candidate_state || !candidate_tx->IsCoinBase() || candidate_tx->vout.empty()) continue;
+                const auto proof{maza::DecodeHiveProofScript(
+                    {candidate_tx->vout[0].scriptPubKey.data(), candidate_tx->vout[0].scriptPubKey.size()},
+                    static_cast<uint32_t>(candidate_state->confirmed_block_height), network)};
+                if (!proof || proof->bct_txid_text != txid->GetHex()) continue;
+                CAmount reward{0};
+                for (const auto& output : candidate_tx->vout) {
+                    if (output.scriptPubKey == honey_script) reward += output.nValue;
+                }
+                if (reward > 0) {
+                    rewards_paid += reward;
+                    ++blocks_found;
+                }
+            }
+            result.pushKV("rewards_paid", ValueFromAmount(rewards_paid));
+            result.pushKV("blocks_found", blocks_found);
+            result.pushKV("profit", ValueFromAmount(rewards_paid - gross));
+            result.pushKV("honey_address", EncodeDestination(destination));
+            return result;
+        },
+    };
+}
+
+static RPCMethod gethiveinfo()
+{
+    return RPCMethod{
+        "gethiveinfo",
+        "Returns the wallet's current Hive BCT population summary.\n"
+        "include_dead includes expired BCTs; min_honey_confirms is reserved for\n"
+        "legacy-compatible reward filtering.",
+        {{"include_dead", RPCArg::Type::BOOL, RPCArg::Default{false}, "Include expired BCTs"},
+         {"min_honey_confirms", RPCArg::Type::NUM, RPCArg::Default{1}, "Minimum honey confirmations"}},
+        RPCResult{RPCResult::Type::OBJ, "", "",
+                  {{RPCResult::Type::NUM, "bct_count", "Wallet-owned BCT count"},
+                   {RPCResult::Type::NUM, "mature_bct_count", "Mature wallet-owned BCT count"},
+                   {RPCResult::Type::NUM, "immature_bct_count", "Immature wallet-owned BCT count"},
+                   {RPCResult::Type::NUM, "dead_bct_count", "Expired wallet-owned BCT count"}}},
+        RPCExamples{HelpExampleCli("gethiveinfo", "false 1")},
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue {
+            auto wallet = GetWalletForJSONRPCRequest(request);
+            if (!wallet) throw JSONRPCError(RPC_WALLET_NOT_FOUND, "Wallet not found");
+            const bool include_dead{request.params[0].isNull() ? false : request.params[0].get_bool()};
+            const int min_honey_confirms{request.params[1].isNull() ? 1 : request.params[1].getInt<int>()};
+            if (min_honey_confirms < 0) throw JSONRPCError(RPC_INVALID_PARAMETER, "min_honey_confirms must not be negative");
+            LOCK(wallet->cs_wallet);
+            const auto& hive{Params().GetConsensus().maza.hive_gate};
+            const CScript creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+            int total{0};
+            int mature{0};
+            int dead{0};
+            for (const auto& [_, wallet_tx] : wallet->mapWallet) {
+                const auto& outputs{wallet_tx.GetTx()->vout};
+                const CTxOut* bct{maza::CanonicalBctOutput(outputs)};
+                if (!bct || !maza::BctHoneyScript(bct->scriptPubKey, creation)) continue;
+                const int confirmations{wallet->GetTxDepthInMainChain(wallet_tx)};
+                const int lifetime{hive.bee_gestation_blocks + hive.bee_lifespan_blocks};
+                const bool expired{confirmations >= lifetime};
+                if (expired) {
+                    ++dead;
+                    if (!include_dead) continue;
+                }
+                ++total;
+                if (confirmations >= hive.bee_gestation_blocks && confirmations >= min_honey_confirms) ++mature;
+            }
+            UniValue result{UniValue::VOBJ};
+            result.pushKV("bct_count", total);
+            result.pushKV("mature_bct_count", mature);
+            result.pushKV("immature_bct_count", total - mature);
+            result.pushKV("dead_bct_count", dead);
+            return result;
+        },
+    };
+}
+
+static RPCMethod getnetworkhiveinfo()
+{
+    return RPCMethod{
+        "getnetworkhiveinfo",
+        "Returns mature and immature BCT populations across the active chain.",
+        {{"include_graph", RPCArg::Type::BOOL, RPCArg::Default{false}, "Include projected population graphs"}},
+        RPCResult{RPCResult::Type::OBJ, "", "", {
+            {RPCResult::Type::NUM, "immature_bee_count", "Immature network bees"},
+            {RPCResult::Type::NUM, "immature_bct_count", "Immature network BCTs"},
+            {RPCResult::Type::NUM, "mature_bee_count", "Mature network bees"},
+            {RPCResult::Type::NUM, "mature_bct_count", "Mature network BCTs"},
+            {RPCResult::Type::STR_AMOUNT, "honey_pot", "Potential rewards over bee lifespan"},
+            {RPCResult::Type::ARR, "immature_bee_pop_graph", /*optional=*/true, "Projected immature population",
+             {{RPCResult::Type::NUM, "", "Projected immature bee count"}}},
+            {RPCResult::Type::ARR, "mature_bee_pop_graph", /*optional=*/true, "Projected mature population",
+             {{RPCResult::Type::NUM, "", "Projected mature bee count"}}}}},
+        RPCExamples{HelpExampleCli("getnetworkhiveinfo", "false")},
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue {
+            WalletContext& context = EnsureWalletContext(request.context);
+            if (!context.chain) throw JSONRPCError(RPC_INTERNAL_ERROR, "Wallet chain context unavailable");
+            const auto height{context.chain->getHeight()};
+            if (!height) throw JSONRPCError(RPC_MISC_ERROR, "Hive population unavailable before chain initialization");
+            const auto& consensus{Params().GetConsensus()};
+            const auto& hive{consensus.maza.hive_gate};
+            const int window{hive.bee_gestation_blocks + hive.bee_lifespan_blocks};
+            if (window <= 0) throw JSONRPCError(RPC_INTERNAL_ERROR, "Invalid Hive lifespan parameters");
+            const bool include_graph{request.params[0].isNull() ? false : request.params[0].get_bool()};
+            int immature_bees{0}, immature_bcts{0}, mature_bees{0}, mature_bcts{0};
+            std::vector<int> immature_graph(window, 0), mature_graph(window, 0);
+            const CScript creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+            const CScript donation{hive.donation_script.begin(), hive.donation_script.end()};
+            for (int age = 0; age < window && *height - age >= 0; ++age) {
+                const int block_height{*height - age};
+                CBlock block;
+                interfaces::FoundBlock found;
+                found.data(block);
+                if (!context.chain->findBlock(context.chain->getBlockHash(block_height), found) || block.vtx.empty()) {
+                    throw JSONRPCError(RPC_MISC_ERROR, strprintf("Hive population block %d is unavailable (pruned or missing)", block_height));
+                }
+                for (size_t tx_index = 1; tx_index < block.vtx.size(); ++tx_index) {
+                    const auto& tx{block.vtx[tx_index]};
+                    const CTxOut* bct{maza::CanonicalBctOutput(tx->vout)};
+                    const auto honey_suffix{bct ? maza::BctHoneyScript(bct->scriptPubKey, creation) : std::nullopt};
+                    if (!bct || !honey_suffix) continue;
+                    const CScript honey{honey_suffix->begin(), honey_suffix->end()};
+                    const CTxOut* contribution{maza::CanonicalContributionOutput(tx->vout)};
+                    const bool contributes{contribution && contribution->scriptPubKey == donation};
+                    const CAmount gross{bct->nValue + (contributes ? contribution->nValue : 0)};
+                    int bees{0};
+                    for (int candidate = 1; candidate <= 1000000; ++candidate) {
+                        const auto cost{CalculateHiveBctCost(hive, block_height, candidate, contributes)};
+                        if (!cost || *cost > gross) break;
+                        if (*cost == gross) { bees = candidate; break; }
+                    }
+                    if (bees <= 0) continue;
+                    if (age < hive.bee_gestation_blocks) { immature_bees += bees; ++immature_bcts; }
+                    else { mature_bees += bees; ++mature_bcts; }
+                    if (include_graph) {
+                        for (int offset = 1; offset < window - age; ++offset) {
+                            const int projected_age{age + offset};
+                            if (projected_age < hive.bee_gestation_blocks) immature_graph[offset] += bees;
+                            else if (projected_age < window) mature_graph[offset] += bees;
+                        }
+                    }
+                }
+            }
+            UniValue result{UniValue::VOBJ};
+            result.pushKV("immature_bee_count", immature_bees);
+            result.pushKV("immature_bct_count", immature_bcts);
+            result.pushKV("mature_bee_count", mature_bees);
+            result.pushKV("mature_bct_count", mature_bcts);
+            const CAmount hive_reward{GetMazaBlockReward(*height, 0, consensus, true)};
+            CAmount honey_pot{0};
+            // Keep the RPC fail-closed for malformed or future consensus
+            // parameters; the legacy formula is only representable when the
+            // lifespan/reward product stays inside the money range.
+            if (hive.hive_block_spacing_typical > 0 && hive_reward > 0 &&
+                hive.bee_lifespan_blocks > 0 && hive.bee_lifespan_blocks <= MAX_MONEY / hive_reward) {
+                honey_pot = (hive.bee_lifespan_blocks * hive_reward) / hive.hive_block_spacing_typical;
+            }
+            result.pushKV("honey_pot", ValueFromAmount(honey_pot));
+            if (include_graph) {
+                UniValue immature{UniValue::VARR}, mature{UniValue::VARR};
+                for (int offset = 1; offset < window; ++offset) {
+                    immature.push_back(immature_graph[offset]);
+                    mature.push_back(mature_graph[offset]);
+                }
+                result.pushKV("immature_bee_pop_graph", immature);
+                result.pushKV("mature_bee_pop_graph", mature);
+            }
+            return result;
+        },
+    };
 }
 
 static RPCMethod createbees()
@@ -79,8 +368,8 @@ static RPCMethod createbees()
             {"honey_address", RPCArg::Type::STR, RPCArg::Default{""}, "Wallet-owned legacy address receiving Hive rewards"},
             {"change_address", RPCArg::Type::STR, RPCArg::Default{""}, "Wallet-owned address receiving change"},
         },
-        RPCResult{RPCResult::Type::STR_HEX, "txid", "The committed BCT transaction id"},
-        RPCExamples{HelpExampleCli("createbees", "12")},
+        RPCResult{RPCResult::Type::STR_HEX, "txid", "The committed BCT transaction id; its canonical BCT output is vout 0"},
+        RPCExamples{HelpExampleCli("createbees", "12 true <wallet-owned-honey-address> <wallet-owned-change-address>")},
         [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
         {
             auto wallet = GetWalletForJSONRPCRequest(request);
@@ -90,71 +379,41 @@ static RPCMethod createbees()
             const bool contribute = request.params[1].isNull() || request.params[1].get_bool();
             WalletContext& context = EnsureWalletContext(request.context);
             if (!context.chain) throw JSONRPCError(RPC_INTERNAL_ERROR, "Wallet chain context unavailable");
-            const auto& params = Params().GetConsensus();
-            if (!params.maza.enabled) throw JSONRPCError(RPC_INVALID_PARAMETER, "createbees is only available on Maza chains");
-            const auto& hive = params.maza.hive_gate;
-            const auto chain_height = context.chain->getHeight();
-            if (!chain_height || *chain_height <= params.maza.hive_activation_height) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER, "createbees is not available before Hive activation");
-            }
             LOCK(wallet->cs_wallet);
             EnsureWalletIsUnlocked(*wallet);
 
-            CTxDestination honey;
+            std::optional<CTxDestination> honey;
             if (request.params[2].isNull() || request.params[2].get_str().empty()) {
-                auto destination = wallet->GetNewDestination(OutputType::LEGACY, "Hivemined Honey");
-                if (!destination) throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, util::ErrorString(destination).original);
-                honey = *destination;
+                honey = std::nullopt;
             } else {
                 honey = DecodeDestination(request.params[2].get_str());
+                if (!IsValidDestination(*honey)) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid honey address");
+                if (!wallet->IsMine(*honey)) {
+                    throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "honey_address must be spendable by this wallet");
+                }
             }
-            if (!IsValidDestination(honey)) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid honey address");
-            const auto honey_script = wallet->GetHivePayoutScript(honey);
-            if (!honey_script) {
-                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "honey_address must be spendable by this wallet");
-            }
-            CScript creation_script;
-            creation_script.insert(creation_script.end(), hive.bee_creation_script.begin(), hive.bee_creation_script.end());
-            const auto bct_script = maza::BuildBctHoneyScript(creation_script, *honey_script);
-            if (!bct_script) throw JSONRPCError(RPC_INTERNAL_ERROR, "Configured BCT creation script is invalid");
-
-            std::vector<CRecipient> recipients;
-            // No cs_main lock here: the height snapshot comes from the chain
-            // interface and CalculateHiveBctCost is a pure consensus helper.
-            // The wallet library must stay linkable by the offline
-            // bitcoin-wallet tool, which has no cs_main.
-            const int height = *chain_height + 1;
-            auto cost_result = CalculateHiveBctCost(hive, height, bee_count, contribute);
-            if (!cost_result) throw JSONRPCError(RPC_INVALID_PARAMETER, util::ErrorString(cost_result).original);
-            const CAmount cost{*cost_result};
-            const CAmount donation = contribute ? cost / hive.contribution_factor : 0;
-            recipients.push_back(CRecipient{CNoDestination{}, cost - donation, false, *bct_script});
-            if (contribute) {
-                CScript donation_script;
-                donation_script.insert(donation_script.end(), hive.donation_script.begin(), hive.donation_script.end());
-                recipients.push_back(CRecipient{CNoDestination{}, donation, false, donation_script});
-            }
-            CCoinControl coin_control;
-            // BeeKeeper funding is an internal wallet-owned operation.  It must
-            // remain usable on a fresh node whose estimator has no history and
-            // whose operator deliberately disabled -fallbackfee.  Use the
-            // wallet's configured minimum rather than silently changing the
-            // wallet-wide fallback-fee policy.  The relay floor can be lower
-            // than the wallet's minimum transaction fee and would be rejected
-            // after coin selection.
-            coin_control.m_feerate = CFeeRate{DEFAULT_TRANSACTION_MINFEE};
+            std::optional<CTxDestination> change;
             if (!request.params[3].isNull() && !request.params[3].get_str().empty()) {
-                const auto change = DecodeDestination(request.params[3].get_str());
-                if (!IsValidDestination(change)) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid change address");
-                if (!wallet->IsMine(change)) {
+                change = DecodeDestination(request.params[3].get_str());
+                if (!IsValidDestination(*change)) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid change address");
+                if (!wallet->IsMine(*change)) {
                     throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "change_address must be spendable by this wallet");
                 }
-                coin_control.destChange = change;
             }
-            auto result = CreateTransaction(*wallet, recipients, std::nullopt, coin_control, true);
-            if (!result) throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, util::ErrorString(result).original);
-            wallet->CommitTransaction(result->tx);
-            return result->tx->GetHash().GetHex();
+            auto wallet_interface{interfaces::MakeWallet(context, wallet)};
+            const auto created{wallet_interface->createHiveBct(bee_count, contribute, honey, change)};
+            if (!created) {
+                const std::string error{util::ErrorString(created).original};
+                if (error.find("before Hive activation") != std::string::npos ||
+                    error.find("only available on Maza chains") != std::string::npos) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, error);
+                }
+                if (error.find("Insufficient funds") != std::string::npos) {
+                    throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, error);
+                }
+                throw JSONRPCError(RPC_WALLET_ERROR, error);
+            }
+            return (*created)->GetHash().GetHex();
         },
     };
 }
@@ -1276,6 +1535,11 @@ std::span<const CRPCCommand> GetWalletRPCCommands()
         {"wallet", &createwallet},
         {"wallet", &createwalletdescriptor},
         {"wallet", &createbees},
+        {"wallet", &getbeecreationtxid},
+        {"wallet", &getbctinfo},
+        {"wallet", &gethiveinfo},
+        // Keep network population RPC registration adjacent to wallet Hive RPCs.
+        {"wallet", &getnetworkhiveinfo},
         {"wallet", &derivehdkey},
         {"wallet", &restorewallet},
         {"wallet", &encryptwallet},

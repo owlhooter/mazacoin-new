@@ -15,7 +15,8 @@ int main()
     }
     for (int i = 0; i < 5; ++i) {
         for (bool active : {false, true}) {
-            if (HiveStreakAllowsChild(chain[i], active) != (active && i < 2)) {
+            const bool expected{active && (chain[i].nNonce != 192 || i < 2)};
+            if (HiveStreakAllowsChild(chain[i], active) != expected) {
                 std::fprintf(stderr, "wrong Hive eligibility after %d Hive parents, active=%d\n", i, int(active));
                 return 1;
             }

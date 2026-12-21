@@ -24,7 +24,7 @@ struct VerifiedBct {
     CAmount effective_value;
 };
 
-enum class BeeCountStatus { ACCEPT, BELOW_MINIMUM, BELOW_COST, NONCE_OUT_OF_RANGE };
+enum class BeeCountStatus { ACCEPT, BELOW_MINIMUM, BELOW_COST, NONCE_OUT_OF_RANGE, INVALID_PARAMETERS };
 struct BeeCountResult {
     CAmount cost;
     uint32_t count; // Zero when an amount check failed before division.
@@ -32,15 +32,19 @@ struct BeeCountResult {
 };
 
 // Maza 0.16.4 validation.cpp:1137-1169 and pow.cpp:739-760.
-// Preconditions: valid positive parameters and a height for which legacy's
-// signed subsidy shift is defined. No chain, proof parsing, or I/O involved.
+// Invalid arithmetic parameters or shifts fail closed before division/shifting.
+// No chain, proof parsing, or I/O involved.
 inline BeeCountResult CheckBeeCount(VerifiedBct bct, uint32_t nonce, const BeeCostParams& params)
 {
-    assert(bct.creation_height >= 0 && params.halving_interval > 0);
-    assert(params.cost_factor > 0 && params.minimum_cost > 0);
+    if (bct.creation_height < 0 || params.halving_interval <= 0 ||
+        params.cost_factor <= 0 || params.minimum_cost <= 0) {
+        return {0, 0, BeeCountStatus::INVALID_PARAMETERS};
+    }
     const int drop_height = params.allow_min_difficulty ? 10 : 100000;
-    const int halvings = (bct.creation_height - drop_height) / params.halving_interval;
-    assert(halvings >= 0 && halvings < std::numeric_limits<CAmount>::digits + 1);
+    const int64_t halvings{(int64_t{bct.creation_height} - drop_height) / params.halving_interval};
+    if (halvings < 0 || halvings >= std::numeric_limits<CAmount>::digits + 1) {
+        return {0, 0, BeeCountStatus::INVALID_PARAMETERS};
+    }
     const CAmount initial = (bct.creation_height >= drop_height ? 1000 : 5000) * COIN;
     const CAmount subsidy = std::max(COIN, initial >> halvings);
     const CAmount cost = std::max(params.minimum_cost, subsidy / params.cost_factor);

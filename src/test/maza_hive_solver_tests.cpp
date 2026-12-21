@@ -85,11 +85,27 @@ int main()
     check("empty bins", !SolveHiveBees(challenge, {}, BITS).has_value());
     check("zero-count bin", !SolveHiveBees(challenge, {{txid_a, 5, 0}}, BITS).has_value());
 
+    // A difficulty transition must feed the candidate SMA target to the
+    // solver.  Locate a bee that passes the candidate target but not the
+    // preceding (harder) target, then prove the exact one-bee window is
+    // accepted only under the candidate target.
+    constexpr uint32_t PRECEDING_BITS{0x1f0fffff};
+    uint32_t transition_bee{0};
+    for (;; ++transition_bee) {
+        const auto hash{BeeSelectionHash(challenge, txid_a, transition_bee)};
+        if (BeeSelectionPass(hash, BITS) && !BeeSelectionPass(hash, PRECEDING_BITS)) break;
+    }
+    const std::vector<HiveBeeRange> transition_bin{{txid_a, transition_bee, 1}};
+    check("candidate SMA target accepts transition bee",
+          SolveHiveBees(challenge, transition_bin, BITS).has_value());
+    check("preceding target rejects transition bee",
+          !SolveHiveBees(challenge, transition_bin, PRECEDING_BITS).has_value());
+
     // 5. Window touching the top of the bee index space must not wrap: the
     //    solver may only return one of the two real top bees, and must stop.
     const std::vector<HiveBeeRange> bins_top{{txid_a, 0xfffffffeU, 3}};
     const auto sol_top{SolveHiveBees(challenge, bins_top, BITS)};
-    check("top-of-range window terminates", [&] {
+    check("top-of-range window terminates without wrap", [&] {
         if (!sol_top.has_value()) return true;
         return sol_top->bee == 0xffffffffU || sol_top->bee == 0xfffffffeU;
     }());

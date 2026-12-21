@@ -39,7 +39,7 @@ BOOST_AUTO_TEST_CASE(ensure_unique_wallet_name)
     BOOST_CHECK_THROW(TestWalletName("/wallet/foobar", "foo"), UniValue);
 }
 
-BOOST_AUTO_TEST_CASE(createbees_cost_includes_contribution_floor)
+BOOST_AUTO_TEST_CASE(createbees_cost_preserves_legacy_gross_bee_cost)
 {
     Consensus::Params::Maza::HiveGate hive;
     hive.bee_min_difficulty = true;
@@ -51,19 +51,291 @@ BOOST_AUTO_TEST_CASE(createbees_cost_includes_contribution_floor)
     const auto contributed = CalculateHiveBctCost(hive, 100, 1, true);
     BOOST_REQUIRE(contributed);
     BOOST_CHECK_GE(*contributed, hive.bee_min_cost);
-    BOOST_CHECK_EQUAL(*contributed, 11112);
+    BOOST_CHECK_EQUAL(*contributed, 10000);
+    BOOST_CHECK_EQUAL(maza::LegacyHiveContribution(*contributed, hive.contribution_factor), 1500);
+    BOOST_CHECK_EQUAL(*contributed - maza::LegacyHiveContribution(*contributed, hive.contribution_factor), 8500);
 
+    // Legacy createbees uses beeCost*bee_count as gross and splits the
+    // quotient-plus-half contribution from that same value.
+    hive.bee_min_cost = 12345;
+    const auto rounded_contribution = CalculateHiveBctCost(hive, 100, 1, true);
+    BOOST_REQUIRE(rounded_contribution);
+    BOOST_CHECK_EQUAL(*rounded_contribution, 12345);
+    BOOST_CHECK_EQUAL(maza::LegacyHiveContribution(*rounded_contribution, hive.contribution_factor), 1851);
+    BOOST_CHECK_EQUAL(*rounded_contribution - maza::LegacyHiveContribution(*rounded_contribution, hive.contribution_factor), 10494);
+
+    hive.bee_min_cost = 10000;
     const auto no_contribution = CalculateHiveBctCost(hive, 100, 1, false);
     BOOST_REQUIRE(no_contribution);
     BOOST_CHECK_EQUAL(*no_contribution, 10000);
     BOOST_CHECK(!CalculateHiveBctCost(hive, 100, 0, true));
     BOOST_CHECK(!CalculateHiveBctCost(hive, -1, 1, true));
+    // The RPC height snapshot must remain representable before the consensus
+    // cost helper is called; an overflow could turn a mature tip negative.
+    BOOST_CHECK(!CalculateHiveBctCost(hive, -1, 1, false));
 
     hive.bee_halving_interval = 0;
     BOOST_CHECK(!CalculateHiveBctCost(hive, 100, 1, true));
 
-    hive.contribution_factor = MAX_MONEY / hive.bee_min_cost + 1;
-    BOOST_CHECK(!CalculateHiveBctCost(hive, 100, 1, true));
+    hive.contribution_factor = 10;
+    hive.bee_min_cost = 10000;
+    hive.bee_cost_factor = 1;
+    BOOST_CHECK(!CalculateHiveBctCost(hive, 100, MAX_MONEY / (1000 * COIN), true));
+
+    // A valid positive divisor can still round the per-bee cost to zero at a
+    // high halving count when the minimum cost is zero; reject before dividing
+    // MAX_MONEY by that cost.
+    hive.bee_halving_interval = 1;
+    hive.bee_cost_factor = 2000000000;
+    hive.bee_min_cost = 0;
+    BOOST_CHECK(!CalculateHiveBctCost(hive, 72, 1, true));
+
+    hive.bee_halving_interval = 210000;
+    hive.bee_cost_factor = 100000000;
+    BOOST_CHECK(!CalculateHiveBctCost(hive, 100, 1, false));
+    hive.bee_min_cost = 10000;
+    const int height_at_maximum_defined_shift{10 + 63 * hive.bee_halving_interval};
+    const auto maximum_defined_shift{CalculateHiveBctCost(hive, height_at_maximum_defined_shift, 1, false)};
+    BOOST_REQUIRE(maximum_defined_shift);
+    BOOST_CHECK_EQUAL(*maximum_defined_shift, hive.bee_min_cost);
+}
+
+BOOST_AUTO_TEST_CASE(createbees_cost_preserves_high_maza_money_range)
+{
+    Consensus::Params::Maza::HiveGate hive;
+    hive.bee_min_difficulty = true;
+    hive.bee_halving_interval = 210000;
+    hive.bee_cost_factor = 100000000;
+    hive.bee_min_cost = 30000000 * COIN;
+    hive.contribution_factor = 10;
+
+    const auto gross{CalculateHiveBctCost(hive, 100, 1, true)};
+    BOOST_REQUIRE(gross);
+    BOOST_CHECK_GT(*gross, MAX_MONEY);
+    BOOST_CHECK_LE(*gross, maza::MAX_OUTPUT_TOTAL);
+
+    const auto outputs{HiveBctOutputsForCost(*gross, true, hive.contribution_factor)};
+    BOOST_REQUIRE(outputs);
+    BOOST_CHECK_EQUAL(outputs->Total(), *gross);
+    BOOST_CHECK_GT(outputs->bct + outputs->contribution, MAX_MONEY);
+    BOOST_CHECK(HiveBctRequiredFunding(*gross, COIN));
+}
+
+BOOST_AUTO_TEST_CASE(createbees_change_follows_consensus_outputs)
+{
+    // The BCT is vout 0 and the optional contribution is vout 1.  Change must
+    // never be randomized before the consensus outputs, including a malformed
+    // caller that reports zero recipients.
+    BOOST_CHECK_EQUAL(HIVE_BCT_OUTPUT_INDEX, 0U);
+    BOOST_CHECK_EQUAL(HIVE_CONTRIBUTION_OUTPUT_INDEX, 1U);
+    BOOST_CHECK_EQUAL(HiveBctChangePosition(false), 1U);
+    BOOST_CHECK_EQUAL(HiveBctChangePosition(true), 2U);
+    BOOST_CHECK_EQUAL(HiveBctConsensusOutputCount(false), 1U);
+    BOOST_CHECK_EQUAL(HiveBctConsensusOutputCount(true), 2U);
+
+    // These are the positions CreateTransaction must reserve before it is
+    // allowed to append wallet change.  Keep the assertion in the RPC suite
+    // so a future recipient-vector change cannot silently move either output.
+    const auto no_contribution_change = HiveBctChangePosition(false);
+    const auto contribution_change = HiveBctChangePosition(true);
+    BOOST_CHECK_EQUAL(no_contribution_change, HiveBctConsensusOutputCount(false));
+    BOOST_CHECK_EQUAL(contribution_change, HiveBctConsensusOutputCount(true));
+    BOOST_CHECK_LT(HIVE_BCT_OUTPUT_INDEX, no_contribution_change);
+    BOOST_CHECK_LT(HIVE_BCT_OUTPUT_INDEX, contribution_change);
+    BOOST_CHECK_LT(HIVE_CONTRIBUTION_OUTPUT_INDEX, contribution_change);
+}
+
+BOOST_AUTO_TEST_CASE(createbees_requires_funded_cost_plus_fee)
+{
+    BOOST_CHECK_EQUAL(*HiveBctRequiredFunding(1000, 25), 1025);
+    BOOST_CHECK(!HiveBctRequiredFunding(-1, 25));
+    BOOST_CHECK(!HiveBctRequiredFunding(1000, -1));
+    BOOST_CHECK(!HiveBctRequiredFunding(maza::MAX_OUTPUT_TOTAL, 1));
+
+    const auto values = HiveBctOutputsForCost(10000, true, 10);
+    BOOST_REQUIRE(values);
+    BOOST_CHECK_EQUAL(values->bct, 8500);
+    BOOST_CHECK_EQUAL(values->contribution, 1500);
+    BOOST_CHECK_EQUAL(values->Total(), 10000);
+    BOOST_CHECK(!HiveBctOutputsForCost(100, true, 0));
+
+
+    const auto no_contribution_values = HiveBctOutputsForCost(11111, false, 10);
+    BOOST_REQUIRE(no_contribution_values);
+    BOOST_CHECK_EQUAL(no_contribution_values->bct, 11111);
+    BOOST_CHECK_EQUAL(no_contribution_values->contribution, 0);
+    BOOST_CHECK_EQUAL(no_contribution_values->Total(), 11111);
+}
+
+BOOST_AUTO_TEST_CASE(createbees_assembled_output_values_and_scripts)
+{
+    const CScript bct{OP_1};
+    CScript contribution{OP_RETURN};
+    contribution << std::vector<unsigned char>{0x01};
+    const CScript change{OP_2};
+
+    const std::vector<CTxOut> with_contribution{
+        CTxOut{900, bct}, CTxOut{100, contribution}, CTxOut{50, change}};
+    BOOST_CHECK(HiveBctOutputLayoutMatches(with_contribution, bct, 900, true, contribution, 100));
+
+    auto wrong_order = with_contribution;
+    std::swap(wrong_order[0], wrong_order[2]);
+    BOOST_CHECK(!HiveBctOutputLayoutMatches(wrong_order, bct, 900, true, contribution, 100));
+
+    auto wrong_contribution = with_contribution;
+    wrong_contribution[1].nValue = 99;
+    BOOST_CHECK(!HiveBctOutputLayoutMatches(wrong_contribution, bct, 900, true, contribution, 100));
+
+    BOOST_CHECK(HiveBctChangeOutputMatches(with_contribution, true, change));
+    BOOST_CHECK(!HiveBctChangeOutputMatches(with_contribution, false, change));
+    auto moved_change = with_contribution;
+    std::swap(moved_change[1], moved_change[2]);
+    BOOST_CHECK(!HiveBctChangeOutputMatches(moved_change, true, change));
+
+    BOOST_CHECK(HiveBctTransactionLayoutMatches(with_contribution, bct, 900, true,
+                                                contribution, 100, change));
+    BOOST_CHECK(!HiveBctTransactionLayoutMatches(moved_change, bct, 900, true,
+                                                 contribution, 100, change));
+    BOOST_CHECK(HiveBctTransactionLayoutMatches(with_contribution, bct, 900, true,
+                                                contribution, 100, std::nullopt));
+
+    // createbees must preserve both wallet-selected destinations: the honey
+    // script embedded in the BCT is vout 0 and the requested change follows
+    // the consensus outputs.
+    BOOST_CHECK(HiveBctSelectedOutputScriptsMatch(with_contribution, bct, true, change));
+    BOOST_CHECK(!HiveBctSelectedOutputScriptsMatch(with_contribution, CScript{OP_2}, true, change));
+    BOOST_CHECK(!HiveBctSelectedOutputScriptsMatch(with_contribution, bct, true, CScript{OP_3}));
+
+
+    const auto built{BuildHiveBctConsensusOutputs(1000, true, 10, bct, contribution)};
+    BOOST_REQUIRE(built);
+    BOOST_REQUIRE_EQUAL(built->size(), 2U);
+    BOOST_CHECK_EQUAL(built->at(0).value, 850);
+    BOOST_CHECK(built->at(0).script == bct);
+    BOOST_CHECK_EQUAL(built->at(1).value, 150);
+    BOOST_CHECK(built->at(1).script == contribution);
+    BOOST_CHECK(!BuildHiveBctConsensusOutputs(0, false, 10, bct, CScript{}));
+    BOOST_CHECK(!BuildHiveBctConsensusOutputs(-1, false, 10, bct, CScript{}));
+    BOOST_CHECK(!BuildHiveBctConsensusOutputs(1000, false, 0, bct, CScript{}));
+    BOOST_CHECK(!BuildHiveBctConsensusOutputs(1000, false, 10, CScript{}, CScript{}));
+    BOOST_CHECK(!BuildHiveBctConsensusOutputs(1000, true, 10, bct, CScript{}));
+    const auto no_contribution{BuildHiveBctConsensusOutputs(1000, false, 10, bct, CScript{})};
+    BOOST_REQUIRE(no_contribution);
+    BOOST_REQUIRE_EQUAL(no_contribution->size(), 1U);
+    BOOST_CHECK_EQUAL(no_contribution->front().value, 1000);
+}
+
+BOOST_AUTO_TEST_CASE(createbees_legacy_age_boundaries)
+{
+    const auto conflicted_depth{CalculateHiveBctAge(-1, 40, 100)};
+    BOOST_CHECK(conflicted_depth.status == HiveBctAgeStatus::IMMATURE);
+    BOOST_CHECK_EQUAL(conflicted_depth.blocks_left, 142);
+    const auto testnet_at_threshold{CalculateHiveBctAge(40, 40, 100)};
+    BOOST_CHECK(testnet_at_threshold.status == HiveBctAgeStatus::IMMATURE);
+    BOOST_CHECK_EQUAL(testnet_at_threshold.blocks_left, 101);
+    const auto testnet_first_mature{CalculateHiveBctAge(41, 40, 100)};
+    BOOST_CHECK(testnet_first_mature.status == HiveBctAgeStatus::MATURE);
+    BOOST_CHECK_EQUAL(testnet_first_mature.blocks_left, 100);
+    const auto final_live{CalculateHiveBctAge(140, 40, 100)};
+    BOOST_CHECK(final_live.status == HiveBctAgeStatus::MATURE);
+    BOOST_CHECK_EQUAL(final_live.blocks_left, 1);
+    const auto expired{CalculateHiveBctAge(141, 40, 100)};
+    BOOST_CHECK(expired.status == HiveBctAgeStatus::EXPIRED);
+    BOOST_CHECK_EQUAL(expired.blocks_left, 0);
+
+    const auto mainnet_at_threshold{CalculateHiveBctAge(720, 720, 10080)};
+    BOOST_CHECK(mainnet_at_threshold.status == HiveBctAgeStatus::IMMATURE);
+    BOOST_CHECK_EQUAL(mainnet_at_threshold.blocks_left, 10081);
+    const auto mainnet_first_mature{CalculateHiveBctAge(721, 720, 10080)};
+    BOOST_CHECK(mainnet_first_mature.status == HiveBctAgeStatus::MATURE);
+    BOOST_CHECK_EQUAL(mainnet_first_mature.blocks_left, 10080);
+    const auto mainnet_final_live{CalculateHiveBctAge(10800, 720, 10080)};
+    BOOST_CHECK(mainnet_final_live.status == HiveBctAgeStatus::MATURE);
+    BOOST_CHECK_EQUAL(mainnet_final_live.blocks_left, 1);
+    const auto mainnet_expired{CalculateHiveBctAge(10801, 720, 10080)};
+    BOOST_CHECK(mainnet_expired.status == HiveBctAgeStatus::EXPIRED);
+    BOOST_CHECK_EQUAL(mainnet_expired.blocks_left, 0);
+}
+
+BOOST_AUTO_TEST_CASE(createbees_funded_wallet_selected_destinations)
+{
+    // Model the funded createbees boundary: the wallet must have enough input
+    // value for the gross BCT cost plus fee, while preserving the selected
+    // honey and change destinations in consensus order.
+    constexpr CAmount gross_cost{11111};
+    constexpr CAmount fee{25};
+    const auto required = HiveBctRequiredFunding(gross_cost, fee);
+    BOOST_REQUIRE(required);
+    BOOST_CHECK_EQUAL(*required, gross_cost + fee);
+    BOOST_CHECK(!HiveBctRequiredFunding(gross_cost, -1));
+    BOOST_CHECK(!HiveBctRequiredFunding(maza::MAX_OUTPUT_TOTAL, 1));
+
+    const CScript honey{OP_1};
+    const CScript contribution{OP_RETURN};
+    const CScript change{OP_2};
+    const std::vector<CTxOut> funded_outputs{
+        CTxOut{10000, honey}, CTxOut{1111, contribution}, CTxOut{250, change}};
+
+    // The RPC result's committed BCT is vout 0; assert the concrete funded
+    // transaction shape before the broader layout predicate is exercised.
+    BOOST_CHECK_EQUAL(funded_outputs.front().nValue, 10000);
+    BOOST_CHECK(funded_outputs.front().scriptPubKey == honey);
+    BOOST_CHECK_EQUAL(funded_outputs.at(1).nValue, 1111);
+    BOOST_CHECK(funded_outputs.at(1).scriptPubKey == contribution);
+
+    BOOST_CHECK(HiveBctTransactionLayoutMatches(
+        funded_outputs, honey, 10000, true, contribution, 1111, change));
+    BOOST_CHECK(HiveBctSelectedOutputScriptsMatch(funded_outputs, honey, true, change));
+
+    // Preserving the output positions is not sufficient if the contribution
+    // value or script is altered.  The wallet boundary must reject a funded
+    // transaction whose vout ordering looks correct but no longer matches the
+    // consensus contribution contract.
+    auto wrong_contribution_script = funded_outputs;
+    wrong_contribution_script[1].scriptPubKey = CScript{OP_1};
+    BOOST_CHECK(!HiveBctTransactionLayoutMatches(
+        wrong_contribution_script, honey, 10000, true, contribution, 1111, change));
+    auto wrong_contribution_value = funded_outputs;
+    wrong_contribution_value[1].nValue += 1;
+    BOOST_CHECK(!HiveBctTransactionLayoutMatches(
+        wrong_contribution_value, honey, 10000, true, contribution, 1111, change));
+
+    // A wallet-selected destination must not be allowed to move ahead of the
+    // consensus outputs, even when the transaction is otherwise funded.
+    const std::vector<CTxOut> moved_change{
+        CTxOut{250, change}, CTxOut{10000, honey}, CTxOut{1111, contribution}};
+    BOOST_CHECK(!HiveBctTransactionLayoutMatches(
+        moved_change, honey, 10000, true, contribution, 1111, change));
+
+    // The no-contribution form still has a positional BCT output and must
+    // reject a transaction that only contains a wallet-selected change output.
+    const std::vector<CTxOut> no_contribution{
+        CTxOut{11111, honey}, CTxOut{250, change}};
+    BOOST_CHECK(HiveBctTransactionLayoutMatches(
+        no_contribution, honey, 11111, false, contribution, 0, change));
+    const std::vector<CTxOut> change_only{CTxOut{250, change}};
+    BOOST_CHECK(!HiveBctSelectedOutputScriptsMatch(change_only, honey, false, change));
+
+    // The fee is funded by inputs, not by silently changing either consensus
+    // output.  A transaction that preserves the scripts but changes the
+    // contribution amount must still fail the complete production boundary.
+    auto fee_paid_from_contribution = funded_outputs;
+    fee_paid_from_contribution[1].nValue -= fee;
+    BOOST_CHECK(!HiveBctTransactionLayoutMatches(
+        fee_paid_from_contribution, honey, 10000, true, contribution, 1111, change));
+}
+
+BOOST_AUTO_TEST_CASE(getbctinfo_accounting_fixture)
+{
+    const CScript honey{OP_1};
+    const CScript donation{OP_RETURN};
+    const std::vector<CTxOut> outputs{
+        CTxOut{9000, honey}, CTxOut{1000, donation}, CTxOut{250, CScript{OP_2}}};
+    BOOST_CHECK(HiveBctOutputLayoutMatches(outputs, honey, 9000, true, donation, 1000));
+    BOOST_CHECK_EQUAL(outputs[HIVE_BCT_OUTPUT_INDEX].nValue, 9000);
+    BOOST_CHECK_EQUAL(outputs[HIVE_CONTRIBUTION_OUTPUT_INDEX].nValue, 1000);
+    BOOST_CHECK(outputs[HIVE_CONTRIBUTION_OUTPUT_INDEX].scriptPubKey == donation);
+    BOOST_CHECK(HiveBctChangeOutputMatches(outputs, true, CScript{OP_2}));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

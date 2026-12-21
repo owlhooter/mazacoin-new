@@ -72,6 +72,10 @@ WalletView::WalletView(WalletModel* wallet_model, const PlatformStyle* _platform
     community_contribution->setChecked(true);
     auto* create_bct = new QPushButton(tr("Create Hive BCT"), hivePage);
     create_bct->setObjectName(QStringLiteral("createHiveBctButton"));
+    auto* beekeeper_enabled = new QCheckBox(tr("Enable wallet BeeKeeper mining"), hivePage);
+    beekeeper_enabled->setObjectName(QStringLiteral("beeKeeperEnabled"));
+    beekeeper_enabled->setChecked(walletModel->wallet().isBeeKeeperEnabled());
+    hive_layout->addWidget(beekeeper_enabled, 0, Qt::AlignHCenter);
     auto* create_controls = new QHBoxLayout;
     create_controls->addWidget(new QLabel(tr("Bee count:"), hivePage));
     create_controls->addWidget(bee_count);
@@ -193,8 +197,9 @@ WalletView::WalletView(WalletModel* wallet_model, const PlatformStyle* _platform
             }
             maza::qt::AddWalletBct(summary, status.depth_in_main_chain, maturity, hive.bee_lifespan_blocks);
         }
-    const auto keeper_state{maza::qt::BeeKeeperAvailability(
-        walletModel->getEncryptionStatus() == WalletModel::Locked)};
+        const auto keeper_state{maza::qt::BeeKeeperAvailability(
+            walletModel->getEncryptionStatus() == WalletModel::Locked,
+            walletModel->wallet().isBeeKeeperEnabled())};
         hive_status->setText(tr("BeeKeeper: %1.\nWallet Hive BCTs: %2 total, %3 immature, %4 mature, %5 expired. Maturity threshold: %6 confirmations (mature above threshold).\n")
             .arg(QString::fromUtf8(keeper_state.data(), static_cast<qsizetype>(keeper_state.size())))
             .arg(summary.total).arg(summary.immature).arg(summary.mature).arg(summary.expired).arg(maturity));
@@ -202,6 +207,9 @@ WalletView::WalletView(WalletModel* wallet_model, const PlatformStyle* _platform
 
 
     // Handle changes in encryption status
+    connect(beekeeper_enabled, &QCheckBox::toggled, this, [this](bool enabled) {
+        walletModel->wallet().setBeeKeeperEnabled(enabled);
+    });
     connect(walletModel, &WalletModel::encryptionStatusChanged, this, &WalletView::encryptionStatusChanged);
     connect(walletModel, &WalletModel::encryptionStatusChanged, this, [this] {
         if (currentWidget() != hivePage) return;

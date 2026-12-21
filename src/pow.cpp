@@ -10,6 +10,7 @@
 #include <primitives/block.h>
 #include <uint256.h>
 #include <util/check.h>
+#include <versionbits.h>
 
 #include <algorithm>
 #include <array>
@@ -28,6 +29,10 @@ unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHead
     // with the Hive block gate (P0-2e); until then their expectation mismatches
     // nBits and the exact-nBits check in ContextualCheckBlockHeader fails closed.
     if (params.maza.enabled) {
+        static VersionBitsCache versionbitscache;
+        const bool minotaurx_active{params.fPowNoRetargeting && params.maza.hive_activation_height == 0
+            ? true
+            : versionbitscache.IsActiveAfter(pindexLast, params, Consensus::DEPLOYMENT_MAZA_MINOTAURX)};
         // Regtest runs Maza consensus with legacy regtest difficulty semantics:
         // no retargeting, every block at the genesis 0x207fffff bits (legacy
         // 0.16.4 CRegTestParams fPowNoRetargeting). Without this the LWMA path
@@ -36,7 +41,7 @@ unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHead
         // fail ~half the time even at 1M tries.
         if (params.fPowNoRetargeting) return pindexLast->nBits;
         const bool testnet{params.fPowAllowMinDifficultyBlocks};
-        if (pindexLast->nHeight + 1 > params.maza.hive_activation_height) {
+        if (minotaurx_active) {
             const uint32_t algorithm{(static_cast<uint32_t>(pblock->nVersion) >> 16) & 0xffU};
             if (algorithm > 1) {
                 // Unknown post-fork algorithm: return the legacy maximum so
@@ -228,9 +233,9 @@ uint32_t GetNextWorkRequiredPreDGW(const CBlockIndex* last, int64_t candidate_ti
     const uint32_t limit_bits{pow_limit.GetCompact()};
     if (!last) return limit_bits;
 
-    assert(params.target_spacing > 0);
+    if (params.target_spacing <= 0 || params.target_timespan <= 0) return limit_bits;
     const int64_t interval{params.target_timespan / params.target_spacing};
-    assert(interval > 0);
+    if (interval <= 0) return limit_bits;
     const int64_t averaging_interval{20 * interval}; // 80 blocks with historical parameters.
     const int64_t next_height{int64_t{last->nHeight} + 1};
     if (next_height < averaging_interval) return UintToArith256(params.starting_target).GetCompact();
@@ -282,7 +287,7 @@ uint32_t DarkGravityWave(const CBlockIndex* last, const SHA256DifficultyParams& 
     }
 
     // Measure 23 gaps but scale against 24 spacings, as in the legacy code.
-    assert(params.target_spacing > 0);
+    if (params.target_spacing <= 0) return pow_limit.GetCompact();
     const int64_t target_timespan{WINDOW * params.target_spacing};
     const int64_t elapsed{std::clamp(last->GetBlockTime() - block->GetBlockTime(),
                                      target_timespan / 3, target_timespan * 3)};

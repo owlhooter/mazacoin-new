@@ -52,7 +52,7 @@ def main():
         binary = output / name
         subprocess.run([*common, *(f"-D{macro}=1" for macro in config), *flags,
                         here / "maza_versionbits_cursor_tests.cpp",
-                        here.parent.parent / "consensus" / "maza_versionbits_replay.cpp",
+                        here.parent / "consensus" / "maza_versionbits_replay.cpp",
                         *(legacy / tu for tu in ("versionbits.cpp", "chain.cpp", "uint256.cpp",
                                                   "utilstrencodings.cpp")), "-o", binary], check=True)
         print(f"{name}:", flush=True)
