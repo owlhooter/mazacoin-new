@@ -193,11 +193,11 @@ WalletView::WalletView(WalletModel* wallet_model, const PlatformStyle* _platform
             }
             maza::qt::AddWalletBct(summary, status.depth_in_main_chain, maturity, hive.bee_lifespan_blocks);
         }
-        const auto keeper_state{walletModel->getEncryptionStatus() == WalletModel::Locked
-                                    ? tr("locked; unlock the wallet to allow Hive attempts")
-                                    : tr("available; attempts wake automatically on validated tip changes")};
+    const auto keeper_state{maza::qt::BeeKeeperAvailability(
+        walletModel->getEncryptionStatus() == WalletModel::Locked)};
         hive_status->setText(tr("BeeKeeper: %1.\nWallet Hive BCTs: %2 total, %3 immature, %4 mature, %5 expired. Maturity threshold: %6 confirmations (mature above threshold).\n")
-            .arg(keeper_state).arg(summary.total).arg(summary.immature).arg(summary.mature).arg(summary.expired).arg(maturity));
+            .arg(QString::fromUtf8(keeper_state.data(), static_cast<qsizetype>(keeper_state.size())))
+            .arg(summary.total).arg(summary.immature).arg(summary.mature).arg(summary.expired).arg(maturity));
     });
 
 

@@ -8,6 +8,7 @@
 #include <interfaces/wallet.h>
 
 #include <cstdint>
+#include <string_view>
 
 namespace maza::qt {
 
@@ -17,6 +18,12 @@ struct HiveWalletStatus {
     int mature{0};
     int expired{0};
 };
+
+inline std::string_view BeeKeeperAvailability(bool wallet_locked)
+{
+    return wallet_locked ? "locked; unlock the wallet to allow Hive attempts"
+                         : "available; attempts wake automatically on validated tip changes";
+}
 
 inline bool IsWalletBct(const interfaces::WalletTx& wallet_tx, const CScript& creation_script)
 {
