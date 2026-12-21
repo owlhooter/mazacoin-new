@@ -390,9 +390,15 @@ void TestGUI(interfaces::Node& node, const std::shared_ptr<CWallet>& wallet)
     auto* hive_bee_count = walletView.findChild<QSpinBox*>("createHiveBeeCount");
     auto* hive_contribution = walletView.findChild<QCheckBox*>("createHiveCommunityContribution");
     auto* create_hive_bct = walletView.findChild<QPushButton*>("createHiveBctButton");
+    auto* refresh_hive = walletView.findChild<QPushButton*>("refreshHiveStatusButton");
+    auto* hive_status = walletView.findChild<QLabel*>("hivePageStatus");
     QVERIFY(hive_bee_count);
     QVERIFY(hive_contribution);
     QVERIFY(create_hive_bct);
+    QVERIFY(refresh_hive);
+    QVERIFY(hive_status);
+    refresh_hive->click();
+    QVERIFY(hive_status->text().contains("available; attempts wake automatically"));
     hive_bee_count->setValue(13);
     hive_contribution->setChecked(false);
     const auto wallet_tx_count = walletModel.wallet().getWalletTxs().size();
@@ -426,7 +432,7 @@ void TestGUI(interfaces::Node& node, const std::shared_ptr<CWallet>& wallet)
     create_hive_bct->click();
     QVERIFY(affirmative_text.contains("2147483647 bees"));
     QVERIFY(affirmative_text.contains("with"));
-    QVERIFY(walletView.findChild<QLabel*>("hivePageStatus")->text().size() > 0);
+    QVERIFY(!hive_status->text().isEmpty());
     QCOMPARE(walletModel.wallet().getWalletTxs().size(), wallet_tx_count);
 }
 

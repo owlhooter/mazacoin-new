@@ -193,13 +193,20 @@ WalletView::WalletView(WalletModel* wallet_model, const PlatformStyle* _platform
             }
             maza::qt::AddWalletBct(summary, status.depth_in_main_chain, maturity, hive.bee_lifespan_blocks);
         }
-        hive_status->setText(tr("Wallet Hive BCTs: %1 total, %2 immature, %3 mature, %4 expired. Maturity threshold: %5 confirmations (mature above threshold).\nCreate BCT controls are available above; wallet Hive mining is not yet exposed here.")
-            .arg(summary.total).arg(summary.immature).arg(summary.mature).arg(summary.expired).arg(maturity));
+        const auto keeper_state{walletModel->getEncryptionStatus() == WalletModel::Locked
+                                    ? tr("locked; unlock the wallet to allow Hive attempts")
+                                    : tr("available; attempts wake automatically on validated tip changes")};
+        hive_status->setText(tr("BeeKeeper: %1.\nWallet Hive BCTs: %2 total, %3 immature, %4 mature, %5 expired. Maturity threshold: %6 confirmations (mature above threshold).\n")
+            .arg(keeper_state).arg(summary.total).arg(summary.immature).arg(summary.mature).arg(summary.expired).arg(maturity));
     });
 
 
     // Handle changes in encryption status
     connect(walletModel, &WalletModel::encryptionStatusChanged, this, &WalletView::encryptionStatusChanged);
+    connect(walletModel, &WalletModel::encryptionStatusChanged, this, [this] {
+        if (currentWidget() != hivePage) return;
+        if (const auto refresh = hivePage->findChild<QPushButton*>(QStringLiteral("refreshHiveStatusButton"))) refresh->click();
+    });
 
     // Balloon pop-up for new transaction
     auto* transaction_model = walletModel->getTransactionTableModel();
