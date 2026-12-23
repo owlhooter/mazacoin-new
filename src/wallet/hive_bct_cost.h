@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -38,6 +39,19 @@ inline HiveBctAge CalculateHiveBctAge(int depth, int gestation, int lifespan)
     const auto status{expired ? HiveBctAgeStatus::EXPIRED :
                       depth > gestation ? HiveBctAgeStatus::MATURE : HiveBctAgeStatus::IMMATURE};
     return {status, std::max<int64_t>(0, lifetime - depth + 1)};
+}
+
+// The aggregate Hive reward projection is not a single consensus output, so
+// bound it by CAmount's representable range rather than Bitcoin's MAX_MONEY.
+// Invalid parameters or a product overflow retain the RPC's fail-closed zero.
+inline CAmount CalculateHiveHoneyPot(int lifespan_blocks, CAmount hive_reward,
+                                     int typical_block_spacing)
+{
+    if (lifespan_blocks <= 0 || hive_reward <= 0 || typical_block_spacing <= 0 ||
+        lifespan_blocks > std::numeric_limits<CAmount>::max() / hive_reward) {
+        return 0;
+    }
+    return (static_cast<CAmount>(lifespan_blocks) * hive_reward) / typical_block_spacing;
 }
 
 util::Result<CAmount> CalculateHiveBctCost(const Consensus::Params::Maza::HiveGate& hive,

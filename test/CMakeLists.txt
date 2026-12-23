@@ -115,7 +115,7 @@ endif()
 if(BUILD_TESTS AND BUILD_DAEMON AND BUILD_CLI AND Python3_Interpreter_FOUND)
   add_test(NAME maza_product_branding
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/maza_product_branding.py"
-      $<TARGET_FILE:bitcoind> $<TARGET_FILE:bitcoin-cli>
+      $<TARGET_FILE:bitcoind> $<TARGET_FILE:bitcoin-cli> $<TARGET_FILE:test_maza>
   )
   add_test(NAME maza_regtest_smoke
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/maza_regtest_smoke.py"

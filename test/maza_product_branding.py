@@ -2,7 +2,7 @@
 # Copyright (c) 2026 The Maza developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or https://opensource.org/license/mit/.
-"""Usage: python3 test/maza_product_branding.py <mazad> <maza-cli>"""
+"""Usage: python3 test/maza_product_branding.py <mazad> <maza-cli> <test_maza>"""
 
 import os
 from pathlib import Path
@@ -14,6 +14,9 @@ import unittest
 
 def run(binary, *args, **kwargs):
     return subprocess.run([binary, *args], capture_output=True, text=True, timeout=30, **kwargs)
+
+
+TEST_BINARY: Path | None = None
 
 
 class MazaProductBranding(unittest.TestCase):
@@ -28,6 +31,38 @@ class MazaProductBranding(unittest.TestCase):
                 self.assertTrue(binary.is_file(), binary)
                 self.assertEqual(binary.stem, name)
                 self.assertEqual(binary.resolve().stem, name)
+
+    def test_unit_test_executable_name(self):
+        if TEST_BINARY is None:
+            self.fail("test binary path must be passed to the branding test")
+        test_binary = TEST_BINARY
+        self.assertTrue(test_binary.is_file(), test_binary)
+        self.assertEqual(test_binary.stem, "test_maza")
+        self.assertEqual(test_binary.resolve().stem, "test_maza")
+
+    def test_coverage_and_installer_use_maza_test_name(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        coverage = (repo_root / "cmake/script/Coverage.cmake").read_text()
+        self.assertIn("--test-name test_maza", coverage)
+        self.assertIn("test_maza_coverage.info", coverage)
+        self.assertNotIn("test_bitcoin.info", coverage)
+
+        installer = (repo_root / "cmake/script/GenerateWindowsInstaller.cmake.in").read_text()
+        self.assertIn('set(BITCOIN_TEST_NAME "test_maza")', installer)
+
+    def test_main_unit_target_is_branded_with_legacy_build_alias(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        unit_cmake = (repo_root / "src/test/CMakeLists.txt").read_text()
+        self.assertIn("add_executable(test_maza", unit_cmake)
+        self.assertIn("add_custom_target(test_bitcoin DEPENDS test_maza)", unit_cmake)
+        self.assertIn("COMMAND test_maza --run_test=", unit_cmake)
+
+    def test_qt_unit_target_is_branded_with_legacy_build_alias(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        qt_cmake = (repo_root / "src/qt/test/CMakeLists.txt").read_text()
+        self.assertIn("add_executable(test_maza-qt", qt_cmake)
+        self.assertIn("add_custom_target(test_bitcoin-qt DEPENDS test_maza-qt)", qt_cmake)
+        self.assertIn("COMMAND test_maza-qt", qt_cmake)
 
     def test_version_banners(self):
         for binary, banner in [(DAEMON, "Maza daemon version "), (CLI, "Maza RPC client version ")]:
@@ -65,7 +100,7 @@ class MazaProductBranding(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    if len(sys.argv) != 4:
         raise SystemExit(__doc__)
-    DAEMON, CLI = (Path(binary).absolute() for binary in sys.argv[1:])
+    DAEMON, CLI, TEST_BINARY = (Path(binary).absolute() for binary in sys.argv[1:])
     unittest.main(argv=sys.argv[:1])

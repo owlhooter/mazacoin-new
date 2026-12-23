@@ -11,6 +11,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <limits>
 #include <optional>
 #include <string>
 
@@ -119,6 +120,23 @@ BOOST_AUTO_TEST_CASE(createbees_cost_preserves_high_maza_money_range)
     BOOST_CHECK_EQUAL(outputs->Total(), *gross);
     BOOST_CHECK_GT(outputs->bct + outputs->contribution, MAX_MONEY);
     BOOST_CHECK(HiveBctRequiredFunding(*gross, COIN));
+}
+
+BOOST_AUTO_TEST_CASE(network_hive_honey_pot_preserves_full_amount_range)
+{
+    constexpr int lifespan_blocks{1000};
+    constexpr CAmount hive_reward{30'000'000 * COIN};
+    constexpr int typical_spacing{10};
+
+    const CAmount honey_pot{CalculateHiveHoneyPot(lifespan_blocks, hive_reward, typical_spacing)};
+    BOOST_CHECK_EQUAL(honey_pot, 3'000'000'000LL * COIN);
+    BOOST_CHECK_GT(honey_pot, MAX_MONEY);
+
+    BOOST_CHECK_EQUAL(CalculateHiveHoneyPot(0, hive_reward, typical_spacing), 0);
+    BOOST_CHECK_EQUAL(CalculateHiveHoneyPot(lifespan_blocks, 0, typical_spacing), 0);
+    BOOST_CHECK_EQUAL(CalculateHiveHoneyPot(lifespan_blocks, hive_reward, 0), 0);
+    BOOST_CHECK_EQUAL(CalculateHiveHoneyPot(2, std::numeric_limits<CAmount>::max() / 2 + 1,
+                                            typical_spacing), 0);
 }
 
 BOOST_AUTO_TEST_CASE(createbees_change_follows_consensus_outputs)

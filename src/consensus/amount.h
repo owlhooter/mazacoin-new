@@ -7,6 +7,7 @@
 #define BITCOIN_CONSENSUS_AMOUNT_H
 
 #include <cstdint>
+#include <limits>
 
 /** Amount in satoshis (Can be negative) */
 typedef int64_t CAmount;
@@ -24,6 +25,9 @@ inline constexpr CAmount COIN{100'000'000};
  * for the creation of coins out of thin air modification could lead to a fork.
  * */
 inline constexpr CAmount MAX_MONEY{21'000'000 * COIN};
+// Sentinel for an unknown prevout amount in signing flows. Keep it outside
+// every consensus money range so MAX_MONEY remains a valid specified amount.
+inline constexpr CAmount AMOUNT_UNSET{std::numeric_limits<CAmount>::max()};
 inline bool MoneyRange(const CAmount& nValue) { return (nValue >= 0 && nValue <= MAX_MONEY); }
 
 #endif // BITCOIN_CONSENSUS_AMOUNT_H

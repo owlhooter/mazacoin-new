@@ -240,6 +240,24 @@ BOOST_AUTO_TEST_CASE(bnb_exhaustion_with_solution_test)
     BOOST_CHECK(!result->GetAlgoCompleted());
 }
 
+BOOST_AUTO_TEST_CASE(maza_high_value_coin_selection_sentinels)
+{
+    constexpr CAmount high_value{30'000'000 * COIN};
+    const CAmount effective{high_value - default_cs_params.m_effective_feerate.GetFee(P2WPKH_INPUT_VSIZE)};
+
+    std::vector<OutputGroup> bnb_pool;
+    AddCoins(bnb_pool, {effective});
+    const auto bnb{SelectCoinsBnB(bnb_pool, effective, /*cost_of_change=*/0, MAX_STANDARD_TX_WEIGHT)};
+    BOOST_REQUIRE_MESSAGE(bnb, "BnB must select a valid Maza UTXO above Bitcoin MAX_MONEY");
+    BOOST_CHECK_EQUAL(bnb->GetSelectedEffectiveValue(), effective);
+
+    std::vector<OutputGroup> grinder_pool;
+    AddCoins(grinder_pool, {effective});
+    const auto grinder{CoinGrinder(grinder_pool, effective - 1, /*change_target=*/1, MAX_STANDARD_TX_WEIGHT)};
+    BOOST_REQUIRE_MESSAGE(grinder, "CoinGrinder must select a valid Maza UTXO above Bitcoin MAX_MONEY");
+    BOOST_CHECK_EQUAL(grinder->GetSelectedEffectiveValue(), effective);
+}
+
 BOOST_AUTO_TEST_CASE(bnb_feerate_sensitivity_test)
 {
     // Create sets of UTXOs with the same effective amounts at different feerates (but different absolute amounts)

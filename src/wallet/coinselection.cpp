@@ -14,6 +14,7 @@
 #include <util/moneystr.h>
 
 #include <numeric>
+#include <limits>
 #include <optional>
 #include <queue>
 
@@ -143,7 +144,9 @@ util::Result<SelectionResult> SelectCoinsBnB(std::vector<OutputGroup>& utxo_pool
 
     // The waste score of the current selection, and the best waste score so far
     CAmount curr_selection_waste = 0;
-    CAmount best_waste = MAX_MONEY;
+    // This is a sentinel, not a consensus amount. Maza's wallet handles UTXOs
+    // above Bitcoin's MAX_MONEY, so the upstream cap can mask valid solutions.
+    CAmount best_waste = std::numeric_limits<CAmount>::max();
 
     // The weight of the currently selected input set
     int curr_weight = 0;
@@ -429,7 +432,8 @@ util::Result<SelectionResult> CoinGrinder(std::vector<OutputGroup>& utxo_pool, c
 
     // The currently selected effective amount, and the effective amount of the best selection so far
     CAmount curr_amount = 0;
-    CAmount best_selection_amount = MAX_MONEY;
+    // A valid Maza selection may exceed Bitcoin's 21M-coin sentinel.
+    CAmount best_selection_amount = std::numeric_limits<CAmount>::max();
 
     // The weight of the currently selected input set, and the weight of the best selection
     int curr_weight = 0;

@@ -479,8 +479,8 @@ CoinsResult AvailableCoins(const CWallet& wallet,
         outpoints.push_back(outpoint);
 
         // Checks the sum amount of all UTXO's.
-        if (params.min_sum_amount != MAX_MONEY) {
-            if (result.GetTotalAmount() >= params.min_sum_amount) {
+        if (params.min_sum_amount) {
+            if (result.GetTotalAmount() >= *params.min_sum_amount) {
                 return result;
             }
         }

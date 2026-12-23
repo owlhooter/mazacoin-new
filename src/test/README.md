@@ -6,9 +6,10 @@ sense to simply use this framework rather than require developers to
 configure some other framework (we want as few impediments to creating
 unit tests as possible).
 
-The build system is set up to compile an executable called `test_bitcoin`
-that runs all of the unit tests. The main source file for the test library is found in
-`util/setup_common.cpp`.
+The build system produces the `test_maza` executable, which runs all unit tests.
+The CMake executable target is `test_maza`. A no-output compatibility target
+named `test_bitcoin` remains for inherited build scripts. The main source file
+for the test library is found in `util/setup_common.cpp`.
 
 The examples in this document assume the build directory is named
 `build`. You'll need to adapt them if you named it differently.
@@ -22,63 +23,65 @@ and tests weren't explicitly disabled.
 The unit tests can be run with `ctest --test-dir build`, which includes unit
 tests from subtrees.
 
-Run `build/bin/test_bitcoin --list_content` for the full list of tests.
+Run `build/bin/test_maza --list_content` for the full list of tests.
 
-To run the unit tests manually, launch `build/bin/test_bitcoin`. To recompile
-after a test file was modified, run `cmake --build build` and then run the test again. If you
-modify a non-test file, use `cmake --build build --target test_bitcoin` to recompile only what's needed
-to run the unit tests.
+To run the unit tests manually, launch `build/bin/test_maza`. To recompile
+after a test file was modified, run `cmake --build build` and then run the test
+again. If you modify a non-test file, use
+`cmake --build build --target test_maza` to recompile only what's needed to run
+the unit tests. The compatibility target `test_bitcoin` is also accepted and
+builds the same `bin/test_maza` artifact.
 
 To add more unit tests, add `BOOST_AUTO_TEST_CASE` functions to the existing
 .cpp files in the `test/` directory or add new .cpp files that
 implement new `BOOST_AUTO_TEST_SUITE` sections.
 
-To run the GUI unit tests manually, launch `build/bin/test_bitcoin-qt`
+To run the GUI unit tests manually, launch `build/bin/test_maza-qt`
 
 To add more GUI unit tests, add them to the `src/qt/test/` directory and
 the `src/qt/test/test_main.cpp` file.
 
 ### Running individual tests
 
-The `test_bitcoin` runner accepts command line arguments from the Boost
+The `test_maza` runner accepts command line arguments from the Boost
 framework. To see the list of arguments that may be passed, run:
 
 ```
-build/bin/test_bitcoin --help
+build/bin/test_maza --help
 ```
 
 For example, to run only the tests in the `getarg_tests` file, with full logging:
 
 ```bash
-build/bin/test_bitcoin --log_level=all --run_test=getarg_tests
+build/bin/test_maza --log_level=all --run_test=getarg_tests
 ```
 
 or
 
 ```bash
-build/bin/test_bitcoin -l all -t getarg_tests
+build/bin/test_maza -l all -t getarg_tests
 ```
 
 or to run only the doubledash test in `getarg_tests`
 
 ```bash
-build/bin/test_bitcoin --run_test=getarg_tests/doubledash
+build/bin/test_maza --run_test=getarg_tests/doubledash
 ```
 
 The `--log_level=` (or `-l`) argument controls the verbosity of the test output.
 
-The `test_bitcoin` runner also accepts some of the command line arguments accepted by
+The `test_maza` runner also accepts some of the command line arguments accepted by
 `bitcoind`. Use `--` to separate these sets of arguments:
 
 ```bash
-build/bin/test_bitcoin --log_level=all --run_test=getarg_tests -- -printtoconsole=1
+build/bin/test_maza --log_level=all --run_test=getarg_tests -- -printtoconsole=1
 ```
 
 The `-printtoconsole=1` after the two dashes sends debug logging, which
 normally goes only to `debug.log` within the data directory, to the
 standard terminal output as well.
 
-Running `test_bitcoin` creates a temporary working (data) directory with a randomly
+Running `test_maza` creates a temporary working (data) directory with a randomly
 generated pathname within `test_common bitcoin/`, which in turn is within
 the system's temporary directory (see
 [`temp_directory_path`](https://en.cppreference.com/w/cpp/filesystem/temp_directory_path)).
@@ -98,7 +101,7 @@ what the test wrote to `debug.log` after it completes, for example.
 so no leftover state is used.)
 
 ```bash
-$ build/bin/test_bitcoin --run_test=getarg_tests/doubledash -- -testdatadir=/somewhere/mydatadir
+$ build/bin/test_maza --run_test=getarg_tests/doubledash -- -testdatadir=/somewhere/mydatadir
 Test directory (will not be deleted): "/somewhere/mydatadir/test_common bitcoin/getarg_tests/doubledash/datadir"
 Running 1 test case...
 
@@ -134,17 +137,17 @@ on failure. For running individual tests verbosely, refer to the section
 To write to logs from unit tests you need to use specific message methods
 provided by Boost. The simplest is `BOOST_TEST_MESSAGE`.
 
-For debugging you can launch the `test_bitcoin` executable with `gdb` or `lldb` and
+For debugging you can launch the `test_maza` executable with `gdb` or `lldb` and
 start debugging, just like you would with any other program:
 
 ```bash
-gdb build/bin/test_bitcoin
+gdb build/bin/test_maza
 ```
 
 #### Segmentation faults
 
 If you hit a segmentation fault during a test run, you can diagnose where the fault
-is happening by running `gdb ./build/bin/test_bitcoin` and then using the `bt` command
+is happening by running `gdb ./build/bin/test_maza` and then using the `bt` command
 within gdb.
 
 Another tool that can be used to resolve segmentation faults is
@@ -153,7 +156,7 @@ Another tool that can be used to resolve segmentation faults is
 If for whatever reason you want to produce a core dump file for this fault, you can do
 that as well. By default, the boost test runner will intercept system errors and not
 produce a core file. To bypass this, add `--catch_system_errors=no` to the
-`test_bitcoin` arguments and ensure that your ulimits are set properly (e.g. `ulimit -c
+`test_maza` arguments and ensure that your ulimits are set properly (e.g. `ulimit -c
 unlimited`).
 
 Running the tests and hitting a segmentation fault should now produce a file called `core`
@@ -162,7 +165,7 @@ Running the tests and hitting a segmentation fault should now produce a file cal
 
 You can then explore the core dump using
 ```bash
-gdb build/bin/test_bitcoin core
+gdb build/bin/test_maza core
 
 (gdb) bt  # produce a backtrace for where a segfault occurred
 ```

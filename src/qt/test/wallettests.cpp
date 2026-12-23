@@ -25,6 +25,7 @@
 #include <qt/transactionview.h>
 #include <qt/walletmodel.h>
 #include <qt/walletview.h>
+#include <support/allocators/secure.h>
 #include <script/solver.h>
 #include <test/util/setup_common.h>
 #include <validation.h>
@@ -258,9 +259,9 @@ public:
 //
 // This also requires overriding the default minimal Qt platform:
 //
-//     QT_QPA_PLATFORM=xcb     build/bin/test_bitcoin-qt  # Linux
-//     QT_QPA_PLATFORM=windows build/bin/test_bitcoin-qt  # Windows
-//     QT_QPA_PLATFORM=cocoa   build/bin/test_bitcoin-qt  # macOS
+//     QT_QPA_PLATFORM=xcb     build/bin/test_maza-qt  # Linux
+//     QT_QPA_PLATFORM=windows build/bin/test_maza-qt  # Windows
+//     QT_QPA_PLATFORM=cocoa   build/bin/test_maza-qt  # macOS
 void TestGUI(interfaces::Node& node, const std::shared_ptr<CWallet>& wallet)
 {
     // Create widgets for sending coins and listing transactions.
@@ -400,6 +401,15 @@ void TestGUI(interfaces::Node& node, const std::shared_ptr<CWallet>& wallet)
     QVERIFY(hive_status);
     QVERIFY(beekeeper_enabled);
     QVERIFY(beekeeper_enabled->isChecked());
+    QVERIFY(beekeeper_enabled->isEnabled());
+    if (!walletModel.wallet().isCrypted()) {
+        QVERIFY(walletModel.setWalletEncrypted(SecureString{"maza-qt-test-passphrase"}));
+        QTRY_COMPARE(walletModel.getEncryptionStatus(), WalletModel::Locked);
+        QTRY_VERIFY(!beekeeper_enabled->isEnabled());
+        QVERIFY(walletModel.setWalletLocked(false, SecureString{"maza-qt-test-passphrase"}));
+        QTRY_COMPARE(walletModel.getEncryptionStatus(), WalletModel::Unlocked);
+        QTRY_VERIFY(beekeeper_enabled->isEnabled());
+    }
     beekeeper_enabled->click();
     QVERIFY(!walletModel.wallet().isBeeKeeperEnabled());
     refresh_hive->click();
@@ -407,6 +417,15 @@ void TestGUI(interfaces::Node& node, const std::shared_ptr<CWallet>& wallet)
     beekeeper_enabled->click();
     QVERIFY(walletModel.wallet().isBeeKeeperEnabled());
     refresh_hive->click();
+    QVERIFY(hive_status->text().contains("enabled; attempts wake automatically"));
+    walletModel.wallet().setBeeKeeperEnabled(false);
+    QVERIFY(beekeeper_enabled->isChecked()); // stale until the explicit status refresh
+    refresh_hive->click();
+    QVERIFY(!beekeeper_enabled->isChecked());
+    QVERIFY(hive_status->text().contains("disabled by wallet owner"));
+    walletModel.wallet().setBeeKeeperEnabled(true);
+    refresh_hive->click();
+    QVERIFY(beekeeper_enabled->isChecked());
     QVERIFY(hive_status->text().contains("enabled; attempts wake automatically"));
     hive_bee_count->setValue(13);
     hive_contribution->setChecked(false);

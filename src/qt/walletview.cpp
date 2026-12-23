@@ -36,6 +36,7 @@
 #include <QMessageBox>
 #include <QProgressDialog>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QVBoxLayout>
 
@@ -75,6 +76,7 @@ WalletView::WalletView(WalletModel* wallet_model, const PlatformStyle* _platform
     auto* beekeeper_enabled = new QCheckBox(tr("Enable wallet BeeKeeper mining"), hivePage);
     beekeeper_enabled->setObjectName(QStringLiteral("beeKeeperEnabled"));
     beekeeper_enabled->setChecked(walletModel->wallet().isBeeKeeperEnabled());
+    beekeeper_enabled->setEnabled(walletModel->getEncryptionStatus() != WalletModel::Locked);
     hive_layout->addWidget(beekeeper_enabled, 0, Qt::AlignHCenter);
     auto* create_controls = new QHBoxLayout;
     create_controls->addWidget(new QLabel(tr("Bee count:"), hivePage));
@@ -168,11 +170,17 @@ WalletView::WalletView(WalletModel* wallet_model, const PlatformStyle* _platform
         hive_status->setText(tr("Created wallet-owned Maza Hive BCT %1.").arg(QString::fromStdString((*created)->GetHash().GetHex())));
         refresh_hive->click();
     });
-    connect(refresh_hive, &QPushButton::clicked, this, [this, hive_status] {
+    connect(refresh_hive, &QPushButton::clicked, this, [this, hive_status, beekeeper_enabled] {
         if (!walletModel->wallet().wallet()) {
             hive_status->setText(tr("Wallet Hive status is unavailable."));
             return;
         }
+        // Refresh can follow wallet RPC or another UI action that toggled
+        // BeeKeeper; keep the control synchronized without retriggering the
+        // wallet setter from its toggled signal.
+        const QSignalBlocker blocker{beekeeper_enabled};
+        beekeeper_enabled->setChecked(walletModel->wallet().isBeeKeeperEnabled());
+        beekeeper_enabled->setEnabled(walletModel->getEncryptionStatus() != WalletModel::Locked);
         const auto& consensus{Params().GetConsensus()};
         if (!consensus.maza.enabled) {
             hive_status->setText(tr("Maza Hive status is unavailable on this chain."));
@@ -209,6 +217,14 @@ WalletView::WalletView(WalletModel* wallet_model, const PlatformStyle* _platform
     // Handle changes in encryption status
     connect(beekeeper_enabled, &QCheckBox::toggled, this, [this](bool enabled) {
         walletModel->wallet().setBeeKeeperEnabled(enabled);
+    });
+    connect(walletModel, &WalletModel::encryptionStatusChanged, this, [this, beekeeper_enabled] {
+        if (currentWidget() != hivePage) return;
+        // Wallet lock/unlock changes BeeKeeper availability; refresh the
+        // displayed wallet-owned setting without invoking the setter again.
+        const QSignalBlocker blocker{beekeeper_enabled};
+        beekeeper_enabled->setChecked(walletModel->wallet().isBeeKeeperEnabled());
+        beekeeper_enabled->setEnabled(walletModel->getEncryptionStatus() != WalletModel::Locked);
     });
     connect(walletModel, &WalletModel::encryptionStatusChanged, this, &WalletView::encryptionStatusChanged);
     connect(walletModel, &WalletModel::encryptionStatusChanged, this, [this] {

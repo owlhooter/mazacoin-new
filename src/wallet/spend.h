@@ -12,6 +12,7 @@
 #include <wallet/types.h>
 #include <wallet/wallet.h>
 
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -75,9 +76,9 @@ struct CoinFilterParams {
     // Outputs below the minimum amount will not get selected
     CAmount min_amount{1};
     // Outputs above the maximum amount will not get selected
-    CAmount max_amount{MAX_MONEY};
+    CAmount max_amount{std::numeric_limits<CAmount>::max()};
     // Return outputs until the minimum sum amount is covered
-    CAmount min_sum_amount{MAX_MONEY};
+    std::optional<CAmount> min_sum_amount;
     // Maximum number of outputs that can be returned
     uint64_t max_count{0};
     // By default, do not include immature coinbase outputs

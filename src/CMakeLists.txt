@@ -310,8 +310,8 @@ if(WITH_EMBEDDED_ASMAP)
   )
 endif()
 
-# Build-tree wrapper for inherited tests. Its dispatch still uses the upstream
-# executable names, so don't install it until it knows the Maza names.
+# Build-tree wrapper for inherited tests. Some dispatch paths remain
+# compatibility-oriented, so don't install it until all names are Maza-aware.
 if(BUILD_BITCOIN_BIN)
   add_executable(bitcoin
     bitcoin.cpp

@@ -44,6 +44,10 @@ fn sanity_check(test_exe: &Path) -> AppResult {
     Ok(())
 }
 
+fn test_executable_path(build_dir: &Path) -> PathBuf {
+    build_dir.join("bin/test_maza")
+}
+
 fn app() -> AppResult {
     // Parse args
     let args = env::args().collect::<Vec<_>>();
@@ -61,7 +65,7 @@ fn app() -> AppResult {
     }
 
     let build_dir = Path::new(build_dir);
-    let test_exe = build_dir.join("bin/test_bitcoin");
+    let test_exe = test_executable_path(build_dir);
 
     sanity_check(&test_exe)?;
 
@@ -145,5 +149,19 @@ fn main() -> ExitCode {
             eprintln!("⚠️\n{err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_executable_path;
+    use std::path::Path;
+
+    #[test]
+    fn test_executable_path_uses_maza_artifact_name() {
+        assert_eq!(
+            test_executable_path(Path::new("build")),
+            Path::new("build").join("bin/test_maza")
+        );
     }
 }

@@ -336,14 +336,8 @@ static RPCMethod getnetworkhiveinfo()
             result.pushKV("mature_bee_count", mature_bees);
             result.pushKV("mature_bct_count", mature_bcts);
             const CAmount hive_reward{GetMazaBlockReward(*height, 0, consensus, true)};
-            CAmount honey_pot{0};
-            // Keep the RPC fail-closed for malformed or future consensus
-            // parameters; the legacy formula is only representable when the
-            // lifespan/reward product stays inside the money range.
-            if (hive.hive_block_spacing_typical > 0 && hive_reward > 0 &&
-                hive.bee_lifespan_blocks > 0 && hive.bee_lifespan_blocks <= MAX_MONEY / hive_reward) {
-                honey_pot = (hive.bee_lifespan_blocks * hive_reward) / hive.hive_block_spacing_typical;
-            }
+            const CAmount honey_pot{CalculateHiveHoneyPot(
+                hive.bee_lifespan_blocks, hive_reward, hive.hive_block_spacing_typical)};
             result.pushKV("honey_pot", ValueFromAmount(honey_pot));
             if (include_graph) {
                 UniValue immature{UniValue::VARR}, mature{UniValue::VARR};

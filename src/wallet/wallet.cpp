@@ -1690,13 +1690,25 @@ void CWallet::SetBeeKeeperWakeCallback(std::function<void(const BeeKeeperAttempt
 
 void CWallet::SetBeeKeeperEnabled(bool enabled)
 {
-    if (enabled) {
-        UnsetWalletFlag(WALLET_FLAG_BEEKEEPER_DISABLED);
-    } else {
+    std::lock_guard toggle_lock{m_beekeeper_toggle_mutex};
+    if (!enabled) {
+        // Publish cancellation before waiting for a block already admitted by
+        // ProcessHiveBlock. Returning from this call means no BeeKeeper block
+        // processing remains in flight.
+        m_beekeeper_enabled.store(false, std::memory_order_relaxed);
+        {
+            std::lock_guard lock{m_beekeeper_state_mutex};
+            m_beekeeper_wake_state.Reset();
+        }
         SetWalletFlag(WALLET_FLAG_BEEKEEPER_DISABLED);
+        return;
     }
-    const bool previous{m_beekeeper_enabled.exchange(enabled, std::memory_order_relaxed)};
-    if (enabled && !previous) {
+
+    // Serialize against disable's cancellation publication so a concurrent
+    // disable cannot be overwritten by this re-enable transition.
+    UnsetWalletFlag(WALLET_FLAG_BEEKEEPER_DISABLED);
+    const bool previous{m_beekeeper_enabled.exchange(true, std::memory_order_relaxed)};
+    if (!previous) {
         // A user re-enable is an explicit retry boundary for the current tip.
         {
             std::lock_guard lock{m_beekeeper_state_mutex};
@@ -1709,6 +1721,13 @@ void CWallet::SetBeeKeeperEnabled(bool enabled)
 maza::BeeKeeperWakeState::GateResult CWallet::WakeBeeKeeperForTip()
 {
     if (!IsBeeKeeperEnabled()) return maza::BeeKeeperWakeState::GateResult::DISABLED;
+    // Wallets can be opened or manipulated before a node chainstate is
+    // attached (notably during shutdown/unload and standalone wallet tests).
+    // Do not call ChainImpl::getHeight() until its ChainstateManager exists.
+    const auto* node_context{chain().context()};
+    if (!node_context || !node_context->chainman) {
+        return maza::BeeKeeperWakeState::GateResult::WAIT_CHAIN;
+    }
     const auto height{chain().getHeight()};
     if (!height || *height < 0) return maza::BeeKeeperWakeState::GateResult::WAIT_CHAIN;
 

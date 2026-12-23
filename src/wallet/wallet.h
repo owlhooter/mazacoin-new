@@ -571,6 +571,8 @@ public:
     /** Tip-driven state for the wallet-owned BeeKeeper worker. */
     maza::BeeKeeperWakeState m_beekeeper_wake_state;
     mutable std::mutex m_beekeeper_state_mutex;
+    /** Serialize user enable/disable and its persisted wallet flag. */
+    std::mutex m_beekeeper_toggle_mutex;
     /** User-controlled mining gate; active solver callbacks observe it for cancellation. */
     std::atomic<bool> m_beekeeper_enabled{true};
 

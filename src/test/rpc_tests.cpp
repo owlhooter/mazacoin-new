@@ -308,6 +308,23 @@ BOOST_AUTO_TEST_CASE(rpc_rawsign)
     BOOST_CHECK(r.get_obj().find_value("complete").get_bool() == true);
 }
 
+BOOST_AUTO_TEST_CASE(rpc_rawsign_witness_exact_max_money_is_not_missing_amount)
+{
+    const std::string input = "[{\"txid\":\"b4cc287e58f87cdae59417329f710f3ecd75a4ee1d2872b7248f50977c8493f3\",\"vout\":1}]";
+    const std::string witness_script{"512103debedc17b3df2badbcdd86d5feb4562b86fe182e5998abd8bcd4f122c6155b1b21027e940bb73ab8732bfdf7f9216ecefca5b94d6df834e77e108f68e66f126044c052ae"};
+    const std::string script_pub_key{"0020232f8d08d02b7d3fe05cadbf56364e3d15ccc16adee701ced653221b8fa82c56"};
+    const std::string prevout_base{"[{\"txid\":\"b4cc287e58f87cdae59417329f710f3ecd75a4ee1d2872b7248f50977c8493f3\",\"vout\":1,\"scriptPubKey\":\"" + script_pub_key + "\",\"witnessScript\":\"" + witness_script + "\""};
+    const std::string prevout_without_amount{prevout_base + "}]"};
+    const std::string prevout_with_amount{prevout_base + ",\"amount\":21000000}]"};
+    const UniValue created{CallRPC("createrawtransaction " + input + " {\"4uBaaaY3CubJ9PuQJesrSxt4ibWKG3cARB\":11}")};
+    const std::string raw_tx{created.get_str()};
+    const std::string keys{"[\"aCY4s6QWYH3FvkvVcHDDP8Us31zWJ62HjkcNQYVBDeSBXwJLWp5a\",\"aBNAYZwG8DP9cMuqFFUtcaoE4E27ZV6JuMxqTdWVUkNcm3W6wHBJ\"]"};
+
+    BOOST_CHECK_THROW(CallRPC("signrawtransactionwithkey " + raw_tx + " " + keys + " " + prevout_without_amount), std::runtime_error);
+    const UniValue signed_tx{CallRPC("signrawtransactionwithkey " + raw_tx + " " + keys + " " + prevout_with_amount)};
+    BOOST_CHECK(signed_tx.get_obj().find_value("complete").get_bool());
+}
+
 BOOST_AUTO_TEST_CASE(rpc_createraw_op_return)
 {
     BOOST_CHECK_NO_THROW(CallRPC("createrawtransaction [{\"txid\":\"a3b807410df0b60fcb9736768df5823938b2f838694939ba45f3c0a1bff150ed\",\"vout\":0}] {\"data\":\"68656c6c6f776f726c64\"}"));

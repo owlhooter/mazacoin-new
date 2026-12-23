@@ -210,7 +210,7 @@ if [ "${RUN_GUI_TESTS:-false}" = "true" ]; then
   QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-minimal}" \
   CTEST_OUTPUT_ON_FAILURE=ON \
   ctest --test-dir "${BASE_BUILD_DIR}" \
-    -R "^test_bitcoin-qt$" \
+    -R "^test_maza-qt$" \
     --output-on-failure \
     --timeout $(( TEST_RUNNER_TIMEOUT_FACTOR * 120 ))
 fi

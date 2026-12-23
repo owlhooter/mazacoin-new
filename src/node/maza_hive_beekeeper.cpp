@@ -494,6 +494,10 @@ bool CWallet::ProcessHiveBlock(
     std::string_view deterministic_challenge, bool* new_block,
     BlockValidationState* validation_state) const
 {
+    // Serialize the complete Hive processing attempt with wallet disable. A
+    // disable publishes cancellation first, then waits on this guard before it
+    // returns, so no processing can remain in flight after disable completes.
+    std::lock_guard beekeeper_lock{m_beekeeper_state_mutex};
     // BeeKeeper is an internal wallet worker: every invocation must begin with
     // a deterministic result, including when template construction fails before
     // the node processing path is reached.

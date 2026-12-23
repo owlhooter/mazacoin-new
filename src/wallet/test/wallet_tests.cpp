@@ -574,6 +574,15 @@ BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperDisabledFlagPersistsAcrossWalletReload, Tes
             BOOST_CHECK_EQUAL(static_cast<int>(loaded->WakeBeeKeeperForTip()),
                               static_cast<int>(maza::BeeKeeperWakeState::GateResult::DISABLED));
         });
+        TestLoadWallet(name, format, [](std::shared_ptr<CWallet> loaded) EXCLUSIVE_LOCKS_REQUIRED(loaded->cs_wallet) {
+            loaded->SetBeeKeeperEnabled(true);
+            BOOST_CHECK(!loaded->IsWalletFlagSet(WALLET_FLAG_BEEKEEPER_DISABLED));
+            BOOST_CHECK(loaded->IsBeeKeeperEnabled());
+        });
+        TestLoadWallet(name, format, [](std::shared_ptr<CWallet> loaded) EXCLUSIVE_LOCKS_REQUIRED(loaded->cs_wallet) {
+            BOOST_CHECK(!loaded->IsWalletFlagSet(WALLET_FLAG_BEEKEEPER_DISABLED));
+            BOOST_CHECK(loaded->IsBeeKeeperEnabled());
+        });
     }
 }
 
@@ -814,6 +823,15 @@ BOOST_FIXTURE_TEST_CASE(MazaCreateBeesCostSupportsMazaMoneyRange, ListCoinsTesti
     const auto funding{HiveBctRequiredFunding(large_gross, COIN)};
     BOOST_CHECK(funding);
     if (funding) BOOST_CHECK_EQUAL(*funding, large_gross + COIN);
+    const auto max_outputs{HiveBctOutputsForCost(maza::MAX_OUTPUT_TOTAL, /*contribute=*/true,
+                                                 hive.contribution_factor)};
+    BOOST_REQUIRE(max_outputs);
+    BOOST_CHECK_EQUAL(max_outputs->Total(), maza::MAX_OUTPUT_TOTAL);
+    BOOST_CHECK(maza::MazaMoneyRange(max_outputs->bct));
+    BOOST_CHECK(maza::MazaMoneyRange(max_outputs->contribution));
+    const auto max_funding{HiveBctRequiredFunding(maza::MAX_OUTPUT_TOTAL - 1, 1)};
+    BOOST_REQUIRE(max_funding);
+    BOOST_CHECK_EQUAL(*max_funding, maza::MAX_OUTPUT_TOTAL);
     BOOST_CHECK(!HiveBctRequiredFunding(maza::MAX_OUTPUT_TOTAL, 1));
     BOOST_CHECK(!HiveBctOutputsForCost(maza::MAX_OUTPUT_TOTAL + 1, /*contribute=*/false,
                                        hive.contribution_factor));
@@ -855,6 +873,18 @@ BOOST_FIXTURE_TEST_CASE(MazaWalletCreatesFundedHighValueBctOutputs, ListCoinsTes
     wallet->AddToWallet(funding_ref, TxStateConfirmed{confirmed_block_hash,
                                                        chainman.ActiveChain().Height(),
                                                        /*index=*/1});
+    const auto default_available{WITH_LOCK(wallet->cs_wallet, return AvailableCoins(*wallet))};
+    const auto default_available_outputs{default_available.All()};
+    BOOST_CHECK(std::any_of(default_available_outputs.begin(), default_available_outputs.end(),
+                            [&](const COutput& output) {
+                                return output.outpoint == funding_outpoint &&
+                                       output.txout.nValue == FUNDING_VALUE;
+                            }));
+    CoinFilterParams minimum_sum_filter;
+    minimum_sum_filter.min_sum_amount = FUNDING_VALUE;
+    const auto minimum_sum_available{WITH_LOCK(
+        wallet->cs_wallet, return AvailableCoins(*wallet, nullptr, std::nullopt, minimum_sum_filter))};
+    BOOST_CHECK_GE(minimum_sum_available.GetTotalAmount(), FUNDING_VALUE);
 
     const auto honey_destination{*Assert(wallet->GetNewDestination(OutputType::LEGACY, "high-bct-honey"))};
     const CScript honey_script{*Assert(wallet->GetHivePayoutScript(honey_destination))};
@@ -900,6 +930,139 @@ BOOST_FIXTURE_TEST_CASE(MazaWalletCreatesFundedHighValueBctOutputs, ListCoinsTes
                             hive.bee_cost_factor, hive.bee_min_cost})};
     BOOST_CHECK_GT(bee_count.count, 0U);
     BOOST_CHECK_EQUAL(candidate->creation_height, 0U);
+
+    // Prove the greater-than-upstream-MAX_MONEY BCT survives the real Maza
+    // block-connection path, not only the wallet transaction constructor and
+    // candidate parser. The synthetic funding coin is already in test chainstate.
+    const auto accepted_block{CreateAndProcessBlock(
+        {CMutableTransaction(*created->tx)},
+        GetScriptForRawPubKey(coinbaseKey.GetPubKey()))};
+    BOOST_REQUIRE_EQUAL(accepted_block.vtx.size(), 2U);
+    BOOST_CHECK_EQUAL(accepted_block.vtx.at(1)->GetHash(), created->tx->GetHash());
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaWalletHighValueBctMaturesAndBuildsHiveProof, ListCoinsTestingSetup)
+{
+    auto& chainman{*Assert(m_node.chainman)};
+    auto& consensus{const_cast<Consensus::Params&>(chainman.GetConsensus())};
+    auto& hive{consensus.maza.hive_gate};
+    constexpr CAmount GROSS_BCT_COST{2'000'000'000LL * COIN};
+    constexpr CAmount FUNDING_VALUE{2'100'000'000LL * COIN};
+    hive.bee_min_cost = 30'000'000 * COIN;
+
+    const auto honey{*Assert(wallet->GetNewDestination(OutputType::LEGACY, "mature-high-bct-honey"))};
+    const auto change{*Assert(wallet->GetNewDestination(OutputType::LEGACY, "mature-high-bct-change"))};
+    const auto funding_destination{*Assert(wallet->GetNewDestination(OutputType::LEGACY, "mature-high-bct-funding"))};
+    CMutableTransaction funding_tx;
+    funding_tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256{5}), 0});
+    funding_tx.vout.emplace_back(FUNDING_VALUE, GetScriptForDestination(funding_destination));
+    const CTransactionRef funding{MakeTransactionRef(std::move(funding_tx))};
+    const COutPoint funding_outpoint{funding->GetHash(), 0};
+    {
+        LOCK(cs_main);
+        chainman.ActiveChainstate().CoinsTip().AddCoin(
+            funding_outpoint, Coin{funding->vout[0], chainman.ActiveChain().Height(), false}, false);
+    }
+    wallet->AddToWallet(funding, TxStateConfirmed{chainman.ActiveChain().Tip()->GetBlockHash(),
+                                                  chainman.ActiveChain().Height(), 1});
+
+    const CScript creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+    const CScript payout{*Assert(wallet->GetHivePayoutScript(honey))};
+    const auto bct_script{maza::BuildBctHoneyScript(creation, payout)};
+    BOOST_REQUIRE(bct_script);
+    const CAmount contribution{maza::LegacyHiveContribution(GROSS_BCT_COST, hive.contribution_factor)};
+    std::vector<CRecipient> recipients{
+        CRecipient{CNoDestination{}, GROSS_BCT_COST - contribution, false, *bct_script},
+        CRecipient{CNoDestination{}, contribution, false,
+                   CScript(hive.donation_script.begin(), hive.donation_script.end())},
+    };
+    CCoinControl coin_control;
+    coin_control.Select(funding_outpoint).SetTxOut(funding->vout[0]);
+    coin_control.destChange = change;
+    const auto created{CreateTransaction(*wallet, recipients, /*change_pos=*/2, coin_control, true)};
+    BOOST_REQUIRE_MESSAGE(created, util::ErrorString(created).original);
+    BOOST_REQUIRE_GT(created->tx->vout[0].nValue, MAX_MONEY);
+    BOOST_CHECK_EQUAL(created->tx->vout[0].nValue + created->tx->vout[1].nValue, GROSS_BCT_COST);
+    wallet->CommitTransaction(created->tx);
+
+    const auto bct_block{CreateAndProcessBlock(
+        {CMutableTransaction(*created->tx)}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()))};
+    BOOST_REQUIRE_EQUAL(bct_block.vtx.at(1)->GetHash(), created->tx->GetHash());
+    const int bct_height{chainman.ActiveChain().Height()};
+    {
+        LOCK(wallet->cs_wallet);
+        wallet->SetLastBlockProcessed(bct_height, chainman.ActiveChain().Tip()->GetBlockHash());
+        wallet->mapWallet.at(created->tx->GetHash()).m_state = TxStateConfirmed{
+            chainman.ActiveChain().Tip()->GetBlockHash(), bct_height, 1};
+    }
+    for (int i{0}; i < hive.bee_gestation_blocks + 1; ++i) {
+        CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
+        LOCK(wallet->cs_wallet);
+        wallet->SetLastBlockProcessed(chainman.ActiveChain().Height(),
+                                      chainman.ActiveChain().Tip()->GetBlockHash());
+    }
+    const CScript donation_script{hive.donation_script.begin(), hive.donation_script.end()};
+    const auto candidate{maza::CandidateFromWalletTx(*created->tx, bct_height, creation,
+                                                      donation_script, hive.contribution_factor)};
+    BOOST_REQUIRE(candidate);
+    const auto mature{maza::CollectMatureBcts(
+        std::span<const maza::HiveBctCandidate>{&*candidate, 1}, chainman.ActiveChain().Height(),
+        maza::BeeAgeLimits{hive.bee_gestation_blocks, hive.bee_lifespan_blocks},
+        maza::BeeCostParams{hive.bee_min_difficulty, hive.bee_halving_interval,
+                            hive.bee_cost_factor, hive.bee_min_cost})};
+    BOOST_REQUIRE_EQUAL(mature.size(), 1U);
+    BOOST_CHECK_GT(mature.front().window.count, 0U);
+    BOOST_CHECK_EQUAL(mature.front().window.count, maza::CheckBeeCount(
+        {bct_height, GROSS_BCT_COST}, 0,
+        maza::BeeCostParams{hive.bee_min_difficulty, hive.bee_halving_interval,
+                            hive.bee_cost_factor, hive.bee_min_cost}).count);
+
+    const auto challenge{maza::HiveChallenge(*chainman.ActiveChain().Tip())};
+    BOOST_REQUIRE(challenge);
+    const auto block_template{wallet->CreateHiveBlockTemplate(
+        chainman.ActiveChainstate(), m_node.mempool.get(), honey, mature.front().window.offset,
+        mature.front().creation_height, mature.front().community_contribution,
+        mature.front().window.txid_text, *challenge)};
+    BOOST_REQUIRE(block_template);
+    BOOST_REQUIRE(!block_template->block.vtx.empty());
+    const auto proof{maza::DecodeHiveProofScript(
+        block_template->block.vtx.front()->vout.front().scriptPubKey,
+        static_cast<uint32_t>(chainman.ActiveChain().Height() + 1),
+        maza::HiveProofNetwork::REGTEST)};
+    BOOST_REQUIRE(proof);
+    BOOST_CHECK_EQUAL(proof->bct_txid_text, created->tx->GetHash().GetHex());
+    BOOST_CHECK_EQUAL(proof->claimed_bct_height, static_cast<uint32_t>(bct_height));
+
+    WalletContext beekeeper_context;
+    beekeeper_context.chain = m_node.chain.get();
+    beekeeper_context.args = Assert(m_node.args);
+    {
+        LOCK(beekeeper_context.wallets_mutex);
+        beekeeper_context.wallets.emplace_back(wallet.get(), [](CWallet*) {});
+    }
+    node::InstallBeeKeeperWakeCallbacks(beekeeper_context);
+    const int parent_height{chainman.ActiveChain().Height()};
+    BOOST_CHECK_EQUAL(static_cast<int>(wallet->WakeBeeKeeperForTip()), static_cast<int>(
+        maza::BeeKeeperWakeState::GateResult::READY));
+    const auto accepted_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{10}};
+    while (chainman.ActiveChain().Height() == parent_height &&
+           std::chrono::steady_clock::now() < accepted_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    BOOST_REQUIRE_EQUAL(chainman.ActiveChain().Height(), parent_height + 1);
+    const auto* accepted_tip{chainman.ActiveChain().Tip()};
+    BOOST_REQUIRE(accepted_tip);
+    const auto* accepted_index{chainman.m_blockman.LookupBlockIndex(accepted_tip->GetBlockHash())};
+    BOOST_REQUIRE(accepted_index);
+    CBlock accepted_block;
+    BOOST_REQUIRE(chainman.m_blockman.ReadBlock(accepted_block, *accepted_index));
+    BOOST_REQUIRE(!accepted_block.vtx.empty());
+    const auto accepted_proof{maza::DecodeHiveProofScript(
+        accepted_block.vtx.front()->vout.front().scriptPubKey,
+        static_cast<uint32_t>(accepted_tip->nHeight), maza::HiveProofNetwork::REGTEST)};
+    BOOST_REQUIRE(accepted_proof);
+    BOOST_CHECK_EQUAL(accepted_proof->bct_txid_text, created->tx->GetHash().GetHex());
+    wallet->SetBeeKeeperWakeCallback({});
 }
 
 BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperNodeContinuationRejectsStaleTipAttempt, ListCoinsTestingSetup)
@@ -1345,7 +1508,13 @@ BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperUnlockConsumesOneLockedTipRetry, ListCoinsT
 BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperDisableAndReenableCurrentTip, ListCoinsTestingSetup)
 {
     BOOST_REQUIRE(wallet->IsBeeKeeperEnabled());
+    BOOST_CHECK_NE(static_cast<int>(wallet->WakeBeeKeeperForTip()),
+                   static_cast<int>(maza::BeeKeeperWakeState::GateResult::DISABLED));
+    BOOST_REQUIRE(wallet->m_beekeeper_wake_state.LastTip());
+    BOOST_CHECK(wallet->m_beekeeper_wake_state.RetryCurrentTip());
+    BOOST_CHECK(!wallet->m_beekeeper_wake_state.RetryCurrentTip());
     wallet->SetBeeKeeperEnabled(false);
+    BOOST_CHECK(!wallet->m_beekeeper_wake_state.LastTip());
     BOOST_CHECK(!wallet->IsBeeKeeperEnabled());
     BOOST_CHECK(wallet->IsWalletFlagSet(WALLET_FLAG_BEEKEEPER_DISABLED));
     BOOST_REQUIRE(wallet->LoadWalletFlags(wallet->GetWalletFlags()));
@@ -1365,6 +1534,102 @@ BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperDisableAndReenableCurrentTip, ListCoinsTest
     BOOST_CHECK(wallet->IsBeeKeeperEnabled());
     BOOST_CHECK_NE(static_cast<int>(wallet->WakeBeeKeeperForTip()),
                    static_cast<int>(maza::BeeKeeperWakeState::GateResult::DISABLED));
+    // Re-enable must clear the previous bounded retry so a fresh retry budget
+    // exists for the current tip, rather than carrying the old exhausted state.
+    BOOST_CHECK(wallet->m_beekeeper_wake_state.RetryCurrentTip());
+    BOOST_CHECK(!wallet->m_beekeeper_wake_state.RetryCurrentTip());
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperDisableStopsRunningWake, ListCoinsTestingSetup)
+{
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool worker_started{false};
+    bool worker_stopped{false};
+    bool callback_processed{false};
+    CWallet* const wallet_ptr{wallet.get()};
+    auto queue{std::make_shared<node::LatestTipWakeQueue<CWallet::BeeKeeperAttempt>>(
+        [wallet_ptr, &mutex, &changed, &worker_started, &worker_stopped, &callback_processed](
+            const CWallet::BeeKeeperAttempt&,
+            const node::LatestTipWakeQueue<CWallet::BeeKeeperAttempt>::CancelFlag& cancellation, bool) {
+            std::unique_lock lock{mutex};
+            worker_started = true;
+            changed.notify_all();
+            while (!cancellation->load(std::memory_order_relaxed) &&
+                   wallet_ptr->IsBeeKeeperEnabled()) {
+                changed.wait_for(lock, std::chrono::milliseconds{10});
+            }
+            callback_processed = wallet_ptr->IsBeeKeeperEnabled();
+            worker_stopped = true;
+            changed.notify_all();
+        })};
+    wallet->SetBeeKeeperWakeCallback([queue](const CWallet::BeeKeeperAttempt& attempt) {
+        queue->Enqueue(attempt, std::chrono::milliseconds{0}, false);
+    });
+
+    std::function<void(const CWallet::BeeKeeperAttempt&)> callback;
+    {
+        LOCK(wallet->cs_wallet);
+        callback = wallet->m_beekeeper_wake_callback;
+    }
+    BOOST_REQUIRE(callback);
+    callback(CWallet::BeeKeeperAttempt{});
+    callback = {};
+    {
+        std::unique_lock lock{mutex};
+        BOOST_REQUIRE(changed.wait_for(lock, std::chrono::seconds{5}, [&] { return worker_started; }));
+    }
+
+    wallet->SetBeeKeeperEnabled(false);
+    {
+        std::unique_lock lock{mutex};
+        BOOST_REQUIRE(changed.wait_for(lock, std::chrono::seconds{5}, [&] { return worker_stopped; }));
+    }
+    BOOST_CHECK(!callback_processed);
+    wallet->SetBeeKeeperWakeCallback({});
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperDisableWaitsForProcessingGuard, ListCoinsTestingSetup)
+{
+    std::unique_lock processing_guard{wallet->m_beekeeper_state_mutex};
+    auto disabling{std::async(std::launch::async, [&] {
+        wallet->SetBeeKeeperEnabled(false);
+    })};
+    const auto disabled_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    while (wallet->IsBeeKeeperEnabled() && std::chrono::steady_clock::now() < disabled_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    BOOST_REQUIRE(!wallet->IsBeeKeeperEnabled());
+    BOOST_CHECK(disabling.wait_for(std::chrono::milliseconds{50}) == std::future_status::timeout);
+    processing_guard.unlock();
+    BOOST_REQUIRE(disabling.wait_for(std::chrono::seconds{5}) == std::future_status::ready);
+    disabling.get();
+    BOOST_CHECK(wallet->IsWalletFlagSet(WALLET_FLAG_BEEKEEPER_DISABLED));
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperConcurrentTogglePreservesPersistedState, ListCoinsTestingSetup)
+{
+    std::unique_lock processing_guard{wallet->m_beekeeper_state_mutex};
+    auto disabling{std::async(std::launch::async, [&] {
+        wallet->SetBeeKeeperEnabled(false);
+    })};
+    const auto disabled_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    while (wallet->IsBeeKeeperEnabled() && std::chrono::steady_clock::now() < disabled_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    BOOST_REQUIRE(!wallet->IsBeeKeeperEnabled());
+
+    auto enabling{std::async(std::launch::async, [&] {
+        wallet->SetBeeKeeperEnabled(true);
+    })};
+    BOOST_CHECK(enabling.wait_for(std::chrono::milliseconds{50}) == std::future_status::timeout);
+    processing_guard.unlock();
+    BOOST_REQUIRE(disabling.wait_for(std::chrono::seconds{5}) == std::future_status::ready);
+    disabling.get();
+    BOOST_REQUIRE(enabling.wait_for(std::chrono::seconds{5}) == std::future_status::ready);
+    enabling.get();
+    BOOST_CHECK(wallet->IsBeeKeeperEnabled());
+    BOOST_CHECK(!wallet->IsWalletFlagSet(WALLET_FLAG_BEEKEEPER_DISABLED));
 }
 
 BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperRemoveWalletClearsCallback, ListCoinsTestingSetup)
@@ -3919,6 +4184,19 @@ BOOST_FIXTURE_TEST_CASE(BasicOutputTypesTest, ListCoinsTest)
         expected_coins_sizes[out_type] = 2U;
         TestCoinsResult(*this, out_type, 1 * COIN, expected_coins_sizes);
     }
+}
+
+BOOST_AUTO_TEST_CASE(MazaCoinFilterDefaultSupportsFullMoneyRange)
+{
+    const CoinFilterParams filter{};
+    BOOST_CHECK_GT(filter.max_amount, MAX_MONEY);
+    BOOST_CHECK_EQUAL(filter.max_amount, std::numeric_limits<CAmount>::max());
+    BOOST_CHECK(!filter.min_sum_amount.has_value());
+
+    auto exact_upstream_limit{filter};
+    exact_upstream_limit.min_sum_amount = MAX_MONEY;
+    BOOST_REQUIRE(exact_upstream_limit.min_sum_amount.has_value());
+    BOOST_CHECK_EQUAL(*exact_upstream_limit.min_sum_amount, MAX_MONEY);
 }
 
 BOOST_FIXTURE_TEST_CASE(wallet_disableprivkeys, TestChain100Setup)
