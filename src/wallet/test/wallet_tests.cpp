@@ -2159,22 +2159,39 @@ BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateMatureWalletBct, ListCoinsTestingSe
     BOOST_CHECK_EQUAL(chainstate.m_chain.Height() - static_cast<int>(bct_height),
                       static_cast<int>(hive.bee_gestation_blocks + 2 + external_bct_count));
 
-    // Install the same node-owned continuation used by init, then wrap it only
-    // to observe the typed payload and suppress a second synchronous tip wake
-    // while this one-shot fixture processes its accepted block.
-    std::optional<CWallet::BeeKeeperAttempt> wake_attempt;
+    // Consume this ready tip before the node continuation is registered, just
+    // as wallet notifications can do during startup. A later callback install
+    // must re-open the tip and enter the real node-owned continuation.
+    wallet->SetBeeKeeperWakeCallback({});
+    wallet->m_beekeeper_wake_state.Reset();
+    BOOST_CHECK_EQUAL(static_cast<int>(wallet->WakeBeeKeeperForTip()),
+                      static_cast<int>(maza::BeeKeeperWakeState::GateResult::READY));
     const int continuation_parent_height{chainstate.m_chain.Height()};
     const uint256 continuation_parent_hash{chainstate.m_chain.Tip()->GetBlockHash()};
     const auto continuation_challenge{maza::HiveChallenge(*chainstate.m_chain.Tip())};
     BOOST_REQUIRE(continuation_challenge);
-    SecureString retry_passphrase{"maza-mature-bct-unlock-retry"};
-    BOOST_REQUIRE(wallet->EncryptWallet(retry_passphrase));
-    wallet->m_beekeeper_wake_state.Reset();
-    BOOST_CHECK_EQUAL(static_cast<int>(wallet->WakeBeeKeeperForTip()),
-                      static_cast<int>(maza::BeeKeeperWakeState::GateResult::WAIT_WALLET));
-    maza::BeeKeeperWakeState::GateResult same_tip_retry{
-        maza::BeeKeeperWakeState::GateResult::READY};
-    int callback_dispatches{0};
+    std::vector<maza::HiveBctCandidate> expected_candidates;
+    const auto first_candidate{maza::CandidateFromWalletTx(
+        *bct.GetTx(), bct_height, creation_script, donation_script, hive.contribution_factor)};
+    const auto second_candidate{maza::CandidateFromWalletTx(
+        *second_owned_bct.GetTx(), second_owned_confirmed->confirmed_block_height,
+        creation_script, donation_script, hive.contribution_factor)};
+    BOOST_REQUIRE(first_candidate);
+    BOOST_REQUIRE(second_candidate);
+    expected_candidates.push_back(*first_candidate);
+    expected_candidates.push_back(*second_candidate);
+    const auto expected_mature{maza::CollectMatureBcts(
+        expected_candidates, continuation_parent_height,
+        maza::BeeAgeLimits{hive.bee_gestation_blocks, hive.bee_lifespan_blocks},
+        maza::BeeCostParams{hive.bee_min_difficulty, hive.bee_halving_interval,
+                            hive.bee_cost_factor, hive.bee_min_cost})};
+    BOOST_REQUIRE_EQUAL(expected_mature.size(), 2U);
+    const auto requested_bct_window{std::find_if(
+        expected_mature.begin(), expected_mature.end(),
+        [&](const maza::MatureHiveBct& candidate) {
+            return candidate.window.txid_text == bct_txid;
+        })};
+    BOOST_REQUIRE(requested_bct_window != expected_mature.end());
     wallet::WalletContext wake_context;
     wake_context.chain = m_node.chain.get();
     wake_context.args = Assert(m_node.args);
@@ -2183,46 +2200,9 @@ BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateMatureWalletBct, ListCoinsTestingSe
         wake_context.wallets.emplace_back(wallet.get(), [](CWallet*) {});
     }
     node::InstallBeeKeeperWakeCallbacks(wake_context);
-    std::function<void(const CWallet::BeeKeeperAttempt&)> node_continuation;
-    {
-        LOCK(wallet->cs_wallet);
-        node_continuation = wallet->m_beekeeper_wake_callback;
-    }
-    BOOST_REQUIRE(node_continuation);
-    wallet->SetBeeKeeperWakeCallback([&](const CWallet::BeeKeeperAttempt& attempt) {
-        ++callback_dispatches;
-        wake_attempt = attempt;
-        // A duplicate notification for the same tip must not enter the node
-        // continuation twice. Remove the wrapper before forwarding so a
-        // synchronous accepted-block tip notification cannot recurse in this
-        // one-shot fixture.
-        same_tip_retry = wallet->WakeBeeKeeperForTip();
-        wallet->SetBeeKeeperWakeCallback({});
-        node_continuation(attempt);
-    });
-    // The valid unlock must retry the same tip and forward the mature BCT to
-    // the real node continuation without waiting for another block notification.
-    BOOST_REQUIRE(wallet->Unlock(retry_passphrase));
-    BOOST_REQUIRE(wake_attempt);
-    BOOST_CHECK_EQUAL(callback_dispatches, 1);
-    BOOST_REQUIRE_EQUAL(wake_attempt->eligible_bcts.size(), 2U);
-    BOOST_CHECK_EQUAL(wake_attempt->eligible_bcts[0].bct_txid,
-                      std::min(bct_txid, second_owned_txid));
-    BOOST_CHECK_EQUAL(wake_attempt->eligible_bcts[1].bct_txid,
-                      std::max(bct_txid, second_owned_txid));
-    BOOST_CHECK_EQUAL(wake_attempt->bct_height,
-                      wake_attempt->eligible_bcts.front().bct_height);
-    BOOST_CHECK_EQUAL(wake_attempt->bct_txid,
-                      wake_attempt->eligible_bcts.front().bct_txid);
-    BOOST_CHECK_GT(wake_attempt->window_count, 0U);
-    BOOST_CHECK(wake_attempt->deterministic_challenge.empty());
-    BOOST_CHECK_EQUAL(wake_attempt->tip_hash,
-                      continuation_parent_hash.ToString());
-    BOOST_CHECK_EQUAL(static_cast<int>(same_tip_retry),
-                      static_cast<int>(maza::BeeKeeperWakeState::GateResult::WAIT_CHAIN));
-    // The production node continuation must process this wake through the
-    // wallet-owned template and internal ProcessNewBlock path. The delayed
-    // queue deliberately makes that continuation asynchronous.
+    BOOST_CHECK_EQUAL(chainstate.m_chain.Height(), continuation_parent_height);
+    // Callback installation must dispatch the already-eligible BCT through
+    // the wallet-owned internal template and ProcessNewBlock path.
     const auto continuation_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{30}};
     bool continuation_accepted{false};
     while (std::chrono::steady_clock::now() < continuation_deadline) {
@@ -2265,20 +2245,26 @@ BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateMatureWalletBct, ListCoinsTestingSe
         static_cast<uint32_t>(accepted_tip->nHeight), maza::HiveProofNetwork::REGTEST)};
     BOOST_REQUIRE(accepted_proof);
     const auto winning_bct{std::find_if(
-        wake_attempt->eligible_bcts.begin(), wake_attempt->eligible_bcts.end(),
-        [&](const CWallet::BeeKeeperBct& candidate) {
-            return candidate.bct_txid == accepted_proof->bct_txid_text;
+        expected_mature.begin(), expected_mature.end(),
+        [&](const maza::MatureHiveBct& candidate) {
+            return candidate.window.txid_text == accepted_proof->bct_txid_text;
         })};
-    BOOST_REQUIRE(winning_bct != wake_attempt->eligible_bcts.end());
-    BOOST_CHECK_EQUAL(accepted_proof->claimed_bct_height, winning_bct->bct_height);
+    BOOST_REQUIRE(winning_bct != expected_mature.end());
+    BOOST_CHECK_EQUAL(accepted_proof->claimed_bct_height, winning_bct->creation_height);
     BOOST_CHECK_EQUAL(accepted_proof->community_contribution,
                       winning_bct->community_contribution);
     BOOST_CHECK_GE(static_cast<uint64_t>(accepted_proof->bee_nonce),
-                   static_cast<uint64_t>(winning_bct->window_offset));
+                   static_cast<uint64_t>(winning_bct->window.offset));
     BOOST_CHECK_LT(static_cast<uint64_t>(accepted_proof->bee_nonce),
-                   static_cast<uint64_t>(winning_bct->window_offset) +
-                       winning_bct->window_count);
-    const CScript winning_payout_script{GetScriptForDestination(winning_bct->honey_destination)};
+                   static_cast<uint64_t>(winning_bct->window.offset) +
+                       winning_bct->window.count);
+    const auto winning_destination{accepted_proof->bct_txid_text == bct_txid
+        ? std::optional<CTxDestination>{*destination}
+        : accepted_proof->bct_txid_text == second_owned_txid
+            ? std::optional<CTxDestination>{*second_destination}
+            : std::nullopt};
+    BOOST_REQUIRE(winning_destination);
+    const CScript winning_payout_script{GetScriptForDestination(*winning_destination)};
     BOOST_CHECK(accepted_coinbase.vout[1].scriptPubKey == winning_payout_script);
     BOOST_CHECK(maza::BeeSelectionPass(
         maza::BeeSelectionHash(*continuation_challenge,
@@ -2332,17 +2318,17 @@ BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateMatureWalletBct, ListCoinsTestingSe
             template_hive_bits);
     }};
     const uint64_t scan_end{std::min<uint64_t>(
-        static_cast<uint64_t>(wake_attempt->window_count) + 100'000,
+        static_cast<uint64_t>(requested_bct_window->window.count) + 100'000,
         uint64_t{1} << 32)};
     std::optional<uint32_t> out_of_range_passing_bee;
-    for (uint64_t candidate{wake_attempt->window_count}; candidate < scan_end; ++candidate) {
+    for (uint64_t candidate{requested_bct_window->window.count}; candidate < scan_end; ++candidate) {
         if (bee_passes(static_cast<uint32_t>(candidate))) {
             out_of_range_passing_bee = static_cast<uint32_t>(candidate);
             break;
         }
     }
     BOOST_REQUIRE(out_of_range_passing_bee);
-    BOOST_CHECK_GE(*out_of_range_passing_bee, wake_attempt->window_count);
+    BOOST_CHECK_GE(*out_of_range_passing_bee, requested_bct_window->window.count);
     std::string out_of_range_error;
     BOOST_CHECK_EXCEPTION(wallet->CreateHiveBlockTemplate(
                               chainstate, m_node.mempool.get(), *destination,
