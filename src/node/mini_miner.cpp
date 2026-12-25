@@ -349,9 +349,11 @@ void MiniMiner::BuildMockTemplate(std::optional<CFeeRate> target_feerate)
 
 std::map<Txid, uint32_t> MiniMiner::Linearize()
 {
+    if (!m_ready_to_calculate) return {};
     try {
         BuildMockTemplate(std::nullopt);
     } catch (const std::overflow_error&) {
+        m_ready_to_calculate = false;
         return {};
     }
     return m_inclusion_order;
@@ -364,6 +366,7 @@ std::map<COutPoint, CAmount> MiniMiner::CalculateBumpFees(const CFeeRate& target
     try {
         BuildMockTemplate(target_feerate);
     } catch (const std::overflow_error&) {
+        m_ready_to_calculate = false;
         return {};
     }
 
@@ -452,6 +455,7 @@ std::optional<CAmount> MiniMiner::CalculateTotalBumpFees(const CFeeRate& target_
     try {
         BuildMockTemplate(target_feerate);
     } catch (const std::overflow_error&) {
+        m_ready_to_calculate = false;
         return std::nullopt;
     }
 

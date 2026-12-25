@@ -794,11 +794,17 @@ BOOST_FIXTURE_TEST_CASE(miniminer_overflow_fails_closed_at_public_api, TestingSe
 
     node::MiniMiner individual{entries, descendants};
     BOOST_CHECK(individual.CalculateBumpFees(zero_feerate).empty());
+    BOOST_CHECK(!individual.IsReadyToCalculate());
+    BOOST_CHECK(individual.CalculateBumpFees(zero_feerate).empty());
 
     node::MiniMiner combined{entries, descendants};
     BOOST_CHECK(!combined.CalculateTotalBumpFees(zero_feerate));
+    BOOST_CHECK(!combined.IsReadyToCalculate());
+    BOOST_CHECK(!combined.CalculateTotalBumpFees(zero_feerate));
 
     node::MiniMiner linearized{entries, descendants};
+    BOOST_CHECK(linearized.Linearize().empty());
+    BOOST_CHECK(!linearized.IsReadyToCalculate());
     BOOST_CHECK(linearized.Linearize().empty());
 }
 
