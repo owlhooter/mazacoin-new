@@ -102,6 +102,23 @@ BOOST_AUTO_TEST_CASE(MazaBeeKeeperCallbackClearsOnReplacement)
     BOOST_CHECK_EQUAL(current_calls, 2U);
 }
 
+BOOST_AUTO_TEST_CASE(MazaBeeKeeperCallbackInstallationRechecksTip)
+{
+    const uint256 stale_tip{GetRandHash()};
+    {
+        std::lock_guard lock{m_wallet.m_beekeeper_state_mutex};
+        BOOST_REQUIRE(m_wallet.m_beekeeper_wake_state.ShouldAttempt(stale_tip, 100));
+    }
+
+    m_wallet.SetBeeKeeperWakeCallback([](const CWallet::BeeKeeperAttempt&) {});
+
+    {
+        std::lock_guard lock{m_wallet.m_beekeeper_state_mutex};
+        BOOST_CHECK(m_wallet.m_beekeeper_wake_state.LastTip() != stale_tip);
+    }
+    m_wallet.SetBeeKeeperWakeCallback({});
+}
+
 BOOST_AUTO_TEST_CASE(MazaBeeKeeperCallbackClearReleasesCapturedOwner)
 {
     struct LockOnDestruction {

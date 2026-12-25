@@ -1681,10 +1681,21 @@ void CWallet::updatedBlockTip()
 void CWallet::SetBeeKeeperWakeCallback(std::function<void(const BeeKeeperAttempt&)> callback)
 {
     std::function<void(const BeeKeeperAttempt&)> previous;
+    bool installed{false};
     {
         LOCK(cs_wallet);
+        installed = !m_beekeeper_wake_callback && static_cast<bool>(callback);
         previous = std::move(m_beekeeper_wake_callback);
         m_beekeeper_wake_callback = std::move(callback);
+    }
+    if (installed && IsBeeKeeperEnabled()) {
+        // Wallet chain notifications may arrive before the node continuation is
+        // attached. Re-open the current-tip wake when its first callback lands.
+        {
+            std::lock_guard lock{m_beekeeper_state_mutex};
+            m_beekeeper_wake_state.Reset();
+        }
+        WakeBeeKeeperForTip();
     }
 }
 
