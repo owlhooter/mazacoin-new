@@ -1277,7 +1277,7 @@ BOOST_AUTO_TEST_CASE(getvalueout_out_of_range_throws)
     mtx.vout.emplace_back(MAX_MONEY + 1, CScript() << OP_TRUE);
 
     const CTransaction tx{mtx};
-    BOOST_CHECK_EXCEPTION(tx.GetValueOut(), std::runtime_error, HasReason("GetValueOut: value out of range"));
+    BOOST_CHECK_EXCEPTION(tx.GetValueOut(MAX_MONEY), std::runtime_error, HasReason("GetValueOut: value out of range"));
 }
 
 BOOST_AUTO_TEST_CASE(maza_high_value_transaction_roundtrip)
@@ -1297,7 +1297,7 @@ BOOST_AUTO_TEST_CASE(maza_high_value_transaction_roundtrip)
         BOOST_CHECK_EQUAL(tx.vout.at(0).nValue, amount);
         BOOST_CHECK(tx.vout.at(0).scriptPubKey == original.vout.at(0).scriptPubKey);
         BOOST_CHECK_EQUAL(tx.GetValueOut(maza::MAX_OUTPUT_TOTAL), amount);
-        BOOST_CHECK_EXCEPTION(tx.GetValueOut(), std::runtime_error,
+        BOOST_CHECK_EXCEPTION(tx.GetValueOut(MAX_MONEY), std::runtime_error,
                               HasReason("GetValueOut: value out of range"));
     }
 }

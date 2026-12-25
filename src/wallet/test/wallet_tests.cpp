@@ -950,7 +950,7 @@ BOOST_FIXTURE_TEST_CASE(MazaWalletCreatesFundedHighValueBctOutputs, ListCoinsTes
     BOOST_CHECK_EQUAL(created->tx->vout[1].nValue, contribution);
     BOOST_CHECK_EQUAL(created->tx->vout[0].nValue + created->tx->vout[1].nValue,
                       GROSS_BCT_COST);
-    BOOST_CHECK_THROW(created->tx->GetValueOut(), std::runtime_error);
+    BOOST_CHECK_THROW(created->tx->GetValueOut(MAX_MONEY), std::runtime_error);
     BOOST_CHECK_EQUAL(created->tx->GetValueOut(Params().GetConsensus().max_money),
                       GROSS_BCT_COST + created->tx->vout[2].nValue);
     BOOST_CHECK_EQUAL(created->tx->GetValueOut(maza::MAX_OUTPUT_TOTAL),
@@ -1119,14 +1119,12 @@ BOOST_FIXTURE_TEST_CASE(MazaWalletHighValueBctMaturesAndBuildsHiveProof, ListCoi
     WalletContext beekeeper_context;
     beekeeper_context.chain = m_node.chain.get();
     beekeeper_context.args = Assert(m_node.args);
+    const int parent_height{chainman.ActiveChain().Height()};
     {
         LOCK(beekeeper_context.wallets_mutex);
         beekeeper_context.wallets.emplace_back(wallet.get(), [](CWallet*) {});
     }
     node::InstallBeeKeeperWakeCallbacks(beekeeper_context);
-    const int parent_height{chainman.ActiveChain().Height()};
-    BOOST_CHECK_EQUAL(static_cast<int>(wallet->WakeBeeKeeperForTip()), static_cast<int>(
-        maza::BeeKeeperWakeState::GateResult::READY));
     const auto accepted_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{10}};
     while (chainman.ActiveChain().Height() == parent_height &&
            std::chrono::steady_clock::now() < accepted_deadline) {

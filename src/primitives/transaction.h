@@ -334,9 +334,8 @@ public:
     const Txid& GetHash() const LIFETIMEBOUND { return hash; }
     const Wtxid& GetWitnessHash() const LIFETIMEBOUND { return m_witness_hash; };
 
-    // Return sum of txouts.
+    // Return sum of txouts using the caller's active chain amount cap.
     CAmount GetValueOut(CAmount max_money) const;
-    CAmount GetValueOut() const;
 
     /**
      * Calculate the total transaction size in bytes, including witness data.

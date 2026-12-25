@@ -5,7 +5,6 @@
 
 #include <primitives/transaction.h>
 
-#include <consensus/amount.h>
 #include <crypto/hex_base.h>
 #include <hash.h>
 #include <primitives/transaction_identifier.h>
@@ -104,11 +103,6 @@ CAmount CTransaction::GetValueOut(CAmount max_money) const
         nValueOut += tx_out.nValue;
     }
     return nValueOut;
-}
-
-CAmount CTransaction::GetValueOut() const
-{
-    return GetValueOut(MAX_MONEY);
 }
 
 unsigned int CTransaction::ComputeTotalSize() const
