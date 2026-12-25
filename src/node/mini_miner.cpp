@@ -349,7 +349,11 @@ void MiniMiner::BuildMockTemplate(std::optional<CFeeRate> target_feerate)
 
 std::map<Txid, uint32_t> MiniMiner::Linearize()
 {
-    BuildMockTemplate(std::nullopt);
+    try {
+        BuildMockTemplate(std::nullopt);
+    } catch (const std::overflow_error&) {
+        return {};
+    }
     return m_inclusion_order;
 }
 
@@ -357,7 +361,11 @@ std::map<COutPoint, CAmount> MiniMiner::CalculateBumpFees(const CFeeRate& target
 {
     if (!m_ready_to_calculate) return {};
     // Build a block template until the target feerate is hit.
-    BuildMockTemplate(target_feerate);
+    try {
+        BuildMockTemplate(target_feerate);
+    } catch (const std::overflow_error&) {
+        return {};
+    }
 
     // Each transaction that "made it into the block" has a bumpfee of 0, i.e. they are part of an
     // ancestor package with at least the target feerate and don't need to be bumped.
@@ -441,7 +449,11 @@ std::optional<CAmount> MiniMiner::CalculateTotalBumpFees(const CFeeRate& target_
 {
     if (!m_ready_to_calculate) return std::nullopt;
     // Build a block template until the target feerate is hit.
-    BuildMockTemplate(target_feerate);
+    try {
+        BuildMockTemplate(target_feerate);
+    } catch (const std::overflow_error&) {
+        return std::nullopt;
+    }
 
     // All remaining ancestors that are not part of m_in_block must be bumped, but no other relatives
     std::set<MockEntryMap::iterator, IteratorComparator> ancestors;

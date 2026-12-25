@@ -777,4 +777,29 @@ BOOST_FIXTURE_TEST_CASE(miniminer_rejects_invalid_initial_ancestor_state, Testin
     BOOST_CHECK(!invalid_size_miner.IsReadyToCalculate());
 }
 
+BOOST_FIXTURE_TEST_CASE(miniminer_overflow_fails_closed_at_public_api, TestingSetup)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    const auto tx_a{make_tx({COutPoint{Txid::FromUint256(GetRandHash()), 0}}, 1)};
+    const auto tx_b{make_tx({COutPoint{Txid::FromUint256(GetRandHash()), 0}}, 1)};
+    const std::vector<node::MiniMinerMempoolEntry> entries{
+        node::MiniMinerMempoolEntry{tx_a, 100, 100, max_money, max_money},
+        node::MiniMinerMempoolEntry{tx_b, 100, 100, max_money, max_money},
+    };
+    const std::map<Txid, std::set<Txid>> descendants{
+        {tx_a->GetHash(), {tx_a->GetHash()}},
+        {tx_b->GetHash(), {tx_b->GetHash()}},
+    };
+    const CFeeRate zero_feerate{0};
+
+    node::MiniMiner individual{entries, descendants};
+    BOOST_CHECK(individual.CalculateBumpFees(zero_feerate).empty());
+
+    node::MiniMiner combined{entries, descendants};
+    BOOST_CHECK(!combined.CalculateTotalBumpFees(zero_feerate));
+
+    node::MiniMiner linearized{entries, descendants};
+    BOOST_CHECK(linearized.Linearize().empty());
+}
+
 BOOST_AUTO_TEST_SUITE_END()
