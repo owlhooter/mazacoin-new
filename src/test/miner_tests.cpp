@@ -43,6 +43,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -55,6 +56,7 @@ using interfaces::BlockTemplate;
 using interfaces::Mining;
 using node::BlockAssembler;
 using node::BlockCreateOptions;
+using node::BlockWaitOptions;
 
 namespace miner_tests {
 struct MinerTestingSetup : public TestingSetup {
@@ -101,6 +103,14 @@ struct MinerTestingSetup : public TestingSetup {
 } // namespace miner_tests
 
 BOOST_FIXTURE_TEST_SUITE(miner_tests, MinerTestingSetup)
+
+BOOST_AUTO_TEST_CASE(fee_threshold_default_is_not_money_bound)
+{
+    const BlockWaitOptions defaults{};
+    BOOST_CHECK_EQUAL(defaults.fee_threshold, std::numeric_limits<CAmount>::max());
+    BOOST_CHECK(node::IsFeeThresholdDisabled(defaults.fee_threshold));
+    BOOST_CHECK(!node::IsFeeThresholdDisabled(MAX_MONEY + 1));
+}
 
 static CFeeRate blockMinFeeRate = CFeeRate(DEFAULT_BLOCK_MIN_TX_FEE);
 

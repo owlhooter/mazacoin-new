@@ -16,6 +16,7 @@ from test_framework.descriptors import descsum_create
 from test_framework.extendedkey import hardened
 from test_framework.key import H_POINT
 from test_framework.messages import (
+    COIN,
     COutPoint,
     CTransaction,
     CTxIn,
@@ -1590,6 +1591,19 @@ class PSBTTest(BitcoinTestFramework):
         psbt.o = [PSBTMap()]
         assert_equal(self.nodes[0].finalizepsbt(psbt.to_base64()),
             {'hex': '0200000001dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd0000000000000000000100000000000000000000000000', 'complete': True})
+
+        self.log.info("Test decodepsbt fee calculation accepts Maza amounts above Bitcoin MAX_MONEY")
+        maza_tx = CTransaction()
+        maza_tx.vin = [CTxIn(outpoint=COutPoint(hash=int('ee' * 32, 16), n=0), scriptSig=b"")]
+        maza_tx.vout = [CTxOut(nValue=25_000_000 * COIN, scriptPubKey=CScript([OP_TRUE]))]
+        maza_psbt = PSBT()
+        maza_psbt.g = PSBTMap({PSBT_GLOBAL_UNSIGNED_TX: maza_tx.serialize()})
+        maza_psbt.i = [PSBTMap({bytes([PSBT_IN_WITNESS_UTXO]):
+            CTxOut(nValue=30_000_000 * COIN, scriptPubKey=CScript([OP_TRUE])).serialize()})]
+        maza_psbt.o = [PSBTMap()]
+        maza_psbt_base64 = maza_psbt.to_base64()
+        assert_equal(self.nodes[0].decodepsbt(maza_psbt_base64)["fee"], Decimal("5000000.00000000"))
+        assert_equal(self.nodes[0].analyzepsbt(maza_psbt_base64)["fee"], Decimal("5000000.00000000"))
 
         self.log.info("Test we don't crash when making a 0-value funded transaction at 0 fee without forcing an input selection")
         assert_raises_rpc_error(-4, "Transaction requires one destination of non-zero value, a non-zero feerate, or a pre-selected input", self.nodes[0].walletcreatefundedpsbt, [], [{"data": "deadbeef"}], 0, {"fee_rate": "0"})

@@ -78,6 +78,26 @@ BOOST_FIXTURE_TEST_CASE(SubtractFee, TestChain100Setup)
     BOOST_CHECK_EQUAL(fee, check_tx(fee + 123));
 }
 
+BOOST_FIXTURE_TEST_CASE(fee_subtracted_amount_stays_in_active_money_range, TestChain100Setup)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    CAmount adjusted{0};
+    BOOST_CHECK(CalculateFeeSubtractedAmount(100, 10, 3, true, adjusted));
+    BOOST_CHECK_EQUAL(adjusted, 96);
+    BOOST_CHECK(CalculateFeeSubtractedAmount(100, 10, 3, false, adjusted));
+    BOOST_CHECK_EQUAL(adjusted, 97);
+    BOOST_CHECK(CalculateFeeSubtractedAmount(100, -10, 3, true, adjusted));
+    BOOST_CHECK_EQUAL(adjusted, 104);
+    BOOST_CHECK(CalculateFeeSubtractedAmount(max_money, 0, 1, true, adjusted));
+    BOOST_CHECK_EQUAL(adjusted, max_money);
+
+    adjusted = 17;
+    BOOST_CHECK(!CalculateFeeSubtractedAmount(max_money, -1, 1, true, adjusted));
+    BOOST_CHECK_EQUAL(adjusted, 17);
+    BOOST_CHECK(!CalculateFeeSubtractedAmount(100, 1, 0, true, adjusted));
+    BOOST_CHECK_EQUAL(adjusted, 17);
+}
+
 BOOST_FIXTURE_TEST_CASE(wallet_duplicated_preset_inputs_test, TestChain100Setup)
 {
     // Verify that the wallet's Coin Selection process does not include pre-selected inputs twice in a transaction.

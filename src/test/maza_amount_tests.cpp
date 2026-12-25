@@ -14,32 +14,38 @@ int main()
     using Result = std::variant<CAmount, maza::OutputAmountError>;
     constexpr CAmount btc{21'000'000 * COIN}, maza_limit{2'400'000'000 * COIN};
     int failures{0};
-    const auto check = [&](std::initializer_list<CAmount> values, Result expected, std::string_view bitcoin_reject) {
+    const auto check = [&](std::initializer_list<CAmount> values, Result expected,
+                           std::string_view maza_reject, bool valid) {
         CMutableTransaction mut;
         mut.vin.resize(1);
         mut.vin.front().prevout.n = 0;
         for (auto value : values) mut.vout.emplace_back(value, CScript{});
         CTransaction tx{mut};
         TxValidationState state;
-        const bool bitcoin_ok{CheckTransaction(tx, state, MAX_MONEY)};
-        if (maza::CheckArchivedOutputAmounts(tx.vout) != expected || bitcoin_ok != bitcoin_reject.empty() ||
-            state.GetRejectReason() != bitcoin_reject) {
-            std::fprintf(stderr, "wrong output range decision, first value %lld, Bitcoin reason: %s\n",
-                         static_cast<long long>(*values.begin()), state.GetRejectReason().c_str());
+        const bool maza_ok{CheckTransaction(tx, state, maza_limit)};
+        const auto archived_result{maza::CheckArchivedOutputAmounts(tx.vout)};
+        const bool archived_ok{std::holds_alternative<CAmount>(archived_result)};
+        const bool archived_expected{std::holds_alternative<CAmount>(expected)};
+        const std::string actual_reject{state.GetRejectReason()};
+        const auto expected_reject{valid ? std::string_view{} : maza_reject};
+        if (archived_ok != archived_expected || archived_ok != maza_ok || maza_ok != valid ||
+            (archived_ok && archived_result != expected) || (!valid && actual_reject != expected_reject)) {
+            std::fprintf(stderr, "wrong output range decision, first value %lld, expected-valid=%d, actual-valid=%d, archived=%d\n",
+                         static_cast<long long>(*values.begin()), valid, maza_ok, archived_ok);
             ++failures;
         }
     };
-    check({-1}, NEGATIVE, "bad-txns-vout-negative");
-    check({0}, CAmount{0}, "");
-    check({btc}, btc, "");
-    check({btc + 1}, btc + 1, "bad-txns-vout-toolarge");
-    check({btc, 1}, btc + 1, "bad-txns-txouttotal-toolarge");
-    check({maza_limit - 1}, maza_limit - 1, "bad-txns-vout-toolarge");
-    check({maza_limit}, maza_limit, "bad-txns-vout-toolarge");
-    check({maza_limit + 1}, OUTPUT_TOO_LARGE, "bad-txns-vout-toolarge");
-    check({maza_limit - 1, 1}, maza_limit, "bad-txns-vout-toolarge");
-    check({maza_limit, 1}, TOTAL_TOO_LARGE, "bad-txns-vout-toolarge");
-    check({maza_limit, maza_limit}, TOTAL_TOO_LARGE, "bad-txns-vout-toolarge");
+    check({-1}, NEGATIVE, "bad-txns-vout-negative", false);
+    check({0}, CAmount{0}, "", true);
+    check({btc}, btc, "", true);
+    check({btc + 1}, btc + 1, "", true);
+    check({btc, 1}, btc + 1, "", true);
+    check({maza_limit - 1}, maza_limit - 1, "", true);
+    check({maza_limit}, maza_limit, "", true);
+    check({maza_limit + 1}, OUTPUT_TOO_LARGE, "bad-txns-vout-toolarge", false);
+    check({maza_limit - 1, 1}, maza_limit, "", true);
+    check({maza_limit, 1}, TOTAL_TOO_LARGE, "bad-txns-txouttotal-toolarge", false);
+    check({maza_limit, maza_limit}, TOTAL_TOO_LARGE, "bad-txns-txouttotal-toolarge", false);
     using enum maza::InputAmountError;
     using Coin = maza::ArchivedPrevout;
     const auto fees = [&](std::initializer_list<std::optional<Coin>> coins, uint32_t height, CAmount out,

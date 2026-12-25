@@ -6,6 +6,7 @@
 
 #include <boost/multi_index/detail/hash_index_iterator.hpp>
 #include <boost/operators.hpp>
+#include <chainparams.h>
 #include <consensus/amount.h>
 #include <policy/feerate.h>
 #include <primitives/transaction.h>
@@ -15,11 +16,31 @@
 #include <util/check.h>
 
 #include <algorithm>
-#include <numeric>
+#include <limits>
 #include <ranges>
+#include <stdexcept>
 #include <utility>
 
 namespace node {
+
+static std::optional<CAmount> CheckedSubtract(const CAmount value, const CAmount subtract)
+{
+    if ((subtract > 0 && value < std::numeric_limits<CAmount>::min() + subtract) ||
+        (subtract < 0 && value > std::numeric_limits<CAmount>::max() + subtract)) return std::nullopt;
+    return value - subtract;
+}
+
+void MiniMinerMempoolEntry::UpdateAncestorState(const int64_t vsize_change, const CAmount fee_change)
+{
+    const auto updated_vsize{CheckedAdd(vsize_with_ancestors, vsize_change)};
+    const auto updated_fee{CheckedAdd(fee_with_ancestors, fee_change)};
+    const CAmount max_money{Params().GetConsensus().max_money};
+    if (!updated_vsize || *updated_vsize < 0 || !updated_fee || *updated_fee < -max_money || *updated_fee > max_money) {
+        throw std::overflow_error("MiniMiner ancestor state update exceeds supported range");
+    }
+    vsize_with_ancestors = *updated_vsize;
+    fee_with_ancestors = *updated_fee;
+}
 
 MiniMiner::MiniMiner(const CTxMemPool& mempool, const std::vector<COutPoint>& outpoints)
 {
@@ -75,6 +96,13 @@ MiniMiner::MiniMiner(const CTxMemPool& mempool, const std::vector<COutPoint>& ou
     for (const auto& txiter : cluster) {
         if (!m_to_be_replaced.contains(txiter->GetTx().GetHash())) {
             auto [ancestor_count, ancestor_size, ancestor_fee] = mempool.CalculateAncestorData(*txiter);
+            const CAmount max_money{Params().GetConsensus().max_money};
+            if (ancestor_size > static_cast<uint64_t>(std::numeric_limits<int32_t>::max()) ||
+                ancestor_fee < -max_money || ancestor_fee > max_money ||
+                txiter->GetModifiedFee() < -max_money || txiter->GetModifiedFee() > max_money) {
+                m_ready_to_calculate = false;
+                return;
+            }
             auto [mapiter, success] = m_entries_by_txid.emplace(txiter->GetTx().GetHash(),
                 MiniMinerMempoolEntry{/*tx_in=*/txiter->GetSharedTx(),
                                       /*vsize_self=*/txiter->GetTxSize(),
@@ -135,6 +163,14 @@ MiniMiner::MiniMiner(const std::vector<MiniMinerMempoolEntry>& manual_entries,
 {
     for (const auto& entry : manual_entries) {
         const auto& txid = entry.GetTx().GetHash();
+        const CAmount max_money{Params().GetConsensus().max_money};
+        if (entry.GetTxSize() <= 0 || entry.GetSizeWithAncestors() < entry.GetTxSize() ||
+            entry.GetSizeWithAncestors() > std::numeric_limits<int32_t>::max() ||
+            entry.GetModifiedFee() < -max_money || entry.GetModifiedFee() > max_money ||
+            entry.GetModFeesWithAncestors() < -max_money || entry.GetModFeesWithAncestors() > max_money) {
+            m_ready_to_calculate = false;
+            return;
+        }
         // We need to know the descendant set of every transaction.
         if (!Assume(descendant_caches.contains(txid))) {
             m_ready_to_calculate = false;
@@ -203,15 +239,26 @@ void MiniMiner::DeleteAncestorPackage(const std::set<MockEntryMap::iterator, Ite
     for (auto& anc : ancestors) {
         Assume(!m_in_block.contains(anc->first));
         m_in_block.insert(anc->first);
-        m_total_fees += anc->second.GetModifiedFee();
-        m_total_vsize += anc->second.GetTxSize();
+        const auto total_fees{CheckedAdd(m_total_fees, anc->second.GetModifiedFee())};
+        const auto total_vsize{CheckedAdd(static_cast<int64_t>(m_total_vsize), anc->second.GetTxSize())};
+        const CAmount max_money{Params().GetConsensus().max_money};
+        if (!total_fees || *total_fees < -max_money || *total_fees > max_money || !total_vsize ||
+            *total_vsize < 0 || *total_vsize > std::numeric_limits<int32_t>::max()) {
+            throw std::overflow_error("MiniMiner block template aggregate exceeds supported range");
+        }
+        m_total_fees = *total_fees;
+        m_total_vsize = static_cast<int32_t>(*total_vsize);
         auto it = m_descendant_set_by_txid.find(anc->first);
         // Each entry’s descendant set includes itself
         Assume(it != m_descendant_set_by_txid.end());
         for (auto& descendant : it->second) {
             // If this fails, we must be double-deducting. Don't check fees because negative is possible.
             Assume(descendant->second.GetSizeWithAncestors() >= anc->second.GetTxSize());
-            descendant->second.UpdateAncestorState(-anc->second.GetTxSize(), -anc->second.GetModifiedFee());
+            const auto fee_change{CheckedSubtract(0, anc->second.GetModifiedFee())};
+            if (anc->second.GetTxSize() < 0 || !fee_change) {
+                throw std::overflow_error("MiniMiner ancestor state delta exceeds supported range");
+            }
+            descendant->second.UpdateAncestorState(-anc->second.GetTxSize(), *fee_change);
         }
     }
     // Delete these entries.
@@ -373,11 +420,15 @@ std::map<COutPoint, CAmount> MiniMiner::CalculateBumpFees(const CFeeRate& target
         auto it = m_entries_by_txid.find(txid);
         Assume(it != m_entries_by_txid.end());
         if (it != m_entries_by_txid.end()) {
-            Assume(target_feerate.GetFee(it->second.GetSizeWithAncestors()) > std::min(it->second.GetModifiedFee(), it->second.GetModFeesWithAncestors()));
-            CAmount bump_fee_with_ancestors = target_feerate.GetFee(it->second.GetSizeWithAncestors()) - it->second.GetModFeesWithAncestors();
-            CAmount bump_fee_individual = target_feerate.GetFee(it->second.GetTxSize()) - it->second.GetModifiedFee();
-            const CAmount bump_fee{std::max(bump_fee_with_ancestors, bump_fee_individual)};
-            Assume(bump_fee >= 0);
+            const CAmount max_money{Params().GetConsensus().max_money};
+            const CAmount target_ancestor_fee{target_feerate.GetFee(it->second.GetSizeWithAncestors())};
+            const CAmount target_individual_fee{target_feerate.GetFee(it->second.GetTxSize())};
+            if (target_ancestor_fee < 0 || target_ancestor_fee > max_money || target_individual_fee < 0 || target_individual_fee > max_money) continue;
+            const auto bump_fee_with_ancestors{CheckedSubtract(target_ancestor_fee, it->second.GetModFeesWithAncestors())};
+            const auto bump_fee_individual{CheckedSubtract(target_individual_fee, it->second.GetModifiedFee())};
+            if (!bump_fee_with_ancestors || !bump_fee_individual) continue;
+            const CAmount bump_fee{std::max({CAmount{0}, *bump_fee_with_ancestors, *bump_fee_individual})};
+            if (bump_fee > max_money) continue;
             for (const auto& outpoint : outpoints) {
                 m_bump_fees.emplace(outpoint, bump_fee);
             }
@@ -420,10 +471,21 @@ std::optional<CAmount> MiniMiner::CalculateTotalBumpFees(const CFeeRate& target_
         has_been_processed.insert(tx.GetHash());
         to_process.erase(iter);
     }
-    const auto ancestor_package_size = std::accumulate(ancestors.cbegin(), ancestors.cend(), int64_t{0},
-        [](int64_t sum, const auto it) {return sum + it->second.GetTxSize();});
-    const auto ancestor_package_fee = std::accumulate(ancestors.cbegin(), ancestors.cend(), CAmount{0},
-        [](CAmount sum, const auto it) {return sum + it->second.GetModifiedFee();});
-    return target_feerate.GetFee(ancestor_package_size) - ancestor_package_fee;
+    int64_t ancestor_package_size{0};
+    CAmount ancestor_package_fee{0};
+    const CAmount max_money{Params().GetConsensus().max_money};
+    for (const auto it : ancestors) {
+        const int64_t tx_size{it->second.GetTxSize()};
+        if (tx_size < 0 || tx_size > std::numeric_limits<int64_t>::max() - ancestor_package_size) return std::nullopt;
+        ancestor_package_size += tx_size;
+        const auto updated_fee{CheckedAdd(ancestor_package_fee, it->second.GetModifiedFee())};
+        if (!updated_fee || *updated_fee < -max_money || *updated_fee > max_money) return std::nullopt;
+        ancestor_package_fee = *updated_fee;
+    }
+    const CAmount target_package_fee{target_feerate.GetFee(ancestor_package_size)};
+    if (target_package_fee < 0 || target_package_fee > max_money) return std::nullopt;
+    const auto bump_fee{CheckedSubtract(target_package_fee, ancestor_package_fee)};
+    if (!bump_fee || *bump_fee > max_money) return std::nullopt;
+    return std::max(CAmount{0}, *bump_fee);
 }
 } // namespace node

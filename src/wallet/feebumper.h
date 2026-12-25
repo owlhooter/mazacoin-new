@@ -30,6 +30,11 @@ enum class Result
     MISC_ERROR,
 };
 
+//! Add an amount to a wallet fee-bump aggregate if it remains in the active chain's money range.
+bool AddAmountInRange(CAmount& total, CAmount amount);
+//! Calculate a non-negative fee from two active-chain-range amounts.
+bool CalculateFeeInRange(CAmount input_value, CAmount output_value, CAmount& fee);
+
 //! Return whether transaction can be bumped.
 bool TransactionCanBeBumped(const CWallet& wallet, const Txid& txid);
 

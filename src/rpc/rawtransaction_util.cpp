@@ -5,6 +5,7 @@
 
 #include <rpc/rawtransaction_util.h>
 
+#include <chainparams.h>
 #include <coins.h>
 #include <consensus/amount.h>
 #include <core_io.h>
@@ -114,6 +115,8 @@ std::vector<std::pair<CTxDestination, CAmount>> ParseOutputs(const UniValue& out
     std::set<CTxDestination> destinations;
     std::vector<std::pair<CTxDestination, CAmount>> parsed_outputs;
     bool has_data{false};
+    CAmount total_output_value{0};
+    const CAmount max_money{Params().GetConsensus().max_money};
     const auto& keys{outputs.getKeys()};
     const auto& values{outputs.getValues()};
     for (size_t i{0}; i < keys.size(); ++i) {
@@ -131,6 +134,10 @@ std::vector<std::pair<CTxDestination, CAmount>> ParseOutputs(const UniValue& out
         } else {
             CTxDestination destination{DecodeDestination(name_)};
             CAmount amount{AmountFromValue(value)};
+            if (amount > max_money - total_output_value) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Total output value exceeds the active network money range");
+            }
+            total_output_value += amount;
             if (!IsValidDestination(destination)) {
                 throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, std::string("Invalid Bitcoin address: ") + name_);
             }

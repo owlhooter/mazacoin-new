@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <consensus/amount.h>
 #include <consensus/validation.h>
 #include <key.h>
 #include <random.h>
@@ -309,6 +310,11 @@ BOOST_FIXTURE_TEST_CASE(checkinputs_test, Dersig100Setup)
         // Sign
         SignatureData sigdata;
         BOOST_CHECK(ProduceSignature(keystore, MutableTransactionSignatureCreator(valid_with_witness_tx, 0, 11 * CENT, {.sighash_type = SIGHASH_DEFAULT}), spend_tx.vout[1].scriptPubKey, sigdata));
+        SignatureData maza_amount_sigdata;
+        BOOST_CHECK(ProduceSignature(keystore,
+            MutableTransactionSignatureCreator(valid_with_witness_tx, 0, 30'000'000 * COIN,
+                {.sighash_type = SIGHASH_DEFAULT}),
+            spend_tx.vout[1].scriptPubKey, maza_amount_sigdata));
         UpdateInput(valid_with_witness_tx.vin[0], sigdata);
 
         // This should be valid under all script flags.

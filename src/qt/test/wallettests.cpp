@@ -25,6 +25,7 @@
 #include <qt/transactionview.h>
 #include <qt/walletmodel.h>
 #include <qt/walletview.h>
+#include <consensus/amount.h>
 #include <support/allocators/secure.h>
 #include <script/solver.h>
 #include <test/util/setup_common.h>
@@ -38,8 +39,11 @@
 #include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
+#include <QByteArray>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QDataStream>
+#include <QIODevice>
 #include <QObject>
 #include <QPushButton>
 #include <QTimer>
@@ -47,6 +51,7 @@
 #include <QTextEdit>
 #include <QListView>
 #include <QDialogButtonBox>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QSpinBox>
 
@@ -402,17 +407,26 @@ void TestGUI(interfaces::Node& node, const std::shared_ptr<CWallet>& wallet)
     QVERIFY(beekeeper_enabled);
     QVERIFY(beekeeper_enabled->isChecked());
     QVERIFY(beekeeper_enabled->isEnabled());
+    QVERIFY(beekeeper_enabled->isChecked());
+    beekeeper_enabled->click();
+    QVERIFY(!walletModel.wallet().isBeeKeeperEnabled());
+    walletModel.wallet().setBeeKeeperEnabled(true);
+    refresh_hive->click();
+    QVERIFY(beekeeper_enabled->isChecked());
     if (!walletModel.wallet().isCrypted()) {
         QVERIFY(walletModel.setWalletEncrypted(SecureString{"maza-qt-test-passphrase"}));
         QTRY_COMPARE(walletModel.getEncryptionStatus(), WalletModel::Locked);
         QTRY_VERIFY(!beekeeper_enabled->isEnabled());
+        QVERIFY(!walletModel.wallet().isBeeKeeperEnabled());
+        refresh_hive->click();
+        QVERIFY(!beekeeper_enabled->isChecked());
         QVERIFY(walletModel.setWalletLocked(false, SecureString{"maza-qt-test-passphrase"}));
         QTRY_COMPARE(walletModel.getEncryptionStatus(), WalletModel::Unlocked);
         QTRY_VERIFY(beekeeper_enabled->isEnabled());
+        QVERIFY(!walletModel.wallet().isBeeKeeperEnabled());
     }
-    beekeeper_enabled->click();
-    QVERIFY(!walletModel.wallet().isBeeKeeperEnabled());
     refresh_hive->click();
+    QVERIFY(!beekeeper_enabled->isChecked());
     QVERIFY(hive_status->text().contains("disabled by wallet owner"));
     beekeeper_enabled->click();
     QVERIFY(walletModel.wallet().isBeeKeeperEnabled());
@@ -534,6 +548,43 @@ void TestGUI(interfaces::Node& node)
 }
 
 } // namespace
+
+void WalletTests::bitcoinUnitsMazaAmountRange()
+{
+    const CAmount max_money{CAmount{2'400'000'000} * COIN};
+    QCOMPARE(BitcoinUnits::longName(BitcoinUnit::MAZA), QString("MAZA"));
+    QCOMPARE(BitcoinUnits::longName(BitcoinUnit::mMAZA), QString("mMAZA"));
+    QCOMPARE(BitcoinUnits::maxMoney(), max_money);
+
+    const auto preserves_unit_id = [](BitcoinUnit unit, char id) {
+        QByteArray bytes;
+        {
+            QDataStream stream(&bytes, QIODevice::WriteOnly);
+            stream << unit;
+        }
+        if (bytes != QByteArray(1, id)) return false;
+        BitcoinUnit restored{BitcoinUnit::SAT};
+        {
+            QDataStream stream(&bytes, QIODevice::ReadOnly);
+            stream >> restored;
+        }
+        return restored == unit;
+    };
+    QVERIFY(preserves_unit_id(BitcoinUnit::MAZA, '\0'));
+    QVERIFY(preserves_unit_id(BitcoinUnit::mMAZA, '\1'));
+    QVERIFY(preserves_unit_id(BitcoinUnit::uMAZA, '\2'));
+
+    BitcoinAmountField amount_field;
+    amount_field.setValue(max_money);
+    bool valid{false};
+    QCOMPARE(amount_field.value(&valid), max_money);
+    QVERIFY(valid);
+
+    QLineEdit* input = amount_field.findChild<QLineEdit*>();
+    QVERIFY(input);
+    input->setText("2400000000.00000001");
+    QVERIFY(!amount_field.validate());
+}
 
 void WalletTests::walletTests()
 {

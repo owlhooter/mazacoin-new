@@ -5,6 +5,7 @@
 #include <node/mini_miner.h>
 
 #include <consensus/amount.h>
+#include <consensus/maza_amount.h>
 #include <kernel/cs_main.h>
 #include <policy/feerate.h>
 #include <primitives/transaction.h>
@@ -71,8 +72,8 @@ FUZZ_TARGET(mini_miner, .init = initialize_miner)
         }
         CTransactionRef tx = MakeTransactionRef(mtx);
         TestMemPoolEntryHelper entry;
-        const CAmount fee{ConsumeMoney(fuzzed_data_provider, /*max=*/MAX_MONEY/100000)};
-        assert(MoneyRange(fee));
+        const CAmount fee{ConsumeMoney(fuzzed_data_provider, /*max=*/maza::MAX_OUTPUT_TOTAL/100000)};
+        assert(maza::MazaMoneyRange(fee));
         TryAddToMempool(pool, entry.Fee(fee).FromTx(tx));
 
         // All outputs are available to spend
@@ -96,7 +97,7 @@ FUZZ_TARGET(mini_miner, .init = initialize_miner)
         }
     }
 
-    const CFeeRate target_feerate{CFeeRate{ConsumeMoney(fuzzed_data_provider, /*max=*/MAX_MONEY/1000)}};
+    const CFeeRate target_feerate{CFeeRate{ConsumeMoney(fuzzed_data_provider, /*max=*/maza::MAX_OUTPUT_TOTAL/1000)}};
     std::optional<CAmount> total_bumpfee;
     CAmount sum_fees = 0;
     {

@@ -3,7 +3,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <compressor.h>
+#include <consensus/maza_amount.h>
 #include <script/script.h>
+#include <streams.h>
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
 
@@ -61,6 +63,29 @@ BOOST_AUTO_TEST_CASE(compress_amounts)
 
     for (uint64_t i = 0; i < 100000; i++)
         BOOST_CHECK(TestDecode(i));
+}
+
+BOOST_AUTO_TEST_CASE(compress_maza_amount_boundaries)
+{
+    const uint64_t max_output_total{static_cast<uint64_t>(maza::MAX_OUTPUT_TOTAL)};
+    BOOST_CHECK(TestEncode(static_cast<uint64_t>(MAX_MONEY) + 1));
+    BOOST_CHECK(TestEncode(max_output_total - 1));
+    BOOST_CHECK(TestEncode(max_output_total));
+}
+
+BOOST_AUTO_TEST_CASE(compress_maza_high_value_txout)
+{
+    const CAmount amounts[]{maza::MAX_OUTPUT_TOTAL - 1, maza::MAX_OUTPUT_TOTAL};
+    for (const CAmount amount : amounts) {
+        const CTxOut original{amount, CScript{} << OP_TRUE};
+        DataStream stream{};
+        stream << Using<TxOutCompression>(original);
+
+        CTxOut decoded;
+        stream >> Using<TxOutCompression>(decoded);
+        BOOST_CHECK_EQUAL(decoded.nValue, original.nValue);
+        BOOST_CHECK(decoded.scriptPubKey == original.scriptPubKey);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(compress_script_to_ckey_id)

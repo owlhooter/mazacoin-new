@@ -86,6 +86,7 @@
 #include <ios>
 #include <map>
 #include <memory>
+#include <limits>
 #include <optional>
 #include <ratio>
 #include <set>
@@ -2091,8 +2092,8 @@ static RPCMethod getblockstats()
 
     CAmount maxfee = 0;
     CAmount maxfeerate = 0;
-    CAmount minfee = MAX_MONEY;
-    CAmount minfeerate = MAX_MONEY;
+    CAmount minfee = std::numeric_limits<CAmount>::max();
+    CAmount minfeerate = std::numeric_limits<CAmount>::max();
     CAmount total_out = 0;
     CAmount totalfee = 0;
     int64_t inputs = 0;
@@ -2178,7 +2179,8 @@ static RPCMethod getblockstats()
             }
 
             CAmount txfee = tx_total_in - tx_total_out;
-            CHECK_NONFATAL(MoneyRange(txfee));
+            const CAmount max_money{chainman.GetParams().GetConsensus().max_money};
+            CHECK_NONFATAL(txfee >= 0 && txfee <= max_money);
             if (do_medianfee) {
                 fee_array.push_back(txfee);
             }
@@ -2218,8 +2220,8 @@ static RPCMethod getblockstats()
     ret_all.pushKV("medianfee", CalculateTruncatedMedian(fee_array));
     ret_all.pushKV("mediantime", pindex.GetMedianTimePast());
     ret_all.pushKV("mediantxsize", CalculateTruncatedMedian(txsize_array));
-    ret_all.pushKV("minfee", (minfee == MAX_MONEY) ? 0 : minfee);
-    ret_all.pushKV("minfeerate", (minfeerate == MAX_MONEY) ? 0 : minfeerate);
+    ret_all.pushKV("minfee", (minfee == std::numeric_limits<CAmount>::max()) ? 0 : minfee);
+    ret_all.pushKV("minfeerate", (minfeerate == std::numeric_limits<CAmount>::max()) ? 0 : minfeerate);
     ret_all.pushKV("mintxsize", mintxsize == MAX_BLOCK_SERIALIZED_SIZE ? 0 : mintxsize);
     ret_all.pushKV("outs", outputs);
     ret_all.pushKV("subsidy", GetBlockSubsidy(pindex.nHeight, chainman.GetParams().GetConsensus()));

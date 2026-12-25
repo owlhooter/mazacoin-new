@@ -209,10 +209,10 @@ bool Consensus::CheckTxInputs(const CTransaction& tx, TxValidationState& state, 
     const CAmount txfee_aux = nValueIn - value_out;
     if (txfee_aux < 0 || txfee_aux > max_money) {
         // Unreachable, given the following preconditions:
-        // * `value_out` comes from `tx.GetValueOut()`, which throws unless `MoneyRange(value_out)` and asserts `MoneyRange(nValueOut)` on return.
-        // * `MoneyRange(nValueIn)` was enforced in the input loop.
+        // * `value_out` comes from `tx.GetValueOut(max_money)`, which throws unless it is in the supplied range and asserts the same per-output bound.
+        // * The input loop enforces each input and the running total against `max_money`.
         // * `nValueIn < value_out` was handled above, so `nValueIn >= value_out` here (and `txfee_aux >= 0`).
-        // Therefore `0 <= txfee_aux = nValueIn - value_out <= nValueIn <= MAX_MONEY`.
+        // Therefore `0 <= txfee_aux = nValueIn - value_out <= nValueIn <= max_money`.
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-fee-outofrange");
     }
 

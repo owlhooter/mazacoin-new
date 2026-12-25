@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <index/txospenderindex.h>
+#include <consensus/maza_amount.h>
 #include <test/util/common.h>
 #include <test/util/setup_common.h>
 #include <validation.h>
@@ -32,7 +33,7 @@ BOOST_FIXTURE_TEST_CASE(txospenderindex_initial_sync, TestChain100Setup)
         spender[i].vin[0].prevout.hash = spent[i].hash;
         spender[i].vin[0].prevout.n = spent[i].n;
         spender[i].vout.resize(1);
-        spender[i].vout[0].nValue = coinbase_tx->GetValueOut();
+        spender[i].vout[0].nValue = coinbase_tx->GetValueOut(maza::MAX_OUTPUT_TOTAL);
         spender[i].vout[0].scriptPubKey = coinbase_script;
 
         // Sign

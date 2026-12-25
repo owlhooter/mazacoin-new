@@ -5,6 +5,7 @@
 #include <addresstype.h>
 #include <clientversion.h>
 #include <coins.h>
+#include <consensus/maza_amount.h>
 #include <streams.h>
 #include <test/util/coins.h>
 #include <test/util/common.h>
@@ -539,6 +540,20 @@ BOOST_AUTO_TEST_CASE(ccoins_serialization)
     BOOST_CHECK_EQUAL(cc3.nHeight, 0U);
     BOOST_CHECK_EQUAL(cc3.out.nValue, 0);
     BOOST_CHECK_EQUAL(cc3.out.scriptPubKey.size(), 0U);
+
+    const CAmount maza_amounts[]{maza::MAX_OUTPUT_TOTAL - 1, maza::MAX_OUTPUT_TOTAL};
+    for (const CAmount amount : maza_amounts) {
+        const Coin original{CTxOut{amount, CScript{} << OP_TRUE}, /*nHeightIn=*/123, /*fCoinBaseIn=*/true};
+        DataStream stream{};
+        stream << original;
+
+        Coin decoded;
+        stream >> decoded;
+        BOOST_CHECK_EQUAL(decoded.out.nValue, original.out.nValue);
+        BOOST_CHECK(decoded.out.scriptPubKey == original.out.scriptPubKey);
+        BOOST_CHECK_EQUAL(decoded.nHeight, original.nHeight);
+        BOOST_CHECK_EQUAL(decoded.IsCoinBase(), original.IsCoinBase());
+    }
 
     // scriptPubKey that ends beyond the end of the stream
     BOOST_CHECK_EXCEPTION(SpanReader{"000007"_hex} >> Coin{}, std::ios_base::failure, HasReason{"end of data"});

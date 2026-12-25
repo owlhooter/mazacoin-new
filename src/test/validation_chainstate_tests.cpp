@@ -4,11 +4,14 @@
 //
 #include <chain.h>
 #include <chainparams.h>
+#include <addresstype.h>
 #include <coins.h>
 #include <consensus/amount.h>
+#include <consensus/maza_amount.h>
 #include <consensus/validation.h>
 #include <node/blockstorage.h>
 #include <node/kernel_notifications.h>
+#include <key.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <random.h>
@@ -18,6 +21,7 @@
 #include <test/util/coins.h>
 #include <test/util/common.h>
 #include <test/util/setup_common.h>
+#include <test/util/transaction_utils.h>
 #include <tinyformat.h>
 #include <uint256.h>
 #include <util/check.h>
@@ -96,6 +100,64 @@ BOOST_FIXTURE_TEST_CASE(connect_tip_does_not_cache_inputs_on_failed_connect, Tes
     LOCK(cs_main);
     BOOST_CHECK_EQUAL(tip, chainstate.m_chain.Tip()->GetBlockHash()); // block rejected
     BOOST_CHECK(!chainstate.CoinsTip().HaveCoinInCache(outpoint));    // input not cached
+}
+
+BOOST_FIXTURE_TEST_CASE(maza_high_value_output_connects_through_active_chainstate, TestChain100Setup)
+{
+    Chainstate& chainstate{Assert(m_node.chainman)->ActiveChainstate()};
+    COutPoint outpoint;
+    {
+        LOCK(cs_main);
+        outpoint = AddTestCoin(m_rng, chainstate.CoinsTip());
+        Coin coin{CTxOut{30'000'000 * COIN, CScript{} << OP_TRUE}, /*nHeight=*/1, /*fCoinBase=*/false};
+        chainstate.CoinsTip().AddCoin(outpoint, std::move(coin), /*possible_overwrite=*/true);
+        chainstate.CoinsTip().Flush(/*reallocate_cache=*/false);
+    }
+
+    CMutableTransaction tx;
+    tx.vin.emplace_back(outpoint);
+    tx.vout.emplace_back(30'000'000 * COIN - 1000, CScript{} << OP_TRUE);
+    const CTransactionRef tx_ref{MakeTransactionRef(tx)};
+    const auto tip_before{WITH_LOCK(cs_main, return chainstate.m_chain.Tip()->GetBlockHash())};
+    CBlock block{CreateBlock({tx}, CScript{} << OP_TRUE)};
+
+    BOOST_REQUIRE(Assert(m_node.chainman)->ProcessNewBlock(std::make_shared<CBlock>(block), true, true, nullptr));
+
+    LOCK(cs_main);
+    BOOST_CHECK_GT(tx_ref->vout.front().nValue, MAX_MONEY);
+    BOOST_CHECK(chainstate.m_chain.Tip()->GetBlockHash() != tip_before);
+    BOOST_CHECK(!chainstate.CoinsTip().HaveCoin(outpoint));
+}
+
+BOOST_FIXTURE_TEST_CASE(maza_high_value_output_enters_mempool, TestChain100Setup)
+{
+    Chainstate& chainstate{Assert(m_node.chainman)->ActiveChainstate()};
+    FillableSigningProvider keystore;
+    CKey key;
+    key.MakeNewKey(/*fCompressed=*/true);
+    BOOST_REQUIRE(keystore.AddKey(key));
+    const CScript script_pub_key{CScript{} << key.GetPubKey() << OP_CHECKSIG};
+    COutPoint outpoint;
+    {
+        LOCK(cs_main);
+        outpoint = AddTestCoin(m_rng, chainstate.CoinsTip());
+        Coin coin{CTxOut{30'000'000 * COIN, script_pub_key}, /*nHeight=*/1, /*fCoinBase=*/false};
+        chainstate.CoinsTip().AddCoin(outpoint, std::move(coin), /*possible_overwrite=*/true);
+        chainstate.CoinsTip().Flush(/*reallocate_cache=*/false);
+    }
+
+    CMutableTransaction tx;
+    tx.vin.emplace_back(outpoint);
+    tx.vout.emplace_back(30'000'000 * COIN - 10'000, GetScriptForDestination(PKHash{uint160{}}));
+    SignatureData sig_data;
+    BOOST_REQUIRE(SignSignature(keystore, script_pub_key, tx, /*nIn=*/0, 30'000'000 * COIN, SIGHASH_ALL, sig_data));
+    const CTransactionRef tx_ref{MakeTransactionRef(tx)};
+
+    const MempoolAcceptResult result{WITH_LOCK(cs_main, return m_node.chainman->ProcessTransaction(tx_ref))};
+    BOOST_CHECK_MESSAGE(result.m_result_type == MempoolAcceptResult::ResultType::VALID,
+                        strprintf("%s (mempool result %i)", result.m_state.ToString(), static_cast<int>(result.m_result_type)));
+    BOOST_CHECK_GT(tx_ref->vout.front().nValue, MAX_MONEY);
+    BOOST_CHECK(m_node.mempool->exists(tx_ref->GetHash()));
 }
 
 //! Test UpdateTip behavior for both active and background chainstates.

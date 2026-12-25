@@ -3,9 +3,14 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <consensus/amount.h>
+#include <consensus/maza_amount.h>
+#include <consensus/tx_check.h>
+#include <consensus/validation.h>
 #include <policy/feerate.h>
+#include <primitives/transaction.h>
 
 #include <limits>
+#include <utility>
 
 #include <boost/test/unit_test.hpp>
 
@@ -18,6 +23,43 @@ BOOST_AUTO_TEST_CASE(MoneyRangeTest)
     BOOST_CHECK_EQUAL(MoneyRange(CAmount(1)), true);
     BOOST_CHECK_EQUAL(MoneyRange(MAX_MONEY), true);
     BOOST_CHECK_EQUAL(MoneyRange(MAX_MONEY + CAmount(1)), false);
+}
+
+BOOST_AUTO_TEST_CASE(MazaMoneyRangeTest)
+{
+    BOOST_CHECK(!maza::MazaMoneyRange(CAmount{-1}));
+    BOOST_CHECK(maza::MazaMoneyRange(CAmount{0}));
+    BOOST_CHECK(maza::MazaMoneyRange(CAmount{21'000'000} * COIN));
+    BOOST_CHECK(maza::MazaMoneyRange(CAmount{22'000'000} * COIN));
+    BOOST_CHECK(maza::MazaMoneyRange(maza::MAX_OUTPUT_TOTAL));
+    BOOST_CHECK(!maza::MazaMoneyRange(maza::MAX_OUTPUT_TOTAL + 1));
+}
+
+BOOST_AUTO_TEST_CASE(MazaCheckTransactionOutputBoundary)
+{
+    const auto check_transaction = [](CAmount value, CAmount max_money) {
+        CMutableTransaction tx;
+        tx.vin.emplace_back();
+        tx.vin.front().scriptSig = CScript() << OP_1 << OP_1;
+        tx.vout.emplace_back(value, CScript{});
+        TxValidationState state;
+        return std::pair{CheckTransaction(CTransaction{tx}, state, max_money), state.GetRejectReason()};
+    };
+
+    const auto [at_limit, at_limit_reason] = check_transaction(maza::MAX_OUTPUT_TOTAL, maza::MAX_OUTPUT_TOTAL);
+    BOOST_CHECK(at_limit);
+    BOOST_CHECK(at_limit_reason.empty());
+
+    const auto [over_limit, over_limit_reason] = check_transaction(maza::MAX_OUTPUT_TOTAL + 1, maza::MAX_OUTPUT_TOTAL);
+    BOOST_CHECK(!over_limit);
+    BOOST_CHECK_EQUAL(over_limit_reason, "bad-txns-vout-toolarge");
+}
+
+BOOST_AUTO_TEST_CASE(MazaFeeRateSupportsFullMoneyRange)
+{
+    const CFeeRate fee_rate{maza::MAX_OUTPUT_TOTAL, 1000};
+    BOOST_CHECK_EQUAL(fee_rate.GetFeePerK(), maza::MAX_OUTPUT_TOTAL);
+    BOOST_CHECK_EQUAL(fee_rate.GetFee(1000), maza::MAX_OUTPUT_TOTAL);
 }
 
 BOOST_AUTO_TEST_CASE(GetFeeTest)

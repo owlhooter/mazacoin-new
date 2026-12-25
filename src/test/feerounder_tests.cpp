@@ -30,6 +30,9 @@ BOOST_AUTO_TEST_CASE(FeeRounder)
 
     // check that MAX_MONEY rounds to 9170997
     BOOST_CHECK_EQUAL(fee_rounder.round(MAX_MONEY), 9170997);
+
+    // Maza's 2.4-billion-coin consensus maximum rounds to the fee-filter cap.
+    BOOST_CHECK_EQUAL(fee_rounder.round(2'400'000'000 * COIN), 9170997);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

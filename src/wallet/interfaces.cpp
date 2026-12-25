@@ -5,6 +5,7 @@
 #include <interfaces/wallet.h>
 
 #include <common/args.h>
+#include <chainparams.h>
 #include <consensus/amount.h>
 #include <consensus/maza_hive_bct_script.h>
 #include <deploymentstatus.h>
@@ -19,6 +20,7 @@
 #include <txmempool.h>
 #include <uint256.h>
 #include <util/check.h>
+#include <util/overflow.h>
 #include <util/translation.h>
 #include <util/ui_change_type.h>
 #include <wallet/coincontrol.h>
@@ -488,19 +490,26 @@ public:
     {
         LOCK(m_wallet->cs_wallet);
         CAmount total_amount = 0;
+        const auto add_amount = [&](CAmount amount) {
+            const auto updated{CheckedAdd(total_amount, amount)};
+            if (!updated || *updated > Params().GetConsensus().max_money) {
+                throw std::overflow_error("Available wallet balance exceeds the active network money range");
+            }
+            total_amount = *updated;
+        };
         // Fetch selected coins total amount
         if (coin_control.HasSelected()) {
             FastRandomContext rng{};
             CoinSelectionParams params(rng);
             // Note: for now, swallow any error.
             if (auto res = FetchSelectedInputs(*m_wallet, coin_control, params)) {
-                total_amount += res->GetTotalAmount();
+                add_amount(res->GetTotalAmount());
             }
         }
 
         // And fetch the wallet available coins
         if (coin_control.m_allow_other_inputs) {
-            total_amount += AvailableCoins(*m_wallet, &coin_control).GetTotalAmount();
+            add_amount(AvailableCoins(*m_wallet, &coin_control).GetTotalAmount());
         }
 
         return total_amount;

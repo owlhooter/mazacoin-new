@@ -4,6 +4,7 @@
 
 #include <coins.h>
 #include <consensus/amount.h>
+#include <consensus/maza_amount.h>
 #include <consensus/tx_verify.h>
 #include <node/psbt.h>
 #include <policy/policy.h>
@@ -44,7 +45,8 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx)
         // Check for a UTXO
         CTxOut utxo;
         if (input.GetUTXO(utxo)) {
-            if (!MoneyRange(utxo.nValue) || !MoneyRange(in_amt + utxo.nValue)) {
+            if (!maza::MazaMoneyRange(utxo.nValue) ||
+                !maza::MazaMoneyRange(in_amt + utxo.nValue)) {
                 result.SetInvalid(strprintf("PSBT is not valid. Input %u has invalid value", i));
                 return result;
             }
@@ -108,13 +110,14 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx)
         // Get the output amount
         CAmount out_amt = std::accumulate(psbtx.outputs.begin(), psbtx.outputs.end(), CAmount(0),
             [](CAmount a, const PSBTOutput& b) {
-                if (!MoneyRange(a) || !MoneyRange(b.amount) || !MoneyRange(a + b.amount)) {
+                if (!maza::MazaMoneyRange(a) || !maza::MazaMoneyRange(b.amount) ||
+                    !maza::MazaMoneyRange(a + b.amount)) {
                     return CAmount(-1);
                 }
                 return a += b.amount;
             }
         );
-        if (!MoneyRange(out_amt)) {
+        if (!maza::MazaMoneyRange(out_amt)) {
             result.SetInvalid("PSBT is not valid. Output amount invalid");
             return result;
         }

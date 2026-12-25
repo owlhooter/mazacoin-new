@@ -10,7 +10,9 @@
 #include <test/util/txmempool.h>
 
 #include <boost/test/unit_test.hpp>
+#include <limits>
 #include <optional>
+#include <stdexcept>
 #include <vector>
 
 BOOST_FIXTURE_TEST_SUITE(miniminer_tests, TestingSetup)
@@ -719,6 +721,60 @@ BOOST_FIXTURE_TEST_CASE(manual_ctor, TestChain100Setup)
         // Child at the end
         BOOST_CHECK_EQUAL(sequences.at(child->GetHash()), 3);
     }
+}
+
+BOOST_FIXTURE_TEST_CASE(miniminer_rejects_over_range_bump_fees, TestChain100Setup)
+{
+    CTxMemPool& pool{*Assert(m_node.mempool)};
+    LOCK2(::cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+    const auto tx{make_tx({COutPoint{m_coinbase_txns[4]->GetHash(), 0}}, 1)};
+    TryAddToMempool(pool, entry.Fee(1000).FromTx(tx));
+    const COutPoint outpoint{tx->GetHash(), 0};
+    const CAmount max_money{Params().GetConsensus().max_money};
+    const CFeeRate excessive_feerate{max_money * 20};
+
+    node::MiniMiner individual{pool, {outpoint}};
+    const auto bump_fees{individual.CalculateBumpFees(excessive_feerate)};
+    BOOST_CHECK(bump_fees.empty());
+
+    node::MiniMiner combined{pool, {outpoint}};
+    const auto combined_bump_fee{combined.CalculateTotalBumpFees(excessive_feerate)};
+    BOOST_CHECK(!combined_bump_fee);
+}
+
+BOOST_FIXTURE_TEST_CASE(miniminer_ancestor_state_updates_are_checked, TestingSetup)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    const auto tx{make_tx({}, 1)};
+    node::MiniMinerMempoolEntry fee_entry{tx, 100, 100, 0, max_money};
+    BOOST_CHECK_THROW(fee_entry.UpdateAncestorState(0, 1), std::overflow_error);
+    BOOST_CHECK_EQUAL(fee_entry.GetModFeesWithAncestors(), max_money);
+    BOOST_CHECK_EQUAL(fee_entry.GetSizeWithAncestors(), 100);
+
+    node::MiniMinerMempoolEntry size_entry{tx, 100, std::numeric_limits<int64_t>::max(), 0, 0};
+    BOOST_CHECK_THROW(size_entry.UpdateAncestorState(1, 0), std::overflow_error);
+    BOOST_CHECK_EQUAL(size_entry.GetSizeWithAncestors(), std::numeric_limits<int64_t>::max());
+}
+
+BOOST_FIXTURE_TEST_CASE(miniminer_rejects_invalid_initial_ancestor_state, TestingSetup)
+{
+    const auto tx{make_tx({}, 1)};
+    const auto txid{tx->GetHash()};
+    const auto descendants{std::map<Txid, std::set<Txid>>{{txid, {txid}}}};
+    const CAmount max_money{Params().GetConsensus().max_money};
+
+    const std::vector<node::MiniMinerMempoolEntry> excessive_fee{
+        node::MiniMinerMempoolEntry{tx, 100, 100, 0, max_money + 1},
+    };
+    node::MiniMiner excessive_fee_miner{excessive_fee, descendants};
+    BOOST_CHECK(!excessive_fee_miner.IsReadyToCalculate());
+
+    const std::vector<node::MiniMinerMempoolEntry> invalid_size{
+        node::MiniMinerMempoolEntry{tx, 101, 100, 0, 0},
+    };
+    node::MiniMiner invalid_size_miner{invalid_size, descendants};
+    BOOST_CHECK(!invalid_size_miner.IsReadyToCalculate());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

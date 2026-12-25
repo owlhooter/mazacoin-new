@@ -4,12 +4,14 @@
 
 #include <wallet/feebumper.h>
 
+#include <chainparams.h>
 #include <coins.h>
 #include <common/system.h>
 #include <consensus/validation.h>
 #include <interfaces/chain.h>
 #include <policy/policy.h>
 #include <util/moneystr.h>
+#include <util/overflow.h>
 #include <util/rbf.h>
 #include <util/translation.h>
 #include <wallet/coincontrol.h>
@@ -19,6 +21,23 @@
 #include <wallet/wallet.h>
 
 namespace wallet {
+bool feebumper::AddAmountInRange(CAmount& total, CAmount amount)
+{
+    const auto updated{CheckedAdd(total, amount)};
+    if (!updated || total < 0 || amount < 0 || *updated > Params().GetConsensus().max_money) return false;
+    total = *updated;
+    return true;
+}
+
+bool feebumper::CalculateFeeInRange(CAmount input_value, CAmount output_value, CAmount& fee)
+{
+    if (input_value < 0 || output_value < 0 ||
+        input_value > Params().GetConsensus().max_money || output_value > input_value) return false;
+    // The operands are non-negative and bounded by max_money, so this subtraction cannot overflow.
+    fee = input_value - output_value;
+    return true;
+}
+
 //! Check whether transaction has descendant in wallet or mempool, or has been
 //! mined, or conflicts with a mined transaction. Return a feebumper::Result.
 static feebumper::Result PreconditionChecks(const CWallet& wallet, const CWalletTx& wtx, bool require_mine, std::vector<bilingual_str>& errors) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
@@ -86,12 +105,21 @@ static feebumper::Result CheckFeeRate(const CWallet& wallet, const CMutableTrans
         errors.push_back(Untranslated(strprintf("Failed to calculate bump fees, because unconfirmed UTXOs depend on an enormous cluster of unconfirmed transactions.")));
         return feebumper::Result::WALLET_ERROR;
     }
-    CAmount new_total_fee = newFeerate.GetFee(maxTxSize) + combined_bump_fee.value();
+    CAmount new_total_fee = 0;
+    if (!feebumper::AddAmountInRange(new_total_fee, newFeerate.GetFee(maxTxSize)) ||
+        !feebumper::AddAmountInRange(new_total_fee, combined_bump_fee.value())) {
+        errors.emplace_back(Untranslated("Calculated replacement fee exceeds the active network money range"));
+        return feebumper::Result::MISC_ERROR;
+    }
 
     CFeeRate incrementalRelayFee = wallet.chain().relayIncrementalFee();
 
     // Min total fee is old fee + relay fee
-    CAmount minTotalFee = old_fee + incrementalRelayFee.GetFee(maxTxSize);
+    CAmount minTotalFee = old_fee;
+    if (!feebumper::AddAmountInRange(minTotalFee, incrementalRelayFee.GetFee(maxTxSize))) {
+        errors.emplace_back(Untranslated("Minimum replacement fee exceeds the active network money range"));
+        return feebumper::Result::MISC_ERROR;
+    }
 
     if (new_total_fee < minTotalFee) {
         errors.push_back(Untranslated(strprintf("Insufficient total fee %s, must be at least %s (oldFee %s + incrementalFee %s)",
@@ -204,7 +232,10 @@ Result CreateRateBumpTransaction(CWallet& wallet, const Txid& txid, const CCoinC
         if (!wallet.IsMine(txin.prevout)) {
             preset_txin.SetTxOut(coin.out);
         }
-        input_value += coin.out.nValue;
+        if (!AddAmountInRange(input_value, coin.out.nValue)) {
+            errors.emplace_back(Untranslated("Transaction input amount exceeds the active network money range"));
+            return Result::MISC_ERROR;
+        }
         spent_outputs.push_back(coin.out);
     }
 
@@ -240,10 +271,16 @@ Result CreateRateBumpTransaction(CWallet& wallet, const Txid& txid, const CCoinC
     // Calculate the old output amount.
     CAmount output_value = 0;
     for (const auto& old_output : tx->vout) {
-        output_value += old_output.nValue;
+        if (!AddAmountInRange(output_value, old_output.nValue)) {
+            errors.emplace_back(Untranslated("Transaction output amount exceeds the active network money range"));
+            return Result::MISC_ERROR;
+        }
     }
 
-    old_fee = input_value - output_value;
+    if (!CalculateFeeInRange(input_value, output_value, old_fee)) {
+        errors.emplace_back(Untranslated("Transaction outputs exceed inputs or fee is outside the active network money range"));
+        return Result::MISC_ERROR;
+    }
 
     // Fill in recipients (and preserve a single change key if there
     // is one). If outputs vector is non-empty, replace original
@@ -261,7 +298,10 @@ Result CreateRateBumpTransaction(CWallet& wallet, const Txid& txid, const CCoinC
             CRecipient recipient = {dest, output.nValue, false};
             recipients.push_back(recipient);
         }
-        new_outputs_value += output.nValue;
+        if (!AddAmountInRange(new_outputs_value, output.nValue)) {
+            errors.emplace_back(Untranslated("Replacement output amount exceeds the active network money range"));
+            return Result::MISC_ERROR;
+        }
     }
 
     // If no recipients, means that we are sending coins to a change address
@@ -320,8 +360,20 @@ Result CreateRateBumpTransaction(CWallet& wallet, const Txid& txid, const CCoinC
     }
 
     const auto& txr = *res;
+    CAmount checked_new_fee{0};
+    if (!AddAmountInRange(checked_new_fee, txr.fee)) {
+        errors.emplace_back(Untranslated("Created replacement fee exceeds the active network money range"));
+        return Result::MISC_ERROR;
+    }
+    CAmount replacement_output_value{0};
+    for (const CTxOut& output : txr.tx->vout) {
+        if (!AddAmountInRange(replacement_output_value, output.nValue)) {
+            errors.emplace_back(Untranslated("Created replacement outputs exceed the active network money range"));
+            return Result::MISC_ERROR;
+        }
+    }
     // Write back new fee if successful
-    new_fee = txr.fee;
+    new_fee = checked_new_fee;
 
     // Write back transaction
     mtx = CMutableTransaction(*txr.tx);

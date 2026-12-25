@@ -5,6 +5,7 @@
 #include <qt/transactionrecord.h>
 
 #include <chain.h>
+#include <chainparams.h>
 #include <interfaces/wallet.h>
 #include <key_io.h>
 
@@ -46,7 +47,7 @@ QList<TransactionRecord> TransactionRecord::decomposeTransaction(const interface
     }
 
     if (all_from_me || !any_from_me) {
-        CAmount nTxFee = nDebit - wtx.tx->GetValueOut();
+        CAmount nTxFee = nDebit - wtx.tx->GetValueOut(Params().GetConsensus().max_money);
 
         for(unsigned int i = 0; i < wtx.tx->vout.size(); i++)
         {

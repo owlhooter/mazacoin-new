@@ -72,46 +72,16 @@ public:
     /** The fee necessary to bump this UTXO's ancestor transactions to the target feerate */
     CAmount ancestor_bump_fees{0};
 
-    COutput(const COutPoint& outpoint, const CTxOut& txout, int depth, int input_bytes, bool solvable, bool safe, int64_t time, bool from_me, const std::optional<CFeeRate> feerate = std::nullopt)
-        : outpoint{outpoint},
-          txout{txout},
-          depth{depth},
-          input_bytes{input_bytes},
-          solvable{solvable},
-          safe{safe},
-          time{time},
-          from_me{from_me}
-    {
-        if (feerate) {
-            // base fee without considering potential unconfirmed ancestors
-            fee = input_bytes < 0 ? 0 : feerate.value().GetFee(input_bytes);
-            effective_value = txout.nValue - fee.value();
-        }
-    }
+    COutput(const COutPoint& outpoint, const CTxOut& txout, int depth, int input_bytes, bool solvable, bool safe, int64_t time, bool from_me, const std::optional<CFeeRate> feerate = std::nullopt);
 
-    COutput(const COutPoint& outpoint, const CTxOut& txout, int depth, int input_bytes, bool solvable, bool safe, int64_t time, bool from_me, const CAmount fees)
-        : COutput(outpoint, txout, depth, input_bytes, solvable, safe, time, from_me)
-    {
-        // if input_bytes is unknown, then fees should be 0, if input_bytes is known, then the fees should be a positive integer or 0 (input_bytes known and fees = 0 only happens in the tests)
-        assert((input_bytes < 0 && fees == 0) || (input_bytes > 0 && fees >= 0));
-        fee = fees;
-        effective_value = txout.nValue - fee.value();
-    }
+    COutput(const COutPoint& outpoint, const CTxOut& txout, int depth, int input_bytes, bool solvable, bool safe, int64_t time, bool from_me, const CAmount fees);
 
     bool operator<(const COutput& rhs) const
     {
         return outpoint < rhs.outpoint;
     }
 
-    void ApplyBumpFee(CAmount bump_fee)
-    {
-        assert(bump_fee >= 0);
-        ancestor_bump_fees = bump_fee;
-        assert(fee);
-        *fee += bump_fee;
-        // Note: assert(effective_value - bump_fee == nValue - fee.value());
-        effective_value = txout.nValue - fee.value();
-    }
+    void ApplyBumpFee(CAmount bump_fee);
 
     CAmount GetFee() const
     {
@@ -350,7 +320,21 @@ private:
     template<typename T>
     void InsertInputs(const T& inputs)
     {
-        // Store sum of combined input sets to check that the results have no shared UTXOs
+        // Check for shared UTXOs before insertion so an error leaves this result unchanged.
+        const OutputPtrComparator less;
+        auto selected{m_selected_inputs.begin()};
+        auto incoming{inputs.begin()};
+        while (selected != m_selected_inputs.end() && incoming != inputs.end()) {
+            if (less(*selected, *incoming)) {
+                ++selected;
+            } else if (less(*incoming, *selected)) {
+                ++incoming;
+            } else {
+                throw std::runtime_error(STR_INTERNAL_BUG("Shared UTXOs among selection results"));
+            }
+        }
+
+        // Store sum of combined input sets as a postcondition on the insertion.
         const size_t expected_count = m_selected_inputs.size() + inputs.size();
         util::insert(m_selected_inputs, inputs);
         if (m_selected_inputs.size() != expected_count) {
@@ -369,7 +353,7 @@ public:
 
     [[nodiscard]] CAmount GetSelectedEffectiveValue() const;
 
-    [[nodiscard]] CAmount GetTotalBumpFees() const;
+    [[nodiscard]] std::optional<CAmount> GetTotalBumpFees() const;
 
     void Clear();
 

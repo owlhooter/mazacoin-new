@@ -1484,7 +1484,9 @@ RPCMethod sendall()
                             throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Can't spend unconfirmed version %d pre-selected input with a version 3 tx", tx->GetTx()->version));
                         }
                     }
-                    total_input_value += tx->GetTx()->vout[input.prevout.n].nValue;
+                    if (!AddAmountInMoneyRange(total_input_value, tx->GetTx()->vout[input.prevout.n].nValue)) {
+                        throw JSONRPCError(RPC_INVALID_PARAMETER, "Total input value exceeds the active network money range.");
+                    }
                 }
             } else {
                 CoinFilterParams coins_params;
@@ -1499,7 +1501,9 @@ RPCMethod sendall()
                     }
                     CTxIn input(output.outpoint.hash, output.outpoint.n, CScript(), rbf ? MAX_BIP125_RBF_SEQUENCE : CTxIn::MAX_SEQUENCE_NONFINAL);
                     rawTx.vin.push_back(input);
-                    total_input_value += output.txout.nValue;
+                    if (!AddAmountInMoneyRange(total_input_value, output.txout.nValue)) {
+                        throw JSONRPCError(RPC_WALLET_ERROR, "Total input value exceeds the active network money range.");
+                    }
                 }
             }
 
@@ -1517,7 +1521,10 @@ RPCMethod sendall()
             }
             const CAmount fee_from_size{fee_rate.GetFee(tx_size.vsize)};
             const std::optional<CAmount> total_bump_fees{pwallet->chain().calculateCombinedBumpFee(outpoints_spent, fee_rate)};
-            CAmount effective_value = total_input_value - fee_from_size - total_bump_fees.value_or(0);
+            CAmount effective_value{0};
+            if (!CalculateSendAllEffectiveValue(total_input_value, fee_from_size, total_bump_fees.value_or(0), effective_value)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Total transaction fees exceed the active network money range.");
+            }
 
             if (fee_from_size > pwallet->m_default_max_tx_fee) {
                 throw JSONRPCError(RPC_WALLET_ERROR, TransactionErrorString(TransactionError::MAX_FEE_EXCEEDED).original);
@@ -1538,7 +1545,9 @@ RPCMethod sendall()
 
             CAmount output_amounts_claimed{0};
             for (const CTxOut& out : rawTx.vout) {
-                output_amounts_claimed += out.nValue;
+                if (!AddAmountInMoneyRange(output_amounts_claimed, out.nValue)) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "Total output value exceeds the active network money range.");
+                }
             }
 
             if (output_amounts_claimed > total_input_value) {
@@ -1550,18 +1559,15 @@ RPCMethod sendall()
                 throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Insufficient funds for fees after creating specified outputs.");
             }
 
-            const CAmount per_output_without_amount{remainder / (long)addresses_without_amount.size()};
-
-            bool gave_remaining_to_first{false};
+            const size_t remainder_recipient_count{addresses_without_amount.size()};
+            size_t remainder_recipient_index{0};
             for (CTxOut& out : rawTx.vout) {
                 CTxDestination dest;
                 ExtractDestination(out.scriptPubKey, dest);
                 std::string addr{EncodeDestination(dest)};
                 if (addresses_without_amount.contains(addr)) {
-                    out.nValue = per_output_without_amount;
-                    if (!gave_remaining_to_first) {
-                        out.nValue += remainder % addresses_without_amount.size();
-                        gave_remaining_to_first = true;
+                    if (!CalculateSendAllRemainderShare(remainder, remainder_recipient_count, remainder_recipient_index++, out.nValue)) {
+                        throw JSONRPCError(RPC_WALLET_ERROR, "Invalid dynamically assigned sendall remainder.");
                     }
                     if (IsDust(out, pwallet->chain().relayDustFee())) {
                         // Dynamically generated output amount is dust
@@ -1573,6 +1579,16 @@ RPCMethod sendall()
                         throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Specified output amount to %s is below dust threshold.", addr));
                     }
                 }
+            }
+
+            CAmount final_output_total{0};
+            for (const CTxOut& out : rawTx.vout) {
+                if (!AddAmountInMoneyRange(final_output_total, out.nValue)) {
+                    throw JSONRPCError(RPC_WALLET_ERROR, "Final sendall output value exceeds the active network money range.");
+                }
+            }
+            if (final_output_total != effective_value) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Final sendall output value does not match the available value after fees.");
             }
 
             const bool lock_unspents{options.exists("lock_unspents") ? options["lock_unspents"].get_bool() : false};

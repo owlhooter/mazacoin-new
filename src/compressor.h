@@ -34,7 +34,9 @@ bool DecompressScript(CScript& script, unsigned int nSize, const CompressedScrip
  * a CAmount (int64_t), make sure to properly handle the case where the amount
  * is negative before calling CompressAmount(...).
  *
- * @pre Function defined only for 0 <= nAmount <= MAX_MONEY.
+ * @pre The caller must pass a nonnegative amount within the active chain's
+ *      output range. In this Maza port, the range extends to 2.4B MAZA;
+ *      Bitcoin's MAX_MONEY is not the active-chain bound.
  */
 uint64_t CompressAmount(uint64_t nAmount);
 

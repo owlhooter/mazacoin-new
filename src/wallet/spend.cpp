@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <algorithm>
+#include <chainparams.h>
 #include <common/args.h>
 #include <common/messages.h>
 #include <common/system.h>
@@ -23,6 +24,7 @@
 #include <util/rbf.h>
 #include <util/trace.h>
 #include <util/translation.h>
+#include <util/overflow.h>
 #include <wallet/coincontrol.h>
 #include <wallet/fees.h>
 #include <wallet/receive.h>
@@ -235,12 +237,28 @@ void CoinsResult::Shuffle(FastRandomContext& rng_fast)
 
 void CoinsResult::Add(OutputType type, const COutput& out)
 {
-    coins[type].emplace_back(out);
-    total_amount += out.txout.nValue;
-    if (out.HasEffectiveValue()) {
-        total_effective_amount = total_effective_amount.has_value() ?
-                *total_effective_amount + out.GetEffectiveValue() : out.GetEffectiveValue();
+    const CAmount max_money{Params().GetConsensus().max_money};
+    const auto updated_total{CheckedAdd(total_amount, out.txout.nValue)};
+    if (!updated_total || *updated_total < 0 || *updated_total > max_money) {
+        throw std::overflow_error("Available coin total exceeds the active network money range");
     }
+
+    std::optional<CAmount> updated_effective_total{total_effective_amount};
+    if (out.HasEffectiveValue()) {
+        const CAmount effective_value{out.GetEffectiveValue()};
+        if (effective_value < -max_money || effective_value > max_money) {
+            throw std::overflow_error("Available coin effective value exceeds the active network money range");
+        }
+        const auto combined_effective{updated_effective_total ? CheckedAdd(*updated_effective_total, effective_value) : std::optional<CAmount>{effective_value}};
+        if (!combined_effective || *combined_effective < -max_money || *combined_effective > max_money) {
+            throw std::overflow_error("Available coin effective total exceeds the active network money range");
+        }
+        updated_effective_total = *combined_effective;
+    }
+
+    coins[type].emplace_back(out);
+    total_amount = *updated_total;
+    total_effective_amount = updated_effective_total;
 }
 
 static OutputType GetOutputType(TxoutType type, bool is_from_p2sh)
@@ -305,10 +323,18 @@ util::Result<CoinsResult> FetchSelectedInputs(const CWallet& wallet, const CCoin
             return util::Error{strprintf(_("Not solvable pre-selected input %s"), outpoint.ToString())}; // Not solvable, can't estimate size for fee
         }
 
-        /* Set some defaults for depth, solvable, safe, time, and from_me as these don't matter for preset inputs since no selection is being done. */
-        COutput output(outpoint, txout, /*depth=*/0, input_bytes, /*solvable=*/true, /*safe=*/true, /*time=*/0, /*from_me=*/false, coin_selection_params.m_effective_feerate);
-        output.ApplyBumpFee(map_of_bump_fees.at(output.outpoint));
-        result.Add(OutputType::UNKNOWN, output);
+        try {
+            /* Set some defaults for depth, solvable, safe, time, and from_me as these don't matter for preset inputs since no selection is being done. */
+            COutput output(outpoint, txout, /*depth=*/0, input_bytes, /*solvable=*/true, /*safe=*/true, /*time=*/0, /*from_me=*/false, coin_selection_params.m_effective_feerate);
+            const auto bump_fee_it{map_of_bump_fees.find(output.outpoint)};
+            if (bump_fee_it == map_of_bump_fees.end()) {
+                return util::Error{_("Failed to calculate bump fees for a pre-selected input.")};
+            }
+            output.ApplyBumpFee(bump_fee_it->second);
+            result.Add(OutputType::UNKNOWN, output);
+        } catch (const std::overflow_error&) {
+            return util::Error{_("The pre-selected inputs exceed the active network money range.")};
+        }
     }
     return result;
 }
@@ -467,13 +493,19 @@ CoinsResult AvailableCoins(const CWallet& wallet,
         }
 
         auto available_output_type = GetOutputType(type, is_from_p2sh);
-        auto available_output = COutput(outpoint, output, nDepth, input_bytes, solvable, tx_safe, wtx.GetTxTime(), tx_from_me, feerate);
+        std::optional<COutput> available_output;
+        try {
+            available_output.emplace(outpoint, output, nDepth, input_bytes, solvable, tx_safe, wtx.GetTxTime(), tx_from_me, feerate);
+        } catch (const std::overflow_error&) {
+            // No output with an invalid effective value may be offered to selection.
+            return {};
+        }
         if (wtx.GetTx()->version == TRUC_VERSION && nDepth == 0 && params.check_version_trucness) {
-            unconfirmed_truc_coins.emplace_back(available_output_type, available_output);
+            unconfirmed_truc_coins.emplace_back(available_output_type, *available_output);
             auto [it, _] = truc_txid_by_value.try_emplace(wtx.GetTx()->GetHash(), 0);
             it->second += output.nValue;
         } else {
-            result.Add(available_output_type, available_output);
+            result.Add(available_output_type, *available_output);
         }
 
         outpoints.push_back(outpoint);
@@ -513,7 +545,18 @@ CoinsResult AvailableCoins(const CWallet& wallet,
 
         for (auto& [_, outputs] : result.coins) {
             for (auto& output : outputs) {
-                output.ApplyBumpFee(map_of_bump_fees.at(output.outpoint));
+                const auto bump_fee_it{map_of_bump_fees.find(output.outpoint)};
+                if (bump_fee_it == map_of_bump_fees.end()) {
+                    // Do not expose inputs whose required fee could not be calculated.
+                    return {};
+                }
+                try {
+                    output.ApplyBumpFee(bump_fee_it->second);
+                } catch (const std::overflow_error&) {
+                    // AvailableCoins cannot return an error, so fail closed rather than offer an
+                    // input with an invalid effective value to coin selection.
+                    return {};
+                }
             }
         }
     }
@@ -785,20 +828,22 @@ util::Result<SelectionResult> ChooseSelectionResult(interfaces::Chain& chain, co
     for (auto& result : results) {
         std::vector<COutPoint> outpoints;
         OutputSet coins = result.GetInputSet();
-        CAmount summed_bump_fees = 0;
         for (auto& coin : coins) {
             if (coin->depth > 0) continue; // Bump fees only exist for unconfirmed inputs
             outpoints.push_back(coin->outpoint);
-            summed_bump_fees += coin->ancestor_bump_fees;
         }
+        const auto summed_bump_fees{result.GetTotalBumpFees()};
+        if (!summed_bump_fees) return util::Error{_("Failed to calculate bump fees, because the selected inputs exceed the active network money range.")};
         std::optional<CAmount> combined_bump_fee = chain.calculateCombinedBumpFee(outpoints, coin_selection_params.m_effective_feerate);
-        if (!combined_bump_fee.has_value()) {
+        const CAmount max_money{Params().GetConsensus().max_money};
+        if (!combined_bump_fee || *combined_bump_fee < 0 || *combined_bump_fee > max_money) {
             return util::Error{_("Failed to calculate bump fees, because unconfirmed UTXOs depend on an enormous cluster of unconfirmed transactions.")};
         }
-        CAmount bump_fee_overestimate = summed_bump_fees - combined_bump_fee.value();
+        const auto bump_fee_overestimate{CheckedAdd(*summed_bump_fees, -*combined_bump_fee)};
+        if (!bump_fee_overestimate) return util::Error{_("Failed to calculate bump fees because the combined fee difference exceeds the supported range.")};
         // Avoid negative discount if mempool changed between the two bump fee snapshots.
-        if (bump_fee_overestimate > 0) {
-            result.SetBumpFeeDiscount(bump_fee_overestimate);
+        if (*bump_fee_overestimate > 0) {
+            result.SetBumpFeeDiscount(*bump_fee_overestimate);
         }
         result.RecalculateWaste(coin_selection_params.min_viable_change, coin_selection_params.m_cost_of_change, coin_selection_params.m_change_fee);
     }
@@ -812,8 +857,16 @@ util::Result<SelectionResult> SelectCoins(const CWallet& wallet, CoinsResult& av
                                           const CAmount& nTargetValue, const CCoinControl& coin_control,
                                           const CoinSelectionParams& coin_selection_params)
 {
+    const CAmount max_money{Params().GetConsensus().max_money};
+    if (nTargetValue < 0 || nTargetValue > max_money) return util::Error();
+
     // Deduct preset inputs amount from the search target
-    CAmount selection_target = nTargetValue - pre_set_inputs.GetAppropriateTotal(coin_selection_params.m_subtract_fee_outputs).value_or(0);
+    const auto preset_total_opt{pre_set_inputs.GetAppropriateTotal(coin_selection_params.m_subtract_fee_outputs)};
+    const CAmount preset_total{pre_set_inputs.Size() == 0 ? 0 : preset_total_opt.value_or(-1)};
+    if (preset_total < 0 || preset_total > max_money) return util::Error();
+    const auto selection_target_opt{CheckedAdd(nTargetValue, -preset_total)};
+    if (!selection_target_opt) return util::Error();
+    const CAmount selection_target{*selection_target_opt};
 
     // Return if automatic coin selection is disabled, and we don't cover the selection target
     if (!coin_control.m_allow_other_inputs && selection_target > 0) {
@@ -836,7 +889,9 @@ util::Result<SelectionResult> SelectCoins(const CWallet& wallet, CoinsResult& av
 
     // Return early if we cannot cover the target with the wallet's UTXO.
     // We use the total effective value if we are not subtracting fee from outputs and 'available_coins' contains the data.
-    CAmount available_coins_total_amount = available_coins.GetAppropriateTotal(coin_selection_params.m_subtract_fee_outputs).value_or(0);
+    const auto available_total_opt{available_coins.GetAppropriateTotal(coin_selection_params.m_subtract_fee_outputs)};
+    const CAmount available_coins_total_amount{available_coins.Size() == 0 ? 0 : available_total_opt.value_or(-1)};
+    if (available_coins_total_amount < 0 || available_coins_total_amount > max_money) return util::Error();
     if (selection_target > available_coins_total_amount) {
         return util::Error(); // Insufficient funds
     }
@@ -868,6 +923,9 @@ util::Result<SelectionResult> SelectCoins(const CWallet& wallet, CoinsResult& av
 
 util::Result<SelectionResult> AutomaticCoinSelection(const CWallet& wallet, CoinsResult& available_coins, const CAmount& value_to_select, const CoinSelectionParams& coin_selection_params)
 {
+    const CAmount max_money{Params().GetConsensus().max_money};
+    if (value_to_select < 0 || value_to_select > max_money) return util::Error();
+
     // Try to enforce a mixture of cluster limits and ancestor/descendant limits on transactions we create by limiting
     // the ancestors and the maximum cluster count of any UTXO we use. We use the ancestor/descendant limits, which are
     // lower than the cluster limits, to avoid exceeding any ancestor/descendant limits of legacy nodes. This filter is safe
@@ -1055,6 +1113,26 @@ uint64_t GetSerializeSizeForRecipient(const CRecipient& recipient)
 bool IsDust(const CRecipient& recipient, const CFeeRate& dustRelayFee)
 {
     return ::IsDust(CTxOut(recipient.nAmount, recipient.scriptPubKey ? *recipient.scriptPubKey : GetScriptForDestination(recipient.dest)), dustRelayFee);
+}
+
+bool CalculateFeeSubtractedAmount(CAmount amount, CAmount total_fee_reduction, unsigned int output_count, bool first_output, CAmount& adjusted_amount)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    if (amount < 0 || amount > max_money || total_fee_reduction < -max_money || total_fee_reduction > max_money || output_count == 0) {
+        return false;
+    }
+
+    const CAmount count{output_count};
+    CAmount reduction{total_fee_reduction / count};
+    if (first_output) {
+        const auto with_remainder{CheckedAdd(reduction, total_fee_reduction % count)};
+        if (!with_remainder) return false;
+        reduction = *with_remainder;
+    }
+    const auto adjusted{CheckedAdd(amount, -reduction)};
+    if (!adjusted || *adjusted < 0 || *adjusted > max_money) return false;
+    adjusted_amount = *adjusted;
+    return true;
 }
 
 static util::Result<CreatedTransactionResult> CreateTransactionInternal(
@@ -1333,7 +1411,15 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
     if (nBytes == -1) {
         return util::Error{_("Missing solving data for estimating transaction size")};
     }
-    CAmount fee_needed = coin_selection_params.m_effective_feerate.GetFee(nBytes) + result.GetTotalBumpFees();
+    const auto total_bump_fees{result.GetTotalBumpFees()};
+    if (!total_bump_fees) {
+        return util::Error{Untranslated("Combined ancestor bump fees exceed the active network money range")};
+    }
+    const auto fee_total{CheckedAdd(coin_selection_params.m_effective_feerate.GetFee(nBytes), *total_bump_fees)};
+    if (!fee_total || *fee_total < 0 || *fee_total > Params().GetConsensus().max_money) {
+        return util::Error{Untranslated("Combined transaction fees exceed the active network money range")};
+    }
+    const CAmount fee_needed{*fee_total};
     const CAmount output_value = CalculateOutputValue(txNew);
     Assume(recipients_sum + change_amount == output_value);
     CAmount current_fee = result.GetSelectedValue() - output_value;
@@ -1346,7 +1432,11 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
     // If there is a change output and we overpay the fees then increase the change to match the fee needed
     if (change_pos && fee_needed < current_fee) {
         auto& change = txNew.vout.at(*change_pos);
-        change.nValue += current_fee - fee_needed;
+        const auto adjusted_change{CheckedAdd(change.nValue, current_fee - fee_needed)};
+        if (!adjusted_change || *adjusted_change > Params().GetConsensus().max_money) {
+            return util::Error{Untranslated("Change adjustment exceeds the active network money range")};
+        }
+        change.nValue = *adjusted_change;
         current_fee = result.GetSelectedValue() - CalculateOutputValue(txNew);
         if (fee_needed != current_fee) {
             return util::Error{Untranslated(STR_INTERNAL_BUG("Change adjustment: Fee needed != fee paid"))};
@@ -1367,13 +1457,15 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
 
             if (recipient.fSubtractFeeFromAmount)
             {
-                txout.nValue -= to_reduce / outputs_to_subtract_fee_from; // Subtract fee equally from each selected recipient
-
-                if (fFirst) // first receiver pays the remainder not divisible by output count
-                {
-                    fFirst = false;
-                    txout.nValue -= to_reduce % outputs_to_subtract_fee_from;
+                CAmount adjusted_amount{0};
+                if (!CalculateFeeSubtractedAmount(txout.nValue, to_reduce, outputs_to_subtract_fee_from, fFirst, adjusted_amount)) {
+                    if (to_reduce > 0) {
+                        return util::Error{_("The transaction amount is too small to pay the fee")};
+                    }
+                    return util::Error{Untranslated("Fee adjustment exceeds the active network money range")};
                 }
+                txout.nValue = adjusted_amount;
+                fFirst = false;
 
                 // Error if this output is reduced to be below dust
                 if (IsDust(txout, wallet.chain().relayDustFee())) {

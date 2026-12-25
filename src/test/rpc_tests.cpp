@@ -8,6 +8,7 @@
 #include <interfaces/chain.h>
 #include <key_io.h>
 #include <node/context.h>
+#include <policy/feerate.h>
 #include <rpc/blockchain.h>
 #include <rpc/client.h>
 #include <rpc/server.h>
@@ -16,6 +17,7 @@
 #include <test/util/setup_common.h>
 #include <test/util/time.h>
 #include <univalue.h>
+#include <undo.h>
 #include <util/time.h>
 
 #include <any>
@@ -188,6 +190,11 @@ BOOST_AUTO_TEST_CASE(rpc_rawparams)
     BOOST_CHECK_THROW(CallRPC("createrawtransaction not_array"), std::runtime_error);
     BOOST_CHECK_THROW(CallRPC("createrawtransaction {} {}"), std::runtime_error);
     BOOST_CHECK_NO_THROW(CallRPC("createrawtransaction [] {}"));
+    BOOST_CHECK_NO_THROW(CallRPC("createrawtransaction [] {\"4uBaaaY3CubJ9PuQJesrSxt4ibWKG3cARB\":2400000000}"));
+    BOOST_CHECK_EXCEPTION(
+        CallRPC("createrawtransaction [] {\"4uBaaaY3CubJ9PuQJesrSxt4ibWKG3cARB\":2400000000,\"mkESjLZW66TmHhiFX8MCaBjrhZ543PPh9a\":0.00000001}"),
+        std::runtime_error,
+        [](const std::runtime_error& e) { return std::string{e.what()}.find("Total output value exceeds the active network money range") != std::string::npos; });
     BOOST_CHECK_THROW(CallRPC("createrawtransaction [] {} extra"), std::runtime_error);
 
     BOOST_CHECK_THROW(CallRPC("decoderawtransaction"), std::runtime_error);
@@ -407,7 +414,10 @@ BOOST_AUTO_TEST_CASE(rpc_getbeecost_matches_consensus_shift_bound)
     request.strMethod = "getbeecost";
     request.params.setArray();
     request.params.push_back(9460);
-    BOOST_CHECK_EQUAL(tableRPC.execute(request).write(), "0.00040000");
+    CRPCTable raw_rpc_table;
+    RegisterRawTransactionRPCCommands(raw_rpc_table);
+    if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
+    BOOST_CHECK_EQUAL(raw_rpc_table.execute(request).write(), "0.00040000");
 }
 
 BOOST_AUTO_TEST_CASE(rpc_format_monetary_values)
@@ -455,6 +465,21 @@ BOOST_AUTO_TEST_CASE(rpc_format_monetary_values)
     BOOST_CHECK_EQUAL(ValueFromAmount(std::numeric_limits<CAmount>::min()).write(), "-92233720368.54775808");
 }
 
+BOOST_AUTO_TEST_CASE(rpc_tx_to_univ_accepts_maza_fee_range)
+{
+    CMutableTransaction mutable_tx;
+    mutable_tx.vin.emplace_back();
+    mutable_tx.vout.emplace_back(25'000'000 * COIN, CScript{});
+    const CTransaction tx{mutable_tx};
+
+    CTxUndo undo;
+    undo.vprevout.emplace_back(CTxOut{30'000'000 * COIN, CScript{}}, 1, false);
+    UniValue result(UniValue::VOBJ);
+    TxToUniv(tx, uint256{}, result, /*include_hex=*/false, &undo);
+
+    BOOST_CHECK_EQUAL(result["fee"].write(), "5000000.00000000");
+}
+
 static UniValue ValueFromString(const std::string& str) noexcept
 {
     UniValue value;
@@ -464,6 +489,7 @@ static UniValue ValueFromString(const std::string& str) noexcept
 
 BOOST_AUTO_TEST_CASE(rpc_parse_monetary_values)
 {
+    BOOST_REQUIRE_EQUAL(Params().GetConsensus().max_money, 2'400'000'000 * COIN);
     BOOST_CHECK_THROW(AmountFromValue(ValueFromString("-0.00000001")), UniValue);
     BOOST_CHECK_EQUAL(AmountFromValue(ValueFromString("0")), 0LL);
     BOOST_CHECK_EQUAL(AmountFromValue(ValueFromString("0.00000000")), 0LL);
@@ -475,6 +501,16 @@ BOOST_AUTO_TEST_CASE(rpc_parse_monetary_values)
     BOOST_CHECK_EQUAL(AmountFromValue(ValueFromString("1.00000000")), 100000000LL);
     BOOST_CHECK_EQUAL(AmountFromValue(ValueFromString("20999999.9999999")), 2099999999999990LL);
     BOOST_CHECK_EQUAL(AmountFromValue(ValueFromString("20999999.99999999")), 2099999999999999LL);
+    BOOST_CHECK_EQUAL(AmountFromValue(ValueFromString("30000000")), 3'000'000'000'000'000LL);
+    BOOST_CHECK_EQUAL(AmountFromValue(ValueFromString("2400000000")), 240'000'000'000'000'000LL);
+    BOOST_CHECK_EQUAL(ValueFromAmount(AmountFromValue(ValueFromString("2400000000"))).write(), "2400000000.00000000");
+    BOOST_CHECK_THROW(AmountFromValue(ValueFromString("2400000000.00000001")), UniValue);
+    const CAmount max_fee_rate{AmountFromValue(ValueFromString("240000000000000.000"), /*decimals=*/3)};
+    BOOST_CHECK_EQUAL(max_fee_rate, 240'000'000'000'000'000LL);
+    const CFeeRate max_fee_rate_per_kvb{max_fee_rate};
+    BOOST_CHECK_EQUAL(max_fee_rate_per_kvb.GetFeePerK(), max_fee_rate);
+    BOOST_CHECK_EQUAL(max_fee_rate_per_kvb.GetFee(1000), max_fee_rate);
+    BOOST_CHECK_THROW(AmountFromValue(ValueFromString("240000000000000.001"), /*decimals=*/3), UniValue);
 
     BOOST_CHECK_EQUAL(AmountFromValue(ValueFromString("1e-8")), COIN/100000000);
     BOOST_CHECK_EQUAL(AmountFromValue(ValueFromString("0.1e-7")), COIN/100000000);

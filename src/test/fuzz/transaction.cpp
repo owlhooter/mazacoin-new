@@ -5,6 +5,7 @@
 #include <chainparams.h>
 #include <coins.h>
 #include <consensus/amount.h>
+#include <consensus/maza_amount.h>
 #include <consensus/tx_check.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
@@ -55,7 +56,7 @@ FUZZ_TARGET(transaction, .init = initialize_transaction)
 
     {
         TxValidationState state_with_dupe_check;
-        const bool res{CheckTransaction(tx, state_with_dupe_check, MAX_MONEY)};
+        const bool res{CheckTransaction(tx, state_with_dupe_check, maza::MAX_OUTPUT_TOTAL)};
         Assert(res == state_with_dupe_check.IsValid());
     }
 
@@ -70,7 +71,7 @@ FUZZ_TARGET(transaction, .init = initialize_transaction)
     (void)tx.GetHash();
     (void)tx.ComputeTotalSize();
     try {
-        (void)tx.GetValueOut();
+        (void)tx.GetValueOut(maza::MAX_OUTPUT_TOTAL);
     } catch (const std::runtime_error&) {
     }
     (void)tx.GetWitnessHash();

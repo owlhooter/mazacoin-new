@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <core_io.h>
+#include <chainparams.h>
 #include <key_io.h>
 #include <policy/rbf.h>
 #include <primitives/transaction_identifier.h>
@@ -129,7 +130,9 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
                 continue;
 
             tallyitem& item = mapTally[address];
-            item.nAmount += txout.nValue;
+            if (!AddAmountInMoneyRange(item.nAmount, txout.nValue)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Received amount exceeds the active network money range.");
+            }
             item.nConf = std::min(item.nConf, nDepth);
             item.txids.push_back(wtx.GetHash());
         }
@@ -160,7 +163,9 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
 
         if (by_label) {
             tallyitem& _item = label_tally[label];
-            _item.nAmount += nAmount;
+            if (!AddAmountInMoneyRange(_item.nAmount, nAmount)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Received amount exceeds the active network money range.");
+            }
             _item.nConf = std::min(_item.nConf, nConf);
         } else {
             UniValue obj(UniValue::VOBJ);
@@ -770,7 +775,9 @@ RPCMethod gettransaction()
     CAmount nCredit = CachedTxGetCredit(*pwallet, wtx, /*avoid_reuse=*/false);
     CAmount nDebit = CachedTxGetDebit(*pwallet, wtx, /*avoid_reuse=*/false);
     CAmount nNet = nCredit - nDebit;
-    CAmount nFee = (CachedTxIsFromMe(*pwallet, wtx) ? wtx.GetTx()->GetValueOut() - nDebit : 0);
+    CAmount nFee = (CachedTxIsFromMe(*pwallet, wtx)
+                        ? wtx.GetTx()->GetValueOut(Params().GetConsensus().max_money) - nDebit
+                        : 0);
 
     entry.pushKV("amount", ValueFromAmount(nNet - nFee));
     if (CachedTxIsFromMe(*pwallet, wtx))

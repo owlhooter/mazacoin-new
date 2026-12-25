@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <consensus/maza_amount.h>
 #include <kernel/bitcoinkernel.h>
 #include <kernel/bitcoinkernel_wrapper.h>
 #include <util/byte_units.h>
@@ -1382,6 +1383,65 @@ BOOST_AUTO_TEST_CASE(btck_transaction_check_tests)
         "4c18d6b00796022100a71aef7d2874deff681ba6080f1b278bac7bb99c61b08a85f4311970"
         "ffe7f63f012321030c0588dc44d92bdcbf8e72093466766fdc265ead8db64517b0c542275b"
         "70fffbacffffffff010140075af0750700015100000000");
+
+    // The Maza kernel API accepts a valid output above Bitcoin MAX_MONEY.
+    {
+        Transaction high_maza_amount_tx{hex_string_to_byte_vec(
+            "01000000010001000000000000000000000000000000000000000000000000000000000000"
+            "000000006e493046022100e1eadba00d9296c743cb6ecc703fd9ddc9b3cd12906176a226ae"
+            "4c18d6b00796022100a71aef7d2874deff681ba6080f1b278bac7bb99c61b08a85f4311970"
+            "ffe7f63f012321030c0588dc44d92bdcbf8e72093466766fdc265ead8db64517b0c542275b"
+            "70fffbacffffffff010140075af0750700015100000000")};
+        TxValidationState state;
+        BOOST_CHECK(btck_transaction_check(high_maza_amount_tx.get(), state.get()) == 1);
+        BOOST_CHECK(state.GetValidationMode() == ValidationMode::VALID);
+        BOOST_CHECK(state.GetTxValidationResult() == TxValidationResult::UNSET);
+    }
+    // The standalone Maza kernel API matches legacy 0.16.4's 2.4B range.
+    {
+        const auto check_kernel_range = [](std::string_view hex, bool expected) {
+            Transaction tx{hex_string_to_byte_vec(hex)};
+            TxValidationState state;
+            BOOST_CHECK_EQUAL(btck_transaction_check(tx.get(), state.get()), expected ? 1 : 0);
+            BOOST_CHECK_EQUAL(state.GetValidationMode(), expected ? ValidationMode::VALID : ValidationMode::INVALID);
+        };
+        check_kernel_range(
+            "01000000010001000000000000000000000000000000000000000000000000000000000000"
+            "000000006e493046022100e1eadba00d9296c743cb6ecc703fd9ddc9b3cd12906176a226ae"
+            "4c18d6b00796022100a71aef7d2874deff681ba6080f1b278bac7bb99c61b08a85f4311970"
+            "ffe7f63f012321030c0588dc44d92bdcbf8e72093466766fdc265ead8db64517b0c542275b"
+            "70fffbacffffffff010140075af0750700015100000000", true); // 22,000,000 MAZA
+        check_kernel_range(
+            "01000000010001000000000000000000000000000000000000000000000000000000000000"
+            "000000006e493046022100e1eadba00d9296c743cb6ecc703fd9ddc9b3cd12906176a226ae"
+            "4c18d6b00796022100a71aef7d2874deff681ba6080f1b278bac7bb99c61b08a85f4311970"
+            "ffe7f63f012321030c0588dc44d92bdcbf8e72093466766fdc265ead8db64517b0c542275b"
+            "70fffbacffffffff010000187abaa65403015100000000", false); // 2.4B + 1 satoshi
+    }
+    {
+        Transaction exact_maza_limit_tx{hex_string_to_byte_vec(
+            "01000000010001000000000000000000000000000000000000000000000000000000000000"
+            "000000006e493046022100e1eadba00d9296c743cb6ecc703fd9ddc9b3cd12906176a226ae"
+            "4c18d6b00796022100a71aef7d2874deff681ba6080f1b278bac7bb99c61b08a85f4311970"
+            "ffe7f63f012321030c0588dc44d92bdcbf8e72093466766fdc265ead8db64517b0c542275b"
+            "70fffbacffffffff010000187abaa65403015100000000")};
+        TxValidationState state;
+        BOOST_CHECK(btck_transaction_check(exact_maza_limit_tx.get(), state.get()) == 1);
+        BOOST_CHECK(state.GetValidationMode() == ValidationMode::VALID);
+        BOOST_CHECK(state.GetTxValidationResult() == TxValidationResult::UNSET);
+    }
+    {
+        Transaction over_maza_limit_tx{hex_string_to_byte_vec(
+            "01000000010001000000000000000000000000000000000000000000000000000000000000"
+            "000000006e493046022100e1eadba00d9296c743cb6ecc703fd9ddc9b3cd12906176a226ae"
+            "4c18d6b00796022100a71aef7d2874deff681ba6080f1b278bac7bb99c61b08a85f4311970"
+            "ffe7f63f012321030c0588dc44d92bdcbf8e72093466766fdc265ead8db64517b0c542275b"
+            "70fffbacffffffff010100187abaa65403015100000000")};
+        TxValidationState state;
+        BOOST_CHECK(btck_transaction_check(over_maza_limit_tx.get(), state.get()) == 0);
+        BOOST_CHECK(state.GetValidationMode() == ValidationMode::INVALID);
+        BOOST_CHECK(state.GetTxValidationResult() == TxValidationResult::CONSENSUS);
+    }
 
     // MAX_MONEY output + 1 output: sum exceeds MAX_MONEY (BADTX)
     expect_invalid(

@@ -4,6 +4,7 @@
 
 #include <wallet/rpc/util.h>
 
+#include <chainparams.h>
 #include <common/url.h>
 #include <rpc/util.h>
 #include <util/any.h>
@@ -18,6 +19,38 @@
 namespace wallet {
 static const std::string WALLET_ENDPOINT_BASE = "/wallet/";
 const std::string HELP_REQUIRING_PASSPHRASE{"\nRequires wallet passphrase to be set with walletpassphrase call if wallet is encrypted.\n"};
+
+bool AddAmountInMoneyRange(CAmount& total, CAmount amount)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    if (total < 0 || amount < 0 || total > max_money || amount > max_money - total) return false;
+    total += amount;
+    return true;
+}
+
+bool CalculateSendAllEffectiveValue(CAmount input, CAmount size_fee, CAmount bump_fee, CAmount& effective_value)
+{
+    if (input < 0 || input > Params().GetConsensus().max_money) return false;
+    CAmount total_fees{size_fee};
+    if (!AddAmountInMoneyRange(total_fees, bump_fee)) return false;
+    effective_value = total_fees >= input ? 0 : input - total_fees;
+    return true;
+}
+
+bool CalculateSendAllRemainderShare(CAmount remainder, size_t recipient_count, size_t recipient_index, CAmount& share)
+{
+    CAmount checked_remainder{0};
+    if (!AddAmountInMoneyRange(checked_remainder, remainder) || recipient_count == 0 || recipient_index >= recipient_count ||
+        recipient_count > static_cast<size_t>(Params().GetConsensus().max_money)) {
+        return false;
+    }
+
+    const CAmount count{static_cast<CAmount>(recipient_count)};
+    CAmount checked_share{remainder / count};
+    if (recipient_index == 0 && !AddAmountInMoneyRange(checked_share, remainder % count)) return false;
+    share = checked_share;
+    return true;
+}
 
 bool GetAvoidReuseFlag(const CWallet& wallet, const UniValue& param) {
     bool can_avoid_reuse = wallet.IsWalletFlagSet(WALLET_FLAG_AVOID_REUSE);

@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php.
 
+#include <chainparams.h>
 #include <consensus/validation.h>
 #include <policy/policy.h>
 #include <primitives/transaction.h>
@@ -49,6 +50,32 @@ BOOST_AUTO_TEST_CASE(external_max_weight_test)
     CheckMaxWeightComputation("", {"3042021f0f8906f0394979d5b737134773e5b88bf036c7d63542301d600ab677ba5a59021f0e9fe07e62c113045fa1c1532e2914720e8854d189c4f5b8c88f57956b704401", "0359edba11ed1a0568094a6296a16c4d5ee4c8cfe2f5e2e6826871b5ecf8188f79"}, "00149961a78658030cc824af4c54fbf5294bec0cabdd", 272);
     // P2WSH HTLC
     CheckMaxWeightComputation("", {"3042021f5c4c29e6b686aae5b6d0751e90208592ea96d26bc81d78b0d3871a94a21fa8021f74dc2f971e438ccece8699c8fd15704c41df219ab37b63264f2147d15c34d801", "01", "6321024cf55e52ec8af7866617dc4e7ff8433758e98799906d80e066c6f32033f685f967029000b275210214827893e2dcbe4ad6c20bd743288edad21100404eb7f52ccd6062fd0e7808f268ac"}, "002089e84892873c679b1129edea246e484fd914c2601f776d4f2f4a001eb8059703", 318);
+}
+
+BOOST_AUTO_TEST_CASE(amount_aggregation_obeys_active_money_range)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    CAmount total{max_money - 1};
+
+    BOOST_CHECK(AddAmountInRange(total, 1));
+    BOOST_CHECK_EQUAL(total, max_money);
+    BOOST_CHECK(!AddAmountInRange(total, 1));
+    BOOST_CHECK_EQUAL(total, max_money);
+    BOOST_CHECK(!AddAmountInRange(total, -1));
+    BOOST_CHECK_EQUAL(total, max_money);
+}
+
+BOOST_AUTO_TEST_CASE(fee_calculation_rejects_outputs_above_inputs)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    CAmount fee{123};
+
+    BOOST_CHECK(CalculateFeeInRange(max_money, 1, fee));
+    BOOST_CHECK_EQUAL(fee, max_money - 1);
+    BOOST_CHECK(!CalculateFeeInRange(1, 2, fee));
+    BOOST_CHECK_EQUAL(fee, max_money - 1);
+    BOOST_CHECK(!CalculateFeeInRange(max_money + 1, 0, fee));
+    BOOST_CHECK(!CalculateFeeInRange(-1, 0, fee));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

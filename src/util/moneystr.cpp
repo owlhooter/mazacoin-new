@@ -6,6 +6,7 @@
 #include <util/moneystr.h>
 
 #include <consensus/amount.h>
+#include <consensus/maza_amount.h>
 #include <tinyformat.h>
 #include <util/strencodings.h>
 #include <util/string.h>
@@ -84,7 +85,7 @@ std::optional<CAmount> ParseMoney(const std::string& money_string)
     int64_t nWhole = LocaleIndependentAtoi<int64_t>(strWhole);
     CAmount value = nWhole * COIN + nUnits;
 
-    if (!MoneyRange(value)) {
+    if (!maza::MazaMoneyRange(value)) {
         return std::nullopt;
     }
 

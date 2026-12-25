@@ -21,10 +21,18 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <vector>
 
 namespace node {
+
+inline constexpr CAmount FEE_THRESHOLD_DISABLED{std::numeric_limits<CAmount>::max()};
+
+inline constexpr bool IsFeeThresholdDisabled(CAmount fee_threshold)
+{
+    return fee_threshold == FEE_THRESHOLD_DISABLED;
+}
 
 /**
  * Block template creation options. These override node defaults, but can't
@@ -116,11 +124,11 @@ struct BlockWaitOptions {
      *
      * A caller may not be interested in templates with higher fees, and
      * determining whether fee_threshold is reached is also expensive. So as
-     * an optimization, when fee_threshold is set to MAX_MONEY (default), the
-     * implementation is able to be much more efficient, skipping expensive
-     * checks and only returning new templates when the chain tip changes.
+     * an optimization, when fee_threshold is set to FEE_THRESHOLD_DISABLED
+     * (default), the implementation skips expensive checks and only returns
+     * new templates when the chain tip changes.
      */
-    CAmount fee_threshold{MAX_MONEY};
+    CAmount fee_threshold{FEE_THRESHOLD_DISABLED};
 };
 
 struct BlockCheckOptions {

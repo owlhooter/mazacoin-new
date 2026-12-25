@@ -1350,7 +1350,8 @@ static RPCMethod decodepsbt()
             have_a_utxo = true;
         }
         if (have_a_utxo) {
-            if (MoneyRange(txout.nValue) && MoneyRange(total_in + txout.nValue)) {
+            if (maza::MazaMoneyRange(txout.nValue) &&
+                maza::MazaMoneyRange(total_in + txout.nValue)) {
                 total_in += txout.nValue;
             } else {
                 // Hack to just not show fee later
@@ -1723,7 +1724,8 @@ static RPCMethod decodepsbt()
         outputs.push_back(std::move(out));
 
         // Fee calculation
-        if (MoneyRange(output.amount) && MoneyRange(output_value + output.amount)) {
+        if (maza::MazaMoneyRange(output.amount) &&
+            maza::MazaMoneyRange(output_value + output.amount)) {
             output_value += output.amount;
         } else {
             // Hack to just not show fee later

@@ -20,7 +20,7 @@ inline const std::string CURRENCY_UNIT = "MAZA"; // One formatted unit
 inline const std::string CURRENCY_ATOM = "sat"; // One indivisible minimum value unit
 
 enum class FeeRateFormat {
-    MAZA_KVB, //!< Use BTC/kvB fee rate unit
+    MAZA_KVB, //!< Use MAZA/kvB fee rate unit
     SAT_VB,  //!< Use sat/vB fee rate unit
 };
 

@@ -68,7 +68,9 @@ static CAmount GetReceived(const CWallet& wallet, const UniValue& params, bool b
 
         for (const CTxOut& txout : wtx.GetTx()->vout) {
             if (output_scripts.contains(txout.scriptPubKey)) {
-                amount += txout.nValue;
+                if (!AddAmountInMoneyRange(amount, txout.nValue)) {
+                    throw JSONRPCError(RPC_WALLET_ERROR, "Received amount exceeds the active network money range.");
+                }
             }
         }
     }

@@ -8,6 +8,7 @@
 
 #include <chain.h>
 #include <coins.h>
+#include <consensus/maza_amount.h>
 #include <consensus/tx_check.h>
 #include <consensus/validation.h>
 #include <dbwrapper.h>
@@ -1547,7 +1548,7 @@ int btck_transaction_check(const btck_Transaction* tx, btck_TxValidationState* v
 {
     auto& state = btck_TxValidationState::get(validation_state);
     state = TxValidationState{};
-    const bool ok = CheckTransaction(*btck_Transaction::get(tx), state, MAX_MONEY);
+    const bool ok = CheckTransaction(*btck_Transaction::get(tx), state, maza::MAX_OUTPUT_TOTAL);
     return ok ? 1 : 0;
 }
 

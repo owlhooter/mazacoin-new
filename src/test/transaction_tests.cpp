@@ -10,6 +10,7 @@
 #include <checkqueue.h>
 #include <clientversion.h>
 #include <consensus/amount.h>
+#include <consensus/maza_amount.h>
 #include <consensus/maza_hive_bct_script.h>
 #include <consensus/consensus.h>
 #include <consensus/tx_check.h>
@@ -1172,7 +1173,7 @@ BOOST_AUTO_TEST_CASE(checktxinputs_invalid_transactions_test)
 
         TxValidationState state;
         CAmount txfee{0};
-        BOOST_CHECK(!Consensus::CheckTxInputs(CTransaction{mtx}, state, inputs, spend_height, txfee));
+        BOOST_CHECK(!Consensus::CheckTxInputs(CTransaction{mtx}, state, inputs, spend_height, txfee, MAX_MONEY));
         BOOST_CHECK(state.IsInvalid());
         BOOST_CHECK_EQUAL(state.GetResult(), expected_result);
         BOOST_CHECK_EQUAL(state.GetRejectReason(), expected_reason);
@@ -1195,6 +1196,32 @@ BOOST_AUTO_TEST_CASE(checktxinputs_invalid_transactions_test)
                   /*coinbase=*/true,
                   /*spend_height=*/COINBASE_MATURITY,
                   TxValidationResult::TX_PREMATURE_SPEND, /*expected_reason=*/"bad-txns-premature-spend-of-coinbase");
+}
+
+BOOST_AUTO_TEST_CASE(maza_check_tx_inputs_amount_boundary)
+{
+    const auto check_inputs = [](CAmount input_value, CAmount max_money, CAmount& txfee, TxValidationState& state) {
+        CCoinsViewCache inputs{&CoinsViewEmpty::Get()};
+        const COutPoint prevout{Txid::FromUint256(uint256::ONE), 0};
+        inputs.AddCoin(prevout, Coin{{input_value, CScript() << OP_TRUE}, /*nHeightIn=*/1, /*coinbase=*/false}, /*possible_overwrite=*/false);
+
+        CMutableTransaction mtx;
+        mtx.vin.emplace_back(prevout);
+        mtx.vout.emplace_back(0, CScript() << OP_TRUE);
+        return Consensus::CheckTxInputs(CTransaction{mtx}, state, inputs, /*nSpendHeight=*/2, txfee, max_money);
+    };
+
+    CAmount txfee{0};
+    TxValidationState state;
+    BOOST_CHECK(check_inputs(maza::MAX_OUTPUT_TOTAL, maza::MAX_OUTPUT_TOTAL, txfee, state));
+    BOOST_CHECK(state.IsValid());
+    BOOST_CHECK_EQUAL(txfee, maza::MAX_OUTPUT_TOTAL);
+
+    txfee = 0;
+    TxValidationState over_limit_state;
+    BOOST_CHECK(!check_inputs(maza::MAX_OUTPUT_TOTAL + 1, maza::MAX_OUTPUT_TOTAL, txfee, over_limit_state));
+    BOOST_CHECK(over_limit_state.IsInvalid());
+    BOOST_CHECK_EQUAL(over_limit_state.GetRejectReason(), "bad-txns-inputvalues-outofrange");
 }
 
 BOOST_AUTO_TEST_CASE(isfinaltx_sequences_test)
@@ -1251,6 +1278,28 @@ BOOST_AUTO_TEST_CASE(getvalueout_out_of_range_throws)
 
     const CTransaction tx{mtx};
     BOOST_CHECK_EXCEPTION(tx.GetValueOut(), std::runtime_error, HasReason("GetValueOut: value out of range"));
+}
+
+BOOST_AUTO_TEST_CASE(maza_high_value_transaction_roundtrip)
+{
+    const CAmount amounts[]{maza::MAX_OUTPUT_TOTAL - 1, maza::MAX_OUTPUT_TOTAL};
+    for (const CAmount amount : amounts) {
+        CMutableTransaction original;
+        original.vin.emplace_back(COutPoint{}, CScript{});
+        original.vout.emplace_back(amount, CScript{} << OP_TRUE);
+
+        DataStream stream{};
+        stream << TX_WITH_WITNESS(original);
+        CMutableTransaction decoded;
+        stream >> TX_WITH_WITNESS(decoded);
+
+        const CTransaction tx{decoded};
+        BOOST_CHECK_EQUAL(tx.vout.at(0).nValue, amount);
+        BOOST_CHECK(tx.vout.at(0).scriptPubKey == original.vout.at(0).scriptPubKey);
+        BOOST_CHECK_EQUAL(tx.GetValueOut(maza::MAX_OUTPUT_TOTAL), amount);
+        BOOST_CHECK_EXCEPTION(tx.GetValueOut(), std::runtime_error,
+                              HasReason("GetValueOut: value out of range"));
+    }
 }
 
 /** Sanity check the return value of SpendsNonAnchorWitnessProg for various output types. */

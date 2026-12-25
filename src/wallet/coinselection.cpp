@@ -4,6 +4,7 @@
 
 #include <wallet/coinselection.h>
 
+#include <chainparams.h>
 #include <common/system.h>
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
@@ -17,8 +18,47 @@
 #include <limits>
 #include <optional>
 #include <queue>
+#include <stdexcept>
 
 namespace wallet {
+COutput::COutput(const COutPoint& outpoint_in, const CTxOut& txout_in, int depth_in, int input_bytes_in, bool solvable_in, bool safe_in, int64_t time_in, bool from_me_in, const std::optional<CFeeRate> feerate)
+    : outpoint{outpoint_in}, txout{txout_in}, depth{depth_in}, input_bytes{input_bytes_in}, solvable{solvable_in}, safe{safe_in}, time{time_in}, from_me{from_me_in}
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    if (txout.nValue < 0 || txout.nValue > max_money) throw std::overflow_error("Coin output value exceeds the active network money range");
+    if (feerate) {
+        // Base fee without considering potential unconfirmed ancestors.
+        const CAmount calculated_fee{input_bytes < 0 ? 0 : feerate->GetFee(input_bytes)};
+        if (calculated_fee < 0 || calculated_fee > max_money) throw std::overflow_error("Coin input fee exceeds the active network money range");
+        fee = calculated_fee;
+        effective_value = txout.nValue - calculated_fee;
+    }
+}
+
+COutput::COutput(const COutPoint& outpoint_in, const CTxOut& txout_in, int depth_in, int input_bytes_in, bool solvable_in, bool safe_in, int64_t time_in, bool from_me_in, const CAmount fees)
+    : COutput(outpoint_in, txout_in, depth_in, input_bytes_in, solvable_in, safe_in, time_in, from_me_in)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    if (!((input_bytes < 0 && fees == 0) || (input_bytes > 0 && fees >= 0))) throw std::invalid_argument("Coin input fee is inconsistent with input size");
+    if (fees < 0 || fees > max_money) throw std::overflow_error("Coin input fee exceeds the active network money range");
+    fee = fees;
+    effective_value = txout.nValue - fees;
+}
+
+void COutput::ApplyBumpFee(const CAmount bump_fee)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    if (!fee) throw std::logic_error("Cannot apply an ancestor bump fee without a base fee");
+    if (bump_fee < 0 || bump_fee > max_money) throw std::overflow_error("Ancestor bump fee exceeds the active network money range");
+    const auto updated_fee{CheckedAdd(*fee, bump_fee)};
+    if (!updated_fee || *updated_fee > max_money) throw std::overflow_error("Combined input fee exceeds the active network money range");
+
+    const CAmount updated_effective_value{txout.nValue - *updated_fee};
+    ancestor_bump_fees = bump_fee;
+    fee = *updated_fee;
+    effective_value = updated_effective_value;
+}
+
 // Common selection error across the algorithms
 static util::Result<SelectionResult> ErrorMaxWeightExceeded()
 {
@@ -113,20 +153,32 @@ struct {
 
 static const size_t TOTAL_TRIES = 100000;
 
+static bool AddSelectionAmountInRange(CAmount& total, CAmount amount)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    if (total < 0 || total > max_money || amount <= 0 || amount > max_money - total) return false;
+    total += amount;
+    return true;
+}
+
 util::Result<SelectionResult> SelectCoinsBnB(std::vector<OutputGroup>& utxo_pool, const CAmount& selection_target, const CAmount& cost_of_change,
                                              int max_selection_weight)
 {
+    const CAmount max_money{Params().GetConsensus().max_money};
+    if (utxo_pool.empty() || selection_target < 0 || selection_target > max_money || cost_of_change < 0 || cost_of_change > max_money || max_selection_weight < 0) return util::Error();
+    const auto upper_target{CheckedAdd(selection_target, cost_of_change)};
+    if (!upper_target) return util::Error();
     std::sort(utxo_pool.begin(), utxo_pool.end(), descending);
     // The sum of UTXO amounts after this UTXO index, e.g. lookahead[5] = Σ(UTXO[6+].amount)
     std::vector<CAmount> lookahead(utxo_pool.size());
 
     // Calculate lookahead values, and check that there are sufficient funds
     CAmount total_available = 0;
-    for (int index = static_cast<int>(utxo_pool.size()) - 1; index >= 0; --index) {
+    for (size_t index = utxo_pool.size(); index-- > 0;) {
         lookahead[index] = total_available;
         // UTXOs with non-positive effective value must have been filtered
         Assume(utxo_pool[index].GetSelectionAmount() > 0);
-        total_available += utxo_pool[index].GetSelectionAmount();
+        if (!AddSelectionAmountInRange(total_available, utxo_pool[index].GetSelectionAmount())) return util::Error();
     }
 
     if (total_available < selection_target) {
@@ -149,7 +201,7 @@ util::Result<SelectionResult> SelectCoinsBnB(std::vector<OutputGroup>& utxo_pool
     CAmount best_waste = std::numeric_limits<CAmount>::max();
 
     // The weight of the currently selected input set
-    int curr_weight = 0;
+    int64_t curr_weight = 0;
 
     // Whether the input sets generated during this search have exceeded the maximum transaction weight at any point
     bool max_tx_weight_exceeded = false;
@@ -161,7 +213,10 @@ util::Result<SelectionResult> SelectCoinsBnB(std::vector<OutputGroup>& utxo_pool
         OutputGroup& utxo = utxo_pool[curr_selection.back()];
         curr_amount -= utxo.GetSelectionAmount();
         curr_weight -= utxo.m_weight;
-        curr_selection_waste -= utxo.fee - utxo.long_term_fee;
+        const CAmount fee_difference{utxo.fee - utxo.long_term_fee};
+        const auto restored_waste{CheckedAdd(curr_selection_waste, -fee_difference)};
+        Assume(restored_waste.has_value());
+        curr_selection_waste = *restored_waste;
         curr_selection.pop_back();
     };
 
@@ -175,8 +230,10 @@ util::Result<SelectionResult> SelectCoinsBnB(std::vector<OutputGroup>& utxo_pool
         // Select `next_utxo`
         OutputGroup& utxo = utxo_pool[next_utxo];
         curr_amount += utxo.GetSelectionAmount();
-        curr_weight += utxo.m_weight;
-        curr_selection_waste += utxo.fee - utxo.long_term_fee;
+        curr_weight += static_cast<int64_t>(utxo.m_weight);
+        const auto next_selection_waste{CheckedAdd(curr_selection_waste, utxo.fee - utxo.long_term_fee)};
+        if (!next_selection_waste) return util::Error();
+        curr_selection_waste = *next_selection_waste;
         curr_selection.push_back(next_utxo);
         ++next_utxo;
         ++curr_try;
@@ -189,7 +246,7 @@ util::Result<SelectionResult> SelectCoinsBnB(std::vector<OutputGroup>& utxo_pool
             // max_weight exceeded: SHIFT
             max_tx_weight_exceeded = true;
             should_shift = true;
-        } else if (curr_amount > selection_target + cost_of_change) {
+        } else if (curr_amount > *upper_target) {
             // Overshot target range: SHIFT
             should_shift = true;
         } else if (is_feerate_high && curr_selection_waste > best_waste) {
@@ -205,11 +262,12 @@ util::Result<SelectionResult> SelectCoinsBnB(std::vector<OutputGroup>& utxo_pool
             should_shift = true;
             // The amount exceeding the selection_target (the "excess"), would be dropped to the fees: it is waste.
             CAmount curr_excess = curr_amount - selection_target;
-            CAmount curr_waste = curr_selection_waste + curr_excess;
-            if (curr_waste <= best_waste) {
+            const auto curr_waste{CheckedAdd(curr_selection_waste, curr_excess)};
+            if (!curr_waste) return util::Error();
+            if (*curr_waste <= best_waste) {
                 // New best solution
                 best_selection = curr_selection;
-                best_waste = curr_waste;
+                best_waste = *curr_waste;
             }
         }
 
@@ -401,6 +459,10 @@ util::Result<SelectionResult> SelectCoinsBnB(std::vector<OutputGroup>& utxo_pool
  */
 util::Result<SelectionResult> CoinGrinder(std::vector<OutputGroup>& utxo_pool, const CAmount& selection_target, CAmount change_target, int max_selection_weight)
 {
+    const CAmount max_money{Params().GetConsensus().max_money};
+    if (utxo_pool.empty() || selection_target < 0 || selection_target > max_money || change_target < 0 || change_target > max_money || max_selection_weight < 0) return util::Error();
+    const auto total_target{CheckedAdd(selection_target, change_target)};
+    if (!total_target || *total_target > max_money) return util::Error();
     std::sort(utxo_pool.begin(), utxo_pool.end(), descending_effval_weight);
     // The sum of UTXO amounts after this UTXO index, e.g. lookahead[5] = Σ(UTXO[6+].amount)
     std::vector<CAmount> lookahead(utxo_pool.size());
@@ -416,12 +478,11 @@ util::Result<SelectionResult> CoinGrinder(std::vector<OutputGroup>& utxo_pool, c
         min_tail_weight[index] = min_group_weight;
         // UTXOs with non-positive effective value must have been filtered
         Assume(utxo_pool[index].GetSelectionAmount() > 0);
-        total_available += utxo_pool[index].GetSelectionAmount();
+        if (!AddSelectionAmountInRange(total_available, utxo_pool[index].GetSelectionAmount())) return util::Error();
         min_group_weight = std::min(min_group_weight, utxo_pool[index].m_weight);
     }
 
-    const CAmount total_target = selection_target + change_target;
-    if (total_available < total_target) {
+    if (total_available < *total_target) {
         // Insufficient funds
         return util::Error();
     }
@@ -436,7 +497,7 @@ util::Result<SelectionResult> CoinGrinder(std::vector<OutputGroup>& utxo_pool, c
     CAmount best_selection_amount = std::numeric_limits<CAmount>::max();
 
     // The weight of the currently selected input set, and the weight of the best selection
-    int curr_weight = 0;
+    int64_t curr_weight = 0;
     int best_selection_weight = max_selection_weight; // Tie is fine, because we prefer lower selection amount
 
     // Whether the input sets generated during this search have exceeded the maximum transaction weight at any point
@@ -503,14 +564,14 @@ util::Result<SelectionResult> CoinGrinder(std::vector<OutputGroup>& utxo_pool, c
         // Select `next_utxo`
         OutputGroup& utxo = utxo_pool[next_utxo];
         curr_amount += utxo.GetSelectionAmount();
-        curr_weight += utxo.m_weight;
+        curr_weight += static_cast<int64_t>(utxo.m_weight);
         curr_selection.push_back(next_utxo);
         ++next_utxo;
         ++curr_try;
 
         // EVALUATE current selection: check for solutions and see whether we can CUT or SHIFT before EXPLORING further
         auto curr_tail = curr_selection.back();
-        if (curr_amount + lookahead[curr_tail] < total_target) {
+        if (curr_amount + lookahead[curr_tail] < *total_target) {
             // Insufficient funds with lookahead: CUT
             should_cut = true;
         } else if (curr_weight > best_selection_weight) {
@@ -523,7 +584,7 @@ util::Result<SelectionResult> CoinGrinder(std::vector<OutputGroup>& utxo_pool, c
             } else {
                 should_shift  = true;
             }
-        } else if (curr_amount >= total_target) {
+        } else if (curr_amount >= *total_target) {
             // Success, adding more weight cannot be better: SHIFT
             should_shift  = true;
             if (curr_weight < best_selection_weight || (curr_weight == best_selection_weight && curr_amount < best_selection_amount)) {
@@ -532,12 +593,20 @@ util::Result<SelectionResult> CoinGrinder(std::vector<OutputGroup>& utxo_pool, c
                 best_selection_weight = curr_weight;
                 best_selection_amount = curr_amount;
             }
-        } else if (!best_selection.empty() && curr_weight + int64_t{min_tail_weight[curr_tail]} * ((total_target - curr_amount + utxo_pool[curr_tail].GetSelectionAmount() - 1) / utxo_pool[curr_tail].GetSelectionAmount()) > best_selection_weight) {
+        } else if (!best_selection.empty()) {
             // Compare minimal tail weight and last selected amount with the amount missing to gauge whether a better weight is still possible.
-            if (utxo_pool[curr_tail].m_weight <= min_tail_weight[curr_tail]) {
-                should_cut = true;
-            } else {
-                should_shift = true;
+            const CAmount amount_needed{*total_target - curr_amount};
+            const CAmount last_amount{utxo_pool[curr_tail].GetSelectionAmount()};
+            const CAmount minimum_groups_needed{amount_needed / last_amount + (amount_needed % last_amount != 0)};
+            const int64_t remaining_weight{static_cast<int64_t>(best_selection_weight) - curr_weight};
+            const int minimum_tail_weight{min_tail_weight[curr_tail]};
+            const bool minimum_possible_weight_exceeds_best{minimum_tail_weight > 0 && minimum_groups_needed > remaining_weight / minimum_tail_weight};
+            if (minimum_possible_weight_exceeds_best) {
+                if (utxo_pool[curr_tail].m_weight <= minimum_tail_weight) {
+                    should_cut = true;
+                } else {
+                    should_shift = true;
+                }
             }
         }
 
@@ -614,14 +683,21 @@ public:
 util::Result<SelectionResult> SelectCoinsSRD(const std::vector<OutputGroup>& utxo_pool, CAmount target_value, CAmount change_fee, FastRandomContext& rng,
                                              int max_selection_weight)
 {
-    SelectionResult result(target_value, SelectionAlgorithm::SRD);
-    std::priority_queue<OutputGroup, std::vector<OutputGroup>, MinOutputGroupComparator> heap;
+    const CAmount max_money{Params().GetConsensus().max_money};
+    if (target_value < 0 || target_value > max_money || change_fee < 0 || change_fee > max_money || max_selection_weight < 0) return util::Error();
 
     // Include change for SRD as we want to avoid making really small change if the selection just
     // barely meets the target. Just use the lower bound change target instead of the randomly
     // generated one, since SRD will result in a random change amount anyway; avoid making the
     // target needlessly large.
-    target_value += CHANGE_LOWER + change_fee;
+    const auto minimum_change_cost{CheckedAdd(CHANGE_LOWER, change_fee)};
+    if (!minimum_change_cost) return util::Error();
+    const auto adjusted_target{CheckedAdd(target_value, *minimum_change_cost)};
+    if (!adjusted_target || *adjusted_target > max_money) return util::Error();
+    target_value = *adjusted_target;
+
+    SelectionResult result{target_value - *minimum_change_cost, SelectionAlgorithm::SRD};
+    std::priority_queue<OutputGroup, std::vector<OutputGroup>, MinOutputGroupComparator> heap;
 
     std::vector<size_t> indexes;
     indexes.resize(utxo_pool.size());
@@ -629,16 +705,17 @@ util::Result<SelectionResult> SelectCoinsSRD(const std::vector<OutputGroup>& utx
     std::shuffle(indexes.begin(), indexes.end(), rng);
 
     CAmount selected_eff_value = 0;
-    int weight = 0;
+    int64_t weight = 0;
     bool max_tx_weight_exceeded = false;
     for (const size_t i : indexes) {
         const OutputGroup& group = utxo_pool.at(i);
         Assume(group.GetSelectionAmount() > 0);
+        if (group.m_weight < 0) return util::Error();
 
         // Add group to selection
         heap.push(group);
-        selected_eff_value += group.GetSelectionAmount();
-        weight += group.m_weight;
+        if (!AddSelectionAmountInRange(selected_eff_value, group.GetSelectionAmount())) return util::Error();
+        weight += static_cast<int64_t>(group.m_weight);
 
         // If the selection weight exceeds the maximum allowed size, remove the least valuable inputs until we
         // are below max weight.
@@ -677,7 +754,7 @@ util::Result<SelectionResult> SelectCoinsSRD(const std::vector<OutputGroup>& utx
  * @param[in]   max_selection_weight  The maximum allowed weight for a selection result to be valid.
  * @param[in]   iterations      Maximum number of tries.
  */
-static void ApproximateBestSubset(FastRandomContext& insecure_rand, const std::vector<OutputGroup>& groups,
+static bool ApproximateBestSubset(FastRandomContext& insecure_rand, const std::vector<OutputGroup>& groups,
                                   const CAmount& nTotalLower, const CAmount& nTargetValue,
                                   std::vector<char>& vfBest, CAmount& nBest, int max_selection_weight, int iterations = 1000)
 {
@@ -691,7 +768,7 @@ static void ApproximateBestSubset(FastRandomContext& insecure_rand, const std::v
     {
         vfIncluded.assign(groups.size(), false);
         CAmount nTotal = 0;
-        int selected_coins_weight{0};
+        int64_t selected_coins_weight{0};
         bool fReachedTarget = false;
         for (int nPass = 0; nPass < 2 && !fReachedTarget; nPass++)
         {
@@ -705,8 +782,10 @@ static void ApproximateBestSubset(FastRandomContext& insecure_rand, const std::v
                 //the selection random.
                 if (nPass == 0 ? insecure_rand.randbool() : !vfIncluded[i])
                 {
-                    nTotal += groups[i].GetSelectionAmount();
-                    selected_coins_weight += groups[i].m_weight;
+                    const CAmount amount{groups[i].GetSelectionAmount()};
+                    const int group_weight{groups[i].m_weight};
+                    if (!AddSelectionAmountInRange(nTotal, amount) || group_weight < 0 || selected_coins_weight > std::numeric_limits<int64_t>::max() - group_weight) return false;
+                    selected_coins_weight += group_weight;
                     vfIncluded[i] = true;
                     if (nTotal >= nTargetValue && selected_coins_weight <= max_selection_weight) {
                         fReachedTarget = true;
@@ -725,11 +804,21 @@ static void ApproximateBestSubset(FastRandomContext& insecure_rand, const std::v
             }
         }
     }
+    return true;
 }
 
 util::Result<SelectionResult> KnapsackSolver(std::vector<OutputGroup>& groups, const CAmount& nTargetValue,
                                              CAmount change_target, FastRandomContext& rng, int max_selection_weight)
 {
+    const CAmount max_money{Params().GetConsensus().max_money};
+    if (groups.empty() || nTargetValue < 0 || nTargetValue > max_money || change_target < 0 || change_target > max_money || max_selection_weight < 0) return util::Error();
+    const auto upper_target{CheckedAdd(nTargetValue, change_target)};
+    if (!upper_target || *upper_target > max_money) return util::Error();
+    CAmount total_available{0};
+    for (const OutputGroup& group : groups) {
+        const CAmount group_amount{group.GetSelectionAmount()};
+        if (group_amount <= 0 || group_amount > max_money || group.m_weight < 0 || !AddSelectionAmountInRange(total_available, group_amount)) return util::Error();
+    }
     SelectionResult result(nTargetValue, SelectionAlgorithm::KNAPSACK);
 
     bool max_weight_exceeded{false};
@@ -743,17 +832,19 @@ util::Result<SelectionResult> KnapsackSolver(std::vector<OutputGroup>& groups, c
     std::shuffle(groups.begin(), groups.end(), rng);
 
     for (const OutputGroup& group : groups) {
+        const CAmount group_amount{group.GetSelectionAmount()};
+        if (group_amount <= 0 || group_amount > max_money || group.m_weight < 0) return util::Error();
         if (group.m_weight > max_selection_weight) {
             max_weight_exceeded = true;
             continue;
         }
-        if (group.GetSelectionAmount() == nTargetValue) {
+        if (group_amount == nTargetValue) {
             result.AddInput(group);
             return result;
-        } else if (group.GetSelectionAmount() < nTargetValue + change_target) {
+        } else if (group_amount < *upper_target) {
             applicable_groups.push_back(group);
-            nTotalLower += group.GetSelectionAmount();
-        } else if (!lowest_larger || group.GetSelectionAmount() < lowest_larger->GetSelectionAmount()) {
+            if (!AddSelectionAmountInRange(nTotalLower, group_amount)) return util::Error();
+        } else if (!lowest_larger || group_amount < lowest_larger->GetSelectionAmount()) {
             lowest_larger = group;
         }
     }
@@ -783,15 +874,15 @@ util::Result<SelectionResult> KnapsackSolver(std::vector<OutputGroup>& groups, c
     std::vector<char> vfBest;
     CAmount nBest;
 
-    ApproximateBestSubset(rng, applicable_groups, nTotalLower, nTargetValue, vfBest, nBest, max_selection_weight);
-    if (nBest != nTargetValue && nTotalLower >= nTargetValue + change_target) {
-        ApproximateBestSubset(rng, applicable_groups, nTotalLower, nTargetValue + change_target, vfBest, nBest, max_selection_weight);
+    if (!ApproximateBestSubset(rng, applicable_groups, nTotalLower, nTargetValue, vfBest, nBest, max_selection_weight)) return util::Error();
+    if (nBest != nTargetValue && nTotalLower >= *upper_target) {
+        if (!ApproximateBestSubset(rng, applicable_groups, nTotalLower, *upper_target, vfBest, nBest, max_selection_weight)) return util::Error();
     }
 
     // If we have a bigger coin and (either the stochastic approximation didn't find a good solution,
     //                                   or the next bigger coin is closer), return the bigger coin
     if (lowest_larger &&
-        ((nBest != nTargetValue && nBest < nTargetValue + change_target) || lowest_larger->GetSelectionAmount() <= nBest)) {
+        ((nBest != nTargetValue && nBest < *upper_target) || lowest_larger->GetSelectionAmount() <= nBest)) {
         result.AddInput(*lowest_larger);
     } else {
         for (unsigned int i = 0; i < applicable_groups.size(); i++) {
@@ -831,30 +922,53 @@ util::Result<SelectionResult> KnapsackSolver(std::vector<OutputGroup>& groups, c
  ******************************************************************************/
 
 void OutputGroup::Insert(const std::shared_ptr<COutput>& output, size_t ancestors, size_t cluster_count) {
+    const CAmount max_money{Params().GetConsensus().max_money};
+    if (m_weight < 0) throw std::overflow_error("Output group has a negative input weight");
+    const int64_t added_weight{output->input_bytes > 0 ? static_cast<int64_t>(output->input_bytes) * WITNESS_SCALE_FACTOR : 0};
+    const int64_t combined_weight{static_cast<int64_t>(m_weight) + added_weight};
+    if (combined_weight > std::numeric_limits<int>::max()) {
+        throw std::overflow_error("Output group input weight exceeds the supported range");
+    }
+    if (ancestors > std::numeric_limits<size_t>::max() - m_ancestors) {
+        throw std::overflow_error("Output group ancestor count exceeds the supported range");
+    }
+    const size_t combined_ancestors{m_ancestors + ancestors};
+
+    const CAmount output_fee{output->GetFee()};
+    const CAmount output_long_term_fee{output->input_bytes < 0 ? 0 : m_long_term_feerate.GetFee(output->input_bytes)};
+    const CAmount output_effective_value{output->GetEffectiveValue()};
+    if (output->txout.nValue < 0 || output->txout.nValue > max_money || output_fee < 0 || output_fee > max_money || output_long_term_fee < 0 || output_long_term_fee > max_money || output_effective_value < -max_money || output_effective_value > max_money) {
+        throw std::overflow_error("Output group input exceeds the active network money range");
+    }
+    const auto combined_fee{CheckedAdd(fee, output_fee)};
+    const auto combined_long_term_fee{CheckedAdd(long_term_fee, output_long_term_fee)};
+    const auto combined_effective_value{CheckedAdd(effective_value, output_effective_value)};
+    const auto combined_value{CheckedAdd(m_value, output->txout.nValue)};
+    if (!combined_fee || *combined_fee < 0 || *combined_fee > max_money || !combined_long_term_fee || *combined_long_term_fee < 0 || *combined_long_term_fee > max_money || !combined_effective_value || *combined_effective_value < -max_money || *combined_effective_value > max_money || !combined_value || *combined_value < 0 || *combined_value > max_money) {
+        throw std::overflow_error("Output group aggregate exceeds the active network money range");
+    }
+
     m_outputs.push_back(output);
     auto& coin = *m_outputs.back();
 
-    fee += coin.GetFee();
+    coin.long_term_fee = output_long_term_fee;
 
-    coin.long_term_fee = coin.input_bytes < 0 ? 0 : m_long_term_feerate.GetFee(coin.input_bytes);
-    long_term_fee += coin.long_term_fee;
-
-    effective_value += coin.GetEffectiveValue();
+    fee = *combined_fee;
+    long_term_fee = *combined_long_term_fee;
+    effective_value = *combined_effective_value;
 
     m_from_me &= coin.from_me;
-    m_value += coin.txout.nValue;
+    m_value = *combined_value;
     m_depth = std::min(m_depth, coin.depth);
     // ancestors here express the number of ancestors the new coin will end up having, which is
     // the sum, rather than the max; this will overestimate in the cases where multiple inputs
     // have common ancestors
-    m_ancestors += ancestors;
+    m_ancestors = combined_ancestors;
     // This is the maximum cluster count among all outputs. If these outputs are from distinct clusters but spent in the
     // same transaction, their clusters will be merged, potentially exceeding the mempool's max cluster count.
     m_max_cluster_count = std::max(m_max_cluster_count, cluster_count);
 
-    if (output->input_bytes > 0) {
-        m_weight += output->input_bytes * WITNESS_SCALE_FACTOR;
-    }
+    m_weight = static_cast<int>(combined_weight);
 }
 
 bool OutputGroup::EligibleForSpending(const CoinEligibilityFilter& eligibility_filter) const
@@ -906,25 +1020,41 @@ void SelectionResult::RecalculateWaste(const CAmount min_viable_change, const CA
 {
     // This function should not be called with empty inputs as that would mean the selection failed
     assert(!m_selected_inputs.empty());
+    const CAmount max_money{Params().GetConsensus().max_money};
+    if (min_viable_change < 0 || min_viable_change > max_money || change_cost < 0 || change_cost > max_money || change_fee < 0 || change_fee > max_money || !GetTotalBumpFees()) {
+        throw std::overflow_error("Coin selection waste parameters exceed the active network money range");
+    }
 
     // Always consider the cost of spending an input now vs in the future.
     CAmount waste = 0;
+    const auto add_waste = [&waste, max_money](CAmount amount) {
+        const auto updated{CheckedAdd(waste, amount)};
+        if (!updated || *updated < -max_money || *updated > max_money) {
+            throw std::overflow_error("Coin selection waste exceeds the active network money range");
+        }
+        waste = *updated;
+    };
     for (const auto& coin_ptr : m_selected_inputs) {
         const COutput& coin = *coin_ptr;
-        waste += coin.GetFee() - coin.long_term_fee;
+        if (coin.GetFee() < 0 || coin.GetFee() > max_money || coin.long_term_fee < 0 || coin.long_term_fee > max_money) {
+            throw std::overflow_error("Coin selection fee exceeds the active network money range");
+        }
+        const auto fee_difference{CheckedAdd(coin.GetFee(), -coin.long_term_fee)};
+        if (!fee_difference) throw std::overflow_error("Coin selection fee difference overflow");
+        add_waste(*fee_difference);
     }
     // Bump fee of whole selection may diverge from sum of individual bump fees
-    waste -= bump_fee_group_discount;
+    add_waste(-bump_fee_group_discount);
 
     if (GetChange(min_viable_change, change_fee)) {
         // if we have a minimum viable amount after deducting fees, account for
         // cost of creating and spending change
-        waste += change_cost;
+        add_waste(change_cost);
     } else {
         // When we are not making change (GetChange(…) == 0), consider the excess we are throwing away to fees
         CAmount selected_effective_value = m_use_effective ? GetSelectedEffectiveValue() : GetSelectedValue();
         assert(selected_effective_value >= m_target);
-        waste += selected_effective_value - m_target;
+        add_waste(selected_effective_value - m_target);
     }
 
     m_waste = waste;
@@ -957,17 +1087,47 @@ CAmount SelectionResult::GetWaste() const
 
 CAmount SelectionResult::GetSelectedValue() const
 {
-    return std::accumulate(m_selected_inputs.cbegin(), m_selected_inputs.cend(), CAmount{0}, [](CAmount sum, const auto& coin) { return sum + coin->txout.nValue; });
+    const CAmount max_money{Params().GetConsensus().max_money};
+    CAmount total{0};
+    for (const auto& coin : m_selected_inputs) {
+        const auto updated{CheckedAdd(total, coin->txout.nValue)};
+        if (!updated || *updated < 0 || *updated > max_money) {
+            throw std::overflow_error("Selected input total exceeds the active network money range");
+        }
+        total = *updated;
+    }
+    return total;
 }
 
 CAmount SelectionResult::GetSelectedEffectiveValue() const
 {
-    return std::accumulate(m_selected_inputs.cbegin(), m_selected_inputs.cend(), CAmount{0}, [](CAmount sum, const auto& coin) { return sum + coin->GetEffectiveValue(); }) + bump_fee_group_discount;
+    const CAmount max_money{Params().GetConsensus().max_money};
+    CAmount total{0};
+    for (const auto& coin : m_selected_inputs) {
+        const auto updated{CheckedAdd(total, coin->GetEffectiveValue())};
+        if (!updated || *updated < 0 || *updated > max_money) {
+            throw std::overflow_error("Selected effective input total exceeds the active network money range");
+        }
+        total = *updated;
+    }
+    const auto discounted{CheckedAdd(total, bump_fee_group_discount)};
+    if (!discounted || *discounted < 0 || *discounted > max_money) {
+        throw std::overflow_error("Selected effective input total with bump-fee discount exceeds the active network money range");
+    }
+    return *discounted;
 }
 
-CAmount SelectionResult::GetTotalBumpFees() const
+std::optional<CAmount> SelectionResult::GetTotalBumpFees() const
 {
-    return std::accumulate(m_selected_inputs.cbegin(), m_selected_inputs.cend(), CAmount{0}, [](CAmount sum, const auto& coin) { return sum + coin->ancestor_bump_fees; }) - bump_fee_group_discount;
+    const CAmount max_money{Params().GetConsensus().max_money};
+    CAmount total{0};
+    for (const auto& coin : m_selected_inputs) {
+        const CAmount bump_fee{coin->ancestor_bump_fees};
+        if (bump_fee < 0 || bump_fee > max_money - total) return std::nullopt;
+        total += bump_fee;
+    }
+    if (bump_fee_group_discount < 0 || bump_fee_group_discount > total) return std::nullopt;
+    return total - bump_fee_group_discount;
 }
 
 void SelectionResult::Clear()
@@ -979,36 +1139,60 @@ void SelectionResult::Clear()
 
 void SelectionResult::AddInput(const OutputGroup& group)
 {
+    if (m_weight < 0 || group.m_weight < 0 || static_cast<int64_t>(m_weight) + group.m_weight > std::numeric_limits<int>::max()) {
+        throw std::overflow_error("Combined selection input weight exceeds the supported range");
+    }
+    const int combined_weight{m_weight + group.m_weight};
     // As it can fail, combine inputs first
     InsertInputs(group.m_outputs);
     m_use_effective = !group.m_subtract_fee_outputs;
-
-    m_weight += group.m_weight;
+    m_weight = combined_weight;
 }
 
 void SelectionResult::AddInputs(const OutputSet& inputs, bool subtract_fee_outputs)
 {
+    if (m_weight < 0) {
+        throw std::overflow_error("Selection input weight is outside the supported range");
+    }
+    int64_t combined_weight{m_weight};
+    for (const auto& coin : inputs) {
+        const int64_t added_weight{static_cast<int64_t>(std::max(coin->input_bytes, 0)) * WITNESS_SCALE_FACTOR};
+        if (added_weight > std::numeric_limits<int>::max() - combined_weight) {
+            throw std::overflow_error("Combined selection input weight exceeds the supported range");
+        }
+        combined_weight += added_weight;
+    }
     // As it can fail, combine inputs first
     InsertInputs(inputs);
     m_use_effective = !subtract_fee_outputs;
-
-    m_weight += std::accumulate(inputs.cbegin(), inputs.cend(), 0, [](int sum, const auto& coin) {
-        return sum + std::max(coin->input_bytes, 0) * WITNESS_SCALE_FACTOR;
-    });
+    m_weight = static_cast<int>(combined_weight);
 }
 
 void SelectionResult::Merge(const SelectionResult& other)
 {
-    // As it can fail, combine inputs first
+    const CAmount max_money{Params().GetConsensus().max_money};
+    if (m_target < 0 || m_target > max_money || other.m_target < 0 || other.m_target > max_money) {
+        throw std::overflow_error("Coin selection target exceeds the active network money range");
+    }
+    const auto merged_target{CheckedAdd(m_target, other.m_target)};
+    if (!merged_target || *merged_target > max_money) {
+        throw std::overflow_error("Combined coin selection target exceeds the active network money range");
+    }
+    const int64_t merged_weight{static_cast<int64_t>(m_weight) + other.m_weight};
+    if (merged_weight < std::numeric_limits<int>::min() || merged_weight > std::numeric_limits<int>::max()) {
+        throw std::overflow_error("Combined coin selection weight exceeds the supported range");
+    }
+
+    // As input insertion can fail, combine inputs before changing the result fields.
     InsertInputs(other.m_selected_inputs);
 
-    m_target += other.m_target;
+    m_target = *merged_target;
     m_use_effective |= other.m_use_effective;
     if (m_algo == SelectionAlgorithm::MANUAL) {
         m_algo = other.m_algo;
     }
 
-    m_weight += other.m_weight;
+    m_weight = static_cast<int>(merged_weight);
 }
 
 const OutputSet& SelectionResult::GetInputSet() const
@@ -1052,9 +1236,19 @@ CAmount SelectionResult::GetChange(const CAmount min_viable_change, const CAmoun
     //  - input fees are covered by GetSelectedEffectiveValue()
     //  - non_input_fee is included in m_target
     //  - change_fee
-    const CAmount change = m_use_effective
-                           ? GetSelectedEffectiveValue() - m_target - change_fee
-                           : GetSelectedValue() - m_target;
+    const CAmount max_money{Params().GetConsensus().max_money};
+    if (m_target < 0 || m_target > max_money || min_viable_change < 0 || min_viable_change > max_money || change_fee < 0 || change_fee > max_money) {
+        throw std::overflow_error("Coin selection change parameters exceed the active network money range");
+    }
+    const CAmount selected_value{m_use_effective ? GetSelectedEffectiveValue() : GetSelectedValue()};
+    const auto before_change_fee{CheckedAdd(selected_value, -m_target)};
+    if (!before_change_fee) throw std::overflow_error("Coin selection change calculation overflow");
+    CAmount change{*before_change_fee};
+    if (m_use_effective) {
+        const auto after_change_fee{CheckedAdd(change, -change_fee)};
+        if (!after_change_fee) throw std::overflow_error("Coin selection change-fee calculation overflow");
+        change = *after_change_fee;
+    }
 
     if (change < min_viable_change) {
         return 0;

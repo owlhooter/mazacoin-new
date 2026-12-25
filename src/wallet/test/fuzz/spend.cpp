@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <addresstype.h>
+#include <consensus/maza_amount.h>
 #include <test/fuzz/FuzzedDataProvider.h>
 #include <test/fuzz/fuzz.h>
 #include <test/fuzz/util.h>
@@ -38,7 +39,7 @@ FUZZ_TARGET(wallet_create_transaction, .init = initialize_setup)
     const auto& node = g_setup->m_node;
     Chainstate& chainstate{node.chainman->ActiveChainstate()};
     ArgsManager& args = *node.args;
-    args.ForceSetArg("-dustrelayfee", ToString(fuzzed_data_provider.ConsumeIntegralInRange<CAmount>(0, MAX_MONEY)));
+    args.ForceSetArg("-dustrelayfee", ToString(fuzzed_data_provider.ConsumeIntegralInRange<CAmount>(0, maza::MAX_OUTPUT_TOTAL)));
     FuzzedWallet fuzzed_wallet{
         *g_setup->m_node.chain,
         "fuzzed_wallet_a",
@@ -65,7 +66,7 @@ FUZZ_TARGET(wallet_create_transaction, .init = initialize_setup)
         tx.vout.resize(1);
         CAmount n_value{ConsumeMoney(fuzzed_data_provider)};
         all_values += n_value;
-        if (all_values > MAX_MONEY) return;
+        if (all_values > maza::MAX_OUTPUT_TOTAL) return;
         tx.vout[0].nValue = n_value;
         tx.vout[0].scriptPubKey = GetScriptForDestination(fuzzed_wallet.GetDestination(fuzzed_data_provider));
         LOCK(fuzzed_wallet.wallet->cs_wallet);

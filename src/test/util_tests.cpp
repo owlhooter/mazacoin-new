@@ -478,8 +478,12 @@ BOOST_AUTO_TEST_CASE(util_ParseMoney)
     BOOST_CHECK_EQUAL(ParseMoney("0.00000001 ").value(), COIN/100000000);
     BOOST_CHECK_EQUAL(ParseMoney(" 0.00000001").value(), COIN/100000000);
 
-    // Parsing amount that cannot be represented should fail
-    BOOST_CHECK(!ParseMoney("100000000.00"));
+    // Maza's amount cap is 2.4 billion coins, not Bitcoin's 21 million.
+    BOOST_CHECK_EQUAL(ParseMoney("100000000.00").value(), COIN * 100000000);
+    BOOST_CHECK_EQUAL(ParseMoney("2400000000.00").value(), COIN * 2400000000);
+    BOOST_CHECK(!ParseMoney("2400000000.00000001"));
+
+    // Amounts that cannot be represented or have excessive precision should fail.
     BOOST_CHECK(!ParseMoney("0.000000001"));
 
     // Parsing empty string should fail

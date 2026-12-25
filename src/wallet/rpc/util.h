@@ -55,6 +55,12 @@ void PushParentDescriptors(const CWallet& wallet, const CScript& script_pubkey, 
 
 void HandleWalletError(const std::shared_ptr<CWallet>& wallet, DatabaseStatus& status, bilingual_str& error);
 void AppendLastProcessedBlock(UniValue& entry, const CWallet& wallet) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
+//! Add a nonnegative amount without exceeding the active network's money range.
+bool AddAmountInMoneyRange(CAmount& total, CAmount amount);
+//! Compute a send-all amount after fees, saturating at zero when fees consume the input.
+bool CalculateSendAllEffectiveValue(CAmount input, CAmount size_fee, CAmount bump_fee, CAmount& effective_value);
+//! Split a send-all remainder among unassigned destinations without exceeding the active money range.
+bool CalculateSendAllRemainderShare(CAmount remainder, size_t recipient_count, size_t recipient_index, CAmount& share);
 } //  namespace wallet
 
 #endif // BITCOIN_WALLET_RPC_UTIL_H

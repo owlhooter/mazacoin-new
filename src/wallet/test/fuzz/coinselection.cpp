@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <consensus/maza_amount.h>
 #include <policy/feerate.h>
 #include <policy/policy.h>
 #include <primitives/transaction.h>
@@ -53,8 +54,8 @@ static CAmount CreateCoins(FuzzedDataProvider& fuzzed_data_provider, std::vector
     LIMITED_WHILE (fuzzed_data_provider.ConsumeBool(), 10000) {
         const int n_input{fuzzed_data_provider.ConsumeIntegralInRange<int>(0, 10)};
         const int n_input_bytes{fuzzed_data_provider.ConsumeIntegralInRange<int>(41, 10000)};
-        const CAmount amount{fuzzed_data_provider.ConsumeIntegralInRange<CAmount>(1, MAX_MONEY)};
-        if (total_balance + amount >= MAX_MONEY) {
+        const CAmount amount{fuzzed_data_provider.ConsumeIntegralInRange<CAmount>(1, maza::MAX_OUTPUT_TOTAL)};
+        if (total_balance + amount >= maza::MAX_OUTPUT_TOTAL) {
             break;
         }
         AddCoin(amount, n_input, n_input_bytes, ++next_locktime, utxo_pool, coin_params.m_effective_feerate);
@@ -83,7 +84,7 @@ FUZZ_TARGET(coin_grinder)
     FuzzedDataProvider fuzzed_data_provider{buffer.data(), buffer.size()};
     std::vector<COutput> utxo_pool;
 
-    const CAmount target{fuzzed_data_provider.ConsumeIntegralInRange<CAmount>(1, MAX_MONEY)};
+    const CAmount target{fuzzed_data_provider.ConsumeIntegralInRange<CAmount>(1, maza::MAX_OUTPUT_TOTAL)};
 
     FastRandomContext fast_random_context{ConsumeUInt256(fuzzed_data_provider)};
     CoinSelectionParams coin_params{fast_random_context};
@@ -104,8 +105,8 @@ FUZZ_TARGET(coin_grinder)
     LIMITED_WHILE (fuzzed_data_provider.ConsumeBool(), 10000) {
         const int n_input{fuzzed_data_provider.ConsumeIntegralInRange<int>(0, 10)};
         const int n_input_bytes{fuzzed_data_provider.ConsumeIntegralInRange<int>(41, 10000)};
-        const CAmount amount{fuzzed_data_provider.ConsumeIntegralInRange<CAmount>(1, MAX_MONEY)};
-        if (total_balance + amount >= MAX_MONEY) {
+        const CAmount amount{fuzzed_data_provider.ConsumeIntegralInRange<CAmount>(1, maza::MAX_OUTPUT_TOTAL)};
+        if (total_balance + amount >= maza::MAX_OUTPUT_TOTAL) {
             break;
         }
         AddCoin(amount, n_input, n_input_bytes, ++next_locktime, utxo_pool, coin_params.m_effective_feerate);
@@ -141,8 +142,8 @@ FUZZ_TARGET(coin_grinder_is_optimal)
     FastRandomContext fast_random_context{ConsumeUInt256(fuzzed_data_provider)};
     CoinSelectionParams coin_params{fast_random_context};
     coin_params.m_subtract_fee_outputs = false;
-    // Set effective feerate up to MAX_MONEY sats per 1'000'000 vB (2'100'000'000 sat/vB = 21'000 BTC/kvB).
-    coin_params.m_effective_feerate = CFeeRate{ConsumeMoney(fuzzed_data_provider, MAX_MONEY), 1'000'000};
+    // Set effective feerate up to the Maza output cap per 1'000'000 vB.
+    coin_params.m_effective_feerate = CFeeRate{ConsumeMoney(fuzzed_data_provider, maza::MAX_OUTPUT_TOTAL), 1'000'000};
     coin_params.m_min_change_target = ConsumeMoney(fuzzed_data_provider);
 
     // Create some coins
@@ -151,12 +152,12 @@ FUZZ_TARGET(coin_grinder_is_optimal)
     static constexpr unsigned max_output_groups{16};
     std::vector<OutputGroup> group_pos;
     LIMITED_WHILE (fuzzed_data_provider.ConsumeBool(), max_output_groups) {
-        // With maximum m_effective_feerate and n_input_bytes = 1'000'000, input_fee <= MAX_MONEY.
+        // With maximum m_effective_feerate and n_input_bytes = 1'000'000, input_fee <= maza::MAX_OUTPUT_TOTAL.
         const int n_input_bytes{fuzzed_data_provider.ConsumeIntegralInRange<int>(1, 1'000'000)};
         // Only make UTXOs with positive effective value
         const CAmount input_fee = coin_params.m_effective_feerate.GetFee(n_input_bytes);
         // Ensure that each UTXO has at least an effective value of 1 sat
-        const CAmount eff_value{fuzzed_data_provider.ConsumeIntegralInRange<CAmount>(1, MAX_MONEY + group_pos.size() - max_spendable - max_output_groups)};
+        const CAmount eff_value{fuzzed_data_provider.ConsumeIntegralInRange<CAmount>(1, maza::MAX_OUTPUT_TOTAL + group_pos.size() - max_spendable - max_output_groups)};
         const CAmount amount{eff_value + input_fee};
         std::vector<COutput> temp_utxo_pool;
 
@@ -174,7 +175,7 @@ FUZZ_TARGET(coin_grinder_is_optimal)
     const CAmount target{fuzzed_data_provider.ConsumeIntegralInRange<CAmount>(1, std::max(CAmount{1}, max_spendable - coin_params.m_min_change_target))};
 
     // Brute force optimal solution
-    CAmount best_amount{MAX_MONEY};
+    CAmount best_amount{maza::MAX_OUTPUT_TOTAL};
     int best_weight{std::numeric_limits<int>::max()};
     for (uint32_t pattern = 1; (pattern >> num_groups) == 0; ++pattern) {
         CAmount subset_amount{0};
@@ -248,11 +249,11 @@ FUZZ_TARGET(bnb_finds_min_waste)
     static constexpr unsigned max_output_groups{16};
     std::vector<OutputGroup> group_pos;
     LIMITED_WHILE (fuzzed_data_provider.ConsumeBool(), max_output_groups) {
-        // With maximum m_effective_feerate 10'000 s/vB and n_input_bytes = 20'000 B, input_fee <= MAX_MONEY.
+        // With maximum m_effective_feerate 10'000 s/vB and n_input_bytes = 20'000 B, input_fee <= maza::MAX_OUTPUT_TOTAL.
         const int n_input_bytes{fuzzed_data_provider.ConsumeIntegralInRange<int>(1, 20'000)};
         const CAmount input_fee = coin_params.m_effective_feerate.GetFee(n_input_bytes);
         // Ensure that each UTXO has at least an effective value of 1 sat
-        const CAmount eff_value{fuzzed_data_provider.ConsumeIntegralInRange<CAmount>(1, MAX_MONEY + group_pos.size() - max_spendable - max_output_groups)};
+        const CAmount eff_value{fuzzed_data_provider.ConsumeIntegralInRange<CAmount>(1, maza::MAX_OUTPUT_TOTAL + group_pos.size() - max_spendable - max_output_groups)};
         const CAmount amount{eff_value + input_fee};
         std::vector<COutput> temp_utxo_pool;
 
@@ -355,7 +356,7 @@ void FuzzCoinSelectionAlgorithm(std::span<const uint8_t> buffer) {
     const CFeeRate effective_fee_rate{ConsumeMoney(fuzzed_data_provider, /*max=*/COIN)};
     // Discard feerate must be at least dust relay feerate
     const CFeeRate discard_fee_rate{fuzzed_data_provider.ConsumeIntegralInRange<CAmount>(DUST_RELAY_TX_FEE, COIN)};
-    const CAmount target{fuzzed_data_provider.ConsumeIntegralInRange<CAmount>(1, MAX_MONEY)};
+    const CAmount target{fuzzed_data_provider.ConsumeIntegralInRange<CAmount>(1, maza::MAX_OUTPUT_TOTAL)};
     const bool subtract_fee_outputs{fuzzed_data_provider.ConsumeBool()};
 
     FastRandomContext fast_random_context{ConsumeUInt256(fuzzed_data_provider)};

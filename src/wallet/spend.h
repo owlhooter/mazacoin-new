@@ -192,6 +192,9 @@ util::Result<SelectionResult> SelectCoins(const CWallet& wallet, CoinsResult& av
  */
 void DiscourageFeeSniping(CMutableTransaction& tx, FastRandomContext& rng_fast, interfaces::Chain& chain, const uint256& block_hash, int block_height);
 
+//! Apply a share of a total fee reduction to a recipient, preserving the active network money range.
+bool CalculateFeeSubtractedAmount(CAmount amount, CAmount total_fee_reduction, unsigned int output_count, bool first_output, CAmount& adjusted_amount);
+
 /**
  * Create a new transaction paying the recipients with a set of coins
  * selected by SelectCoins(); Also create the change output, when needed

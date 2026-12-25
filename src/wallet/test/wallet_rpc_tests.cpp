@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <rpc/request.h>
+#include <chainparams.h>
 #include <test/util/setup_common.h>
 #include <univalue.h>
 #include <wallet/rpc/util.h>
@@ -354,6 +355,72 @@ BOOST_AUTO_TEST_CASE(getbctinfo_accounting_fixture)
     BOOST_CHECK_EQUAL(outputs[HIVE_CONTRIBUTION_OUTPUT_INDEX].nValue, 1000);
     BOOST_CHECK(outputs[HIVE_CONTRIBUTION_OUTPUT_INDEX].scriptPubKey == donation);
     BOOST_CHECK(HiveBctChangeOutputMatches(outputs, true, CScript{OP_2}));
+}
+
+BOOST_AUTO_TEST_CASE(add_amount_in_money_range_uses_active_consensus_limit)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    BOOST_CHECK_EQUAL(max_money, maza::MAX_OUTPUT_TOTAL);
+
+    CAmount total{max_money - 1};
+    BOOST_CHECK(AddAmountInMoneyRange(total, 1));
+    BOOST_CHECK_EQUAL(total, max_money);
+
+    BOOST_CHECK(!AddAmountInMoneyRange(total, 1));
+    BOOST_CHECK_EQUAL(total, max_money);
+
+    CAmount invalid_total{0};
+    BOOST_CHECK(!AddAmountInMoneyRange(invalid_total, -1));
+    BOOST_CHECK_EQUAL(invalid_total, 0);
+}
+
+BOOST_AUTO_TEST_CASE(sendall_fee_boundary_uses_active_money_range)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    CAmount effective{123};
+
+    BOOST_CHECK(CalculateSendAllEffectiveValue(max_money, max_money - 10, 1, effective));
+    BOOST_CHECK_EQUAL(effective, 9);
+    BOOST_CHECK(CalculateSendAllEffectiveValue(max_money, max_money, 0, effective));
+    BOOST_CHECK_EQUAL(effective, 0);
+    BOOST_CHECK(CalculateSendAllEffectiveValue(max_money - 1, max_money, 0, effective));
+    BOOST_CHECK_EQUAL(effective, 0);
+    BOOST_CHECK(!CalculateSendAllEffectiveValue(max_money, max_money, 1, effective));
+    BOOST_CHECK_EQUAL(effective, 0);
+    BOOST_CHECK(CalculateSendAllEffectiveValue(max_money, max_money - 1, 1, effective));
+    BOOST_CHECK_EQUAL(effective, 0);
+    BOOST_CHECK(!CalculateSendAllEffectiveValue(max_money, max_money, 1, effective));
+    BOOST_CHECK_EQUAL(effective, 0);
+}
+
+BOOST_AUTO_TEST_CASE(sendall_remainder_shares_sum_to_active_money_cap)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    CAmount total{0};
+    for (size_t index{0}; index < 3; ++index) {
+        CAmount share{0};
+        BOOST_CHECK(CalculateSendAllRemainderShare(max_money, 3, index, share));
+        BOOST_CHECK(AddAmountInMoneyRange(total, share));
+    }
+    BOOST_CHECK_EQUAL(total, max_money);
+
+    CAmount explicit_and_dynamic_outputs{5};
+    for (size_t index{0}; index < 3; ++index) {
+        CAmount share{0};
+        BOOST_CHECK(CalculateSendAllRemainderShare(max_money - 5, 3, index, share));
+        BOOST_CHECK(AddAmountInMoneyRange(explicit_and_dynamic_outputs, share));
+    }
+    BOOST_CHECK_EQUAL(explicit_and_dynamic_outputs, max_money);
+    BOOST_CHECK(!AddAmountInMoneyRange(explicit_and_dynamic_outputs, 1));
+    BOOST_CHECK_EQUAL(explicit_and_dynamic_outputs, max_money);
+
+    CAmount unchanged{17};
+    BOOST_CHECK(!CalculateSendAllRemainderShare(max_money, 0, 0, unchanged));
+    BOOST_CHECK_EQUAL(unchanged, 17);
+    BOOST_CHECK(!CalculateSendAllRemainderShare(max_money, 3, 3, unchanged));
+    BOOST_CHECK_EQUAL(unchanged, 17);
+    BOOST_CHECK(!CalculateSendAllRemainderShare(max_money + 1, 3, 0, unchanged));
+    BOOST_CHECK_EQUAL(unchanged, 17);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

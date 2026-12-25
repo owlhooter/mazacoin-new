@@ -873,6 +873,14 @@ BOOST_FIXTURE_TEST_CASE(MazaWalletCreatesFundedHighValueBctOutputs, ListCoinsTes
     wallet->AddToWallet(funding_ref, TxStateConfirmed{confirmed_block_hash,
                                                        chainman.ActiveChain().Height(),
                                                        /*index=*/1});
+    const CAmount trusted_balance{GetBalance(*wallet).m_mine_trusted};
+    BOOST_CHECK_GE(trusted_balance, FUNDING_VALUE);
+    BOOST_CHECK_LE(trusted_balance, maza::MAX_OUTPUT_TOTAL);
+    BOOST_CHECK(WalletMoneyRange(trusted_balance));
+    const auto address_balances{GetAddressBalances(*wallet)};
+    BOOST_REQUIRE(address_balances.contains(funding_destination));
+    BOOST_CHECK_GE(address_balances.at(funding_destination), FUNDING_VALUE);
+    BOOST_CHECK_LE(address_balances.at(funding_destination), maza::MAX_OUTPUT_TOTAL);
     const auto default_available{WITH_LOCK(wallet->cs_wallet, return AvailableCoins(*wallet))};
     const auto default_available_outputs{default_available.All()};
     BOOST_CHECK(std::any_of(default_available_outputs.begin(), default_available_outputs.end(),
@@ -885,6 +893,22 @@ BOOST_FIXTURE_TEST_CASE(MazaWalletCreatesFundedHighValueBctOutputs, ListCoinsTes
     const auto minimum_sum_available{WITH_LOCK(
         wallet->cs_wallet, return AvailableCoins(*wallet, nullptr, std::nullopt, minimum_sum_filter))};
     BOOST_CHECK_GE(minimum_sum_available.GetTotalAmount(), FUNDING_VALUE);
+
+    CoinFilterParams upstream_cap_filter;
+    upstream_cap_filter.max_amount = MAX_MONEY;
+    const auto below_upstream_cap{WITH_LOCK(
+        wallet->cs_wallet, return AvailableCoins(*wallet, nullptr, std::nullopt, upstream_cap_filter))};
+    const auto below_upstream_cap_outputs{below_upstream_cap.All()};
+    BOOST_CHECK(std::none_of(below_upstream_cap_outputs.begin(), below_upstream_cap_outputs.end(),
+                             [&](const COutput& output) { return output.outpoint == funding_outpoint; }));
+
+    CoinFilterParams maza_cap_filter;
+    maza_cap_filter.max_amount = consensus.max_money;
+    const auto within_maza_cap{WITH_LOCK(
+        wallet->cs_wallet, return AvailableCoins(*wallet, nullptr, std::nullopt, maza_cap_filter))};
+    const auto within_maza_cap_outputs{within_maza_cap.All()};
+    BOOST_CHECK(std::any_of(within_maza_cap_outputs.begin(), within_maza_cap_outputs.end(),
+                            [&](const COutput& output) { return output.outpoint == funding_outpoint; }));
 
     const auto honey_destination{*Assert(wallet->GetNewDestination(OutputType::LEGACY, "high-bct-honey"))};
     const CScript honey_script{*Assert(wallet->GetHivePayoutScript(honey_destination))};
@@ -909,6 +933,12 @@ BOOST_FIXTURE_TEST_CASE(MazaWalletCreatesFundedHighValueBctOutputs, ListCoinsTes
     BOOST_CHECK_EQUAL(created->tx->vout[1].nValue, contribution);
     BOOST_CHECK_EQUAL(created->tx->vout[0].nValue + created->tx->vout[1].nValue,
                       GROSS_BCT_COST);
+    BOOST_CHECK_THROW(created->tx->GetValueOut(), std::runtime_error);
+    BOOST_CHECK_EQUAL(created->tx->GetValueOut(Params().GetConsensus().max_money),
+                      GROSS_BCT_COST + created->tx->vout[2].nValue);
+    BOOST_CHECK_EQUAL(created->tx->GetValueOut(maza::MAX_OUTPUT_TOTAL),
+                      GROSS_BCT_COST + created->tx->vout[2].nValue);
+    BOOST_CHECK_THROW(created->tx->GetValueOut(GROSS_BCT_COST), std::runtime_error);
     BOOST_CHECK(created->tx->vout[0].scriptPubKey == *bct_script);
     BOOST_CHECK(created->tx->vout[1].scriptPubKey == outputs[1].scriptPubKey);
     BOOST_REQUIRE_EQUAL(created->tx->vin.size(), 1U);
@@ -965,6 +995,36 @@ BOOST_FIXTURE_TEST_CASE(MazaWalletHighValueBctMaturesAndBuildsHiveProof, ListCoi
     }
     wallet->AddToWallet(funding, TxStateConfirmed{chainman.ActiveChain().Tip()->GetBlockHash(),
                                                   chainman.ActiveChain().Height(), 1});
+    const CAmount near_cap_trusted_balance{GetBalance(*wallet).m_mine_trusted};
+    BOOST_CHECK_GE(near_cap_trusted_balance, FUNDING_VALUE);
+    BOOST_CHECK(WalletMoneyRange(near_cap_trusted_balance));
+    const auto near_cap_address_balances{GetAddressBalances(*wallet)};
+    BOOST_REQUIRE(near_cap_address_balances.contains(funding_destination));
+    BOOST_CHECK_GE(near_cap_address_balances.at(funding_destination), FUNDING_VALUE);
+    CoinFilterParams below_maza_filter;
+    below_maza_filter.max_amount = MAX_MONEY;
+    const auto below_maza_filter_outputs{WITH_LOCK(
+        wallet->cs_wallet, return AvailableCoins(*wallet, nullptr, std::nullopt, below_maza_filter).All())};
+    BOOST_CHECK(std::none_of(below_maza_filter_outputs.begin(), below_maza_filter_outputs.end(),
+                             [&](const COutput& output) { return output.outpoint == funding_outpoint; }));
+    CoinFilterParams full_maza_filter;
+    full_maza_filter.max_amount = consensus.max_money;
+    const auto full_maza_filter_outputs{WITH_LOCK(
+        wallet->cs_wallet, return AvailableCoins(*wallet, nullptr, std::nullopt, full_maza_filter).All())};
+    BOOST_CHECK(std::any_of(full_maza_filter_outputs.begin(), full_maza_filter_outputs.end(),
+                            [&](const COutput& output) { return output.outpoint == funding_outpoint; }));
+    CoinFilterParams near_cap_minimum_sum_filter;
+    near_cap_minimum_sum_filter.min_sum_amount = FUNDING_VALUE;
+    const auto near_cap_minimum_sum_coins{WITH_LOCK(
+        wallet->cs_wallet, return AvailableCoins(*wallet, nullptr, std::nullopt, near_cap_minimum_sum_filter))};
+    BOOST_CHECK_GE(near_cap_minimum_sum_coins.GetTotalAmount(), FUNDING_VALUE);
+    CoinFilterParams exact_near_cap_amount_filter;
+    exact_near_cap_amount_filter.min_amount = FUNDING_VALUE;
+    exact_near_cap_amount_filter.max_amount = FUNDING_VALUE;
+    const auto exact_near_cap_amount_outputs{WITH_LOCK(
+        wallet->cs_wallet, return AvailableCoins(*wallet, nullptr, std::nullopt, exact_near_cap_amount_filter).All())};
+    BOOST_REQUIRE_EQUAL(exact_near_cap_amount_outputs.size(), 1U);
+    BOOST_CHECK_EQUAL(exact_near_cap_amount_outputs.front().outpoint, funding_outpoint);
 
     const CScript creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
     const CScript payout{*Assert(wallet->GetHivePayoutScript(honey))};
@@ -979,10 +1039,16 @@ BOOST_FIXTURE_TEST_CASE(MazaWalletHighValueBctMaturesAndBuildsHiveProof, ListCoi
     CCoinControl coin_control;
     coin_control.Select(funding_outpoint).SetTxOut(funding->vout[0]);
     coin_control.destChange = change;
+    coin_control.m_feerate = CFeeRate{1'000};
     const auto created{CreateTransaction(*wallet, recipients, /*change_pos=*/2, coin_control, true)};
     BOOST_REQUIRE_MESSAGE(created, util::ErrorString(created).original);
     BOOST_REQUIRE_GT(created->tx->vout[0].nValue, MAX_MONEY);
     BOOST_CHECK_EQUAL(created->tx->vout[0].nValue + created->tx->vout[1].nValue, GROSS_BCT_COST);
+    BOOST_CHECK_GT(created->fee, 0);
+    BOOST_CHECK_LE(created->fee, wallet->m_default_max_tx_fee);
+    CAmount transaction_value{created->fee};
+    for (const CTxOut& output : created->tx->vout) transaction_value += output.nValue;
+    BOOST_CHECK_EQUAL(transaction_value, FUNDING_VALUE);
     wallet->CommitTransaction(created->tx);
 
     const auto bct_block{CreateAndProcessBlock(
@@ -4197,6 +4263,15 @@ BOOST_AUTO_TEST_CASE(MazaCoinFilterDefaultSupportsFullMoneyRange)
     exact_upstream_limit.min_sum_amount = MAX_MONEY;
     BOOST_REQUIRE(exact_upstream_limit.min_sum_amount.has_value());
     BOOST_CHECK_EQUAL(*exact_upstream_limit.min_sum_amount, MAX_MONEY);
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaWalletMoneyRangeUsesActiveConsensusLimit, TestChain100Setup)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    BOOST_CHECK_EQUAL(max_money, maza::MAX_OUTPUT_TOTAL);
+    BOOST_CHECK(WalletMoneyRange(CAmount{22'000'000} * COIN));
+    BOOST_CHECK(WalletMoneyRange(max_money));
+    BOOST_CHECK(!WalletMoneyRange(max_money + 1));
 }
 
 BOOST_FIXTURE_TEST_CASE(wallet_disableprivkeys, TestChain100Setup)
