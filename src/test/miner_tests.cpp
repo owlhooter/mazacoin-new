@@ -7,6 +7,7 @@
 #include <coins.h>
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
+#include <consensus/maza_amount.h>
 #include <consensus/merkle.h>
 #include <consensus/tx_verify.h>
 #include <interfaces/mining.h>
@@ -40,6 +41,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -110,6 +112,57 @@ BOOST_AUTO_TEST_CASE(fee_threshold_default_is_not_money_bound)
     BOOST_CHECK_EQUAL(defaults.fee_threshold, std::numeric_limits<CAmount>::max());
     BOOST_CHECK(node::IsFeeThresholdDisabled(defaults.fee_threshold));
     BOOST_CHECK(!node::IsFeeThresholdDisabled(MAX_MONEY + 1));
+}
+
+BOOST_AUTO_TEST_CASE(maza_fee_chunk_aggregate_range_is_checked_without_overflow)
+{
+    constexpr CAmount MAX_MAZA{maza::MAX_OUTPUT_TOTAL};
+    BOOST_CHECK(node::MazaFeeAggregateAllows(0, 0, MAX_MAZA));
+    BOOST_CHECK(node::MazaFeeAggregateAllows(MAX_MAZA - 1, 1, MAX_MAZA));
+    BOOST_CHECK(!node::MazaFeeAggregateAllows(MAX_MAZA, 1, MAX_MAZA));
+    BOOST_CHECK(!node::MazaFeeAggregateAllows(MAX_MAZA + 1, 0, MAX_MAZA));
+    BOOST_CHECK(!node::MazaFeeAggregateAllows(0, -1, MAX_MAZA));
+}
+
+BOOST_AUTO_TEST_CASE(maza_block_assembler_skips_over_cap_fee_chunk_and_keeps_valid_alternative)
+{
+    const CAmount max_money{m_node.chainman->GetConsensus().max_money};
+    BOOST_REQUIRE_EQUAL(max_money, maza::MAX_OUTPUT_TOTAL);
+    Chainstate& chainstate{m_node.chainman->ActiveChainstate()};
+    std::array<COutPoint, 3> outpoints;
+    {
+        LOCK(cs_main);
+        for (COutPoint& outpoint : outpoints) {
+            outpoint = COutPoint{Txid::FromUint256(GetRandHash()), 0};
+            chainstate.CoinsTip().AddCoin(outpoint,
+                Coin{CTxOut{max_money, CScript{} << OP_TRUE}, chainstate.m_chain.Height(), false},
+                /*possible_overwrite=*/true);
+        }
+    }
+
+    const std::array<CAmount, 3> fees{max_money - 1, 2, 1};
+    std::array<CTransactionRef, 3> transactions;
+    CTxMemPool& mempool{MakeMempool()};
+    TestMemPoolEntryHelper entry;
+    for (size_t i{0}; i < outpoints.size(); ++i) {
+        CMutableTransaction tx;
+        tx.vin.emplace_back(outpoints[i]);
+        tx.vout.emplace_back(max_money - fees[i], CScript{} << OP_TRUE);
+        transactions[i] = MakeTransactionRef(tx);
+        TryAddToMempool(mempool, entry.Fee(fees[i]).SpendsCoinbase(false).FromTx(tx));
+    }
+
+    BlockCreateOptions options{
+        .block_min_fee_rate = CFeeRate{0},
+        .coinbase_output_script = CScript{} << OP_TRUE,
+    };
+    const CBlock block{BlockAssembler{chainstate, &mempool, options}.CreateNewBlock()->block};
+    BOOST_REQUIRE_EQUAL(block.vtx.size(), 3U);
+    BOOST_CHECK_EQUAL(block.vtx[0]->GetValueOut(max_money), max_money);
+    BOOST_CHECK_EQUAL(block.vtx[1]->GetHash(), transactions[0]->GetHash());
+    BOOST_CHECK_EQUAL(block.vtx[2]->GetHash(), transactions[2]->GetHash());
+    BOOST_CHECK(block.vtx[1]->GetHash() != transactions[1]->GetHash());
+    BOOST_CHECK(block.vtx[2]->GetHash() != transactions[1]->GetHash());
 }
 
 static CFeeRate blockMinFeeRate = CFeeRate(DEFAULT_BLOCK_MIN_TX_FEE);

@@ -357,6 +357,145 @@ BOOST_AUTO_TEST_CASE(coutput_bump_fee_rejects_over_range_without_mutation)
     BOOST_CHECK_THROW((COutput{COutPoint(tx.GetHash(), 0), over_range_output, 1, 1, true, true, 0, false, CAmount{0}}), std::overflow_error);
 }
 
+BOOST_AUTO_TEST_CASE(coutput_bump_fee_accumulates_repeated_updates)
+{
+    CMutableTransaction tx;
+    tx.nLockTime = 1704;
+    tx.vout.emplace_back(1000, CScript{});
+    COutput coin{COutPoint(tx.GetHash(), 0), tx.vout[0], 1, 1, true, true, 0, false, 100};
+
+    coin.ApplyBumpFee(10);
+    coin.ApplyBumpFee(20);
+
+    BOOST_CHECK_EQUAL(coin.GetFee(), 130);
+    BOOST_CHECK_EQUAL(coin.GetEffectiveValue(), 870);
+    BOOST_CHECK_EQUAL(coin.ancestor_bump_fees, 30);
+}
+
+BOOST_AUTO_TEST_CASE(coutput_rejects_input_size_below_unknown_sentinel)
+{
+    CMutableTransaction tx;
+    tx.nLockTime = 1705;
+    tx.vout.emplace_back(1000, CScript{});
+    const COutPoint outpoint{tx.GetHash(), 0};
+
+    COutput unknown_size{outpoint, tx.vout[0], 1, -1, true, true, 0, false, CAmount{0}};
+    BOOST_CHECK_EQUAL(unknown_size.GetEffectiveValue(), 1000);
+    BOOST_CHECK_THROW((COutput{outpoint, tx.vout[0], 1, -2, true, true, 0, false, CAmount{0}}), std::invalid_argument);
+    BOOST_CHECK_THROW((COutput{outpoint, tx.vout[0], 1, -2, true, true, 0, false, CFeeRate{1000}}), std::invalid_argument);
+}
+
+BOOST_AUTO_TEST_CASE(selection_rejects_mutated_input_size_below_unknown_sentinel)
+{
+    const auto make_coin = [](int locktime) {
+        CMutableTransaction tx;
+        tx.nLockTime = locktime;
+        tx.vout.emplace_back(1000, CScript{});
+        return std::make_shared<COutput>(COutPoint(tx.GetHash(), 0), tx.vout[0], 1, 1, true, true, 0, false, CAmount{0});
+    };
+
+    auto invalid_for_group_insert = make_coin(1706);
+    invalid_for_group_insert->input_bytes = -2;
+    OutputGroup inserted_group;
+    BOOST_CHECK_THROW(inserted_group.Insert(invalid_for_group_insert, 0, 0), std::invalid_argument);
+    BOOST_CHECK(inserted_group.m_outputs.empty());
+    BOOST_CHECK_EQUAL(inserted_group.m_weight, 0);
+
+    auto invalid_for_add_inputs = make_coin(1707);
+    invalid_for_add_inputs->input_bytes = -2;
+    SelectionResult add_inputs_result{1, SelectionAlgorithm::MANUAL};
+    BOOST_CHECK_THROW(add_inputs_result.AddInputs(OutputSet{invalid_for_add_inputs}, /*subtract_fee_outputs=*/false), std::invalid_argument);
+    BOOST_CHECK(add_inputs_result.GetInputSet().empty());
+    BOOST_CHECK_EQUAL(add_inputs_result.GetWeight(), 0);
+
+    auto invalid_for_add_input = make_coin(1708);
+    OutputGroup already_built_group;
+    already_built_group.Insert(invalid_for_add_input, 0, 0);
+    invalid_for_add_input->input_bytes = -2;
+    SelectionResult add_input_result{1, SelectionAlgorithm::MANUAL};
+    BOOST_CHECK_THROW(add_input_result.AddInput(already_built_group), std::invalid_argument);
+    BOOST_CHECK(add_input_result.GetInputSet().empty());
+    BOOST_CHECK_EQUAL(add_input_result.GetWeight(), 0);
+}
+
+BOOST_AUTO_TEST_CASE(selection_rejects_output_group_value_stale_after_coin_mutation)
+{
+    CMutableTransaction tx;
+    tx.nLockTime = 1709;
+    tx.vout.emplace_back(1000, CScript{});
+    auto coin = std::make_shared<COutput>(COutPoint(tx.GetHash(), 0), tx.vout[0], 1, 1, true, true, 0, false, CAmount{0});
+
+    OutputGroup group;
+    group.Insert(coin, 0, 0);
+    coin->txout.nValue = 1200;
+
+    SelectionResult result{1, SelectionAlgorithm::MANUAL};
+    BOOST_CHECK_THROW(result.AddInput(group), std::invalid_argument);
+    BOOST_CHECK(result.GetInputSet().empty());
+    BOOST_CHECK_EQUAL(result.GetWeight(), 0);
+}
+
+BOOST_AUTO_TEST_CASE(selection_rejects_output_group_weight_stale_after_coin_mutation)
+{
+    CMutableTransaction tx;
+    tx.nLockTime = 1710;
+    tx.vout.emplace_back(1000, CScript{});
+    auto coin = std::make_shared<COutput>(COutPoint(tx.GetHash(), 0), tx.vout[0], 1, 1, true, true, 0, false, CAmount{0});
+
+    OutputGroup group;
+    group.Insert(coin, 0, 0);
+    coin->input_bytes = 2;
+
+    SelectionResult result{1, SelectionAlgorithm::MANUAL};
+    BOOST_CHECK_THROW(result.AddInput(group), std::invalid_argument);
+    BOOST_CHECK(result.GetInputSet().empty());
+    BOOST_CHECK_EQUAL(result.GetWeight(), 0);
+}
+
+BOOST_AUTO_TEST_CASE(selection_rejects_mutated_output_value_with_stale_effective_value)
+{
+    CMutableTransaction tx;
+    tx.nLockTime = 1711;
+    tx.vout.emplace_back(1000, CScript{});
+    auto coin = std::make_shared<COutput>(COutPoint(tx.GetHash(), 0), tx.vout[0], 1, 1, true, true, 0, false, CAmount{100});
+    coin->txout.nValue = 1100;
+
+    OutputGroup group;
+    BOOST_CHECK_THROW(group.Insert(coin, 0, 0), std::invalid_argument);
+    BOOST_CHECK(group.m_outputs.empty());
+
+    SelectionResult result{1, SelectionAlgorithm::MANUAL};
+    BOOST_CHECK_THROW(result.AddInputs(OutputSet{coin}, /*subtract_fee_outputs=*/false), std::invalid_argument);
+    BOOST_CHECK(result.GetInputSet().empty());
+    BOOST_CHECK_EQUAL(result.GetWeight(), 0);
+}
+
+BOOST_AUTO_TEST_CASE(selection_rejects_mutated_ancestor_bump_fee_accounting)
+{
+    CMutableTransaction tx;
+    tx.nLockTime = 1712;
+    tx.vout.emplace_back(1000, CScript{});
+    auto coin = std::make_shared<COutput>(COutPoint(tx.GetHash(), 0), tx.vout[0], 1, 1, true, true, 0, false, CAmount{100});
+    coin->ancestor_bump_fees = 101;
+
+    OutputGroup group;
+    BOOST_CHECK_THROW(group.Insert(coin, 0, 0), std::overflow_error);
+    BOOST_CHECK(group.m_outputs.empty());
+
+    SelectionResult add_inputs_result{1, SelectionAlgorithm::MANUAL};
+    BOOST_CHECK_THROW(add_inputs_result.AddInputs(OutputSet{coin}, /*subtract_fee_outputs=*/false), std::overflow_error);
+    BOOST_CHECK(add_inputs_result.GetInputSet().empty());
+    BOOST_CHECK_EQUAL(add_inputs_result.GetWeight(), 0);
+
+    coin->ancestor_bump_fees = 0;
+    group.Insert(coin, 0, 0);
+    coin->ancestor_bump_fees = 101;
+    SelectionResult add_input_result{1, SelectionAlgorithm::MANUAL};
+    BOOST_CHECK_THROW(add_input_result.AddInput(group), std::overflow_error);
+    BOOST_CHECK(add_input_result.GetInputSet().empty());
+    BOOST_CHECK_EQUAL(add_input_result.GetWeight(), 0);
+}
+
 BOOST_AUTO_TEST_CASE(bnb_sffo_restriction)
 {
     // Verify the coin selection process does not produce a BnB solution when SFFO is enabled.
@@ -1464,13 +1603,244 @@ BOOST_AUTO_TEST_CASE(total_bump_fee_aggregation_obeys_active_money_range)
     exact.SetBumpFeeDiscount(1);
     BOOST_REQUIRE(exact.GetTotalBumpFees());
     BOOST_CHECK_EQUAL(*exact.GetTotalBumpFees(), max_money - 1);
-    exact.SetBumpFeeDiscount(max_money + 1);
-    BOOST_CHECK(!exact.GetTotalBumpFees());
+    BOOST_CHECK_THROW(exact.SetBumpFeeDiscount(max_money + 1), std::overflow_error);
+    BOOST_CHECK_THROW(exact.SetBumpFeeDiscount(-1), std::overflow_error);
+    BOOST_REQUIRE(exact.GetTotalBumpFees());
+    BOOST_CHECK_EQUAL(*exact.GetTotalBumpFees(), max_money - 1);
 
     SelectionResult over_range{0, SelectionAlgorithm::MANUAL};
     add_bumped_coin(over_range, 2);
     add_bumped_coin(over_range, 3);
     BOOST_CHECK(!over_range.GetTotalBumpFees());
+}
+
+BOOST_AUTO_TEST_CASE(selection_result_merge_preserves_bump_fee_discounts)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    auto make_bumped_group = [](int locktime, CAmount bump_fee) {
+        CMutableTransaction tx;
+        tx.nLockTime = locktime;
+        tx.vout.emplace_back(0, CScript{});
+        auto coin = std::make_shared<COutput>(COutPoint(tx.GetHash(), 0), tx.vout[0], 1, 1, true, true, 0, false, CAmount{0});
+        coin->ApplyBumpFee(bump_fee);
+        OutputGroup group;
+        group.Insert(coin, 0, 0);
+        return group;
+    };
+
+    SelectionResult left{0, SelectionAlgorithm::MANUAL};
+    left.AddInput(make_bumped_group(5, max_money / 2));
+    left.SetBumpFeeDiscount(max_money / 8);
+    SelectionResult right{0, SelectionAlgorithm::MANUAL};
+    right.AddInput(make_bumped_group(6, max_money / 2));
+    right.SetBumpFeeDiscount(max_money / 8);
+
+    left.Merge(right);
+
+    BOOST_REQUIRE(left.GetTotalBumpFees());
+    BOOST_CHECK_EQUAL(*left.GetTotalBumpFees(), max_money * 3 / 4);
+}
+
+BOOST_AUTO_TEST_CASE(selection_result_merge_rejects_discount_above_combined_bumps_atomically)
+{
+    auto make_bumped_group = [](int locktime, CAmount bump_fee) {
+        CMutableTransaction tx;
+        tx.nLockTime = locktime;
+        tx.vout.emplace_back(0, CScript{});
+        auto coin = std::make_shared<COutput>(COutPoint(tx.GetHash(), 0), tx.vout[0], 1, 1, true, true, 0, false, CAmount{0});
+        coin->ApplyBumpFee(bump_fee);
+        OutputGroup group;
+        group.Insert(coin, 0, 0);
+        return group;
+    };
+
+    SelectionResult left{1, SelectionAlgorithm::MANUAL};
+    left.AddInput(make_bumped_group(7, 10));
+    left.SetBumpFeeDiscount(10);
+    SelectionResult right{2, SelectionAlgorithm::BNB};
+    right.AddInput(make_bumped_group(8, 0));
+    right.SetBumpFeeDiscount(1);
+
+    const size_t prior_input_count{left.GetInputSet().size()};
+    const CAmount prior_target{left.GetTarget()};
+    const int prior_weight{left.GetWeight()};
+    const SelectionAlgorithm prior_algorithm{left.GetAlgo()};
+    const auto prior_total_bump_fees{left.GetTotalBumpFees()};
+    BOOST_CHECK_THROW(left.Merge(right), std::overflow_error);
+    BOOST_CHECK_EQUAL(left.GetInputSet().size(), prior_input_count);
+    BOOST_CHECK_EQUAL(left.GetTarget(), prior_target);
+    BOOST_CHECK_EQUAL(left.GetWeight(), prior_weight);
+    BOOST_CHECK(left.GetAlgo() == prior_algorithm);
+    BOOST_CHECK(left.GetTotalBumpFees() == prior_total_bump_fees);
+    BOOST_REQUIRE(left.GetTotalBumpFees());
+    BOOST_CHECK_EQUAL(*left.GetTotalBumpFees(), 0);
+}
+
+BOOST_AUTO_TEST_CASE(selection_result_multi_merge_enforces_bump_fee_cap)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    auto make_bumped_group = [](int locktime, CAmount bump_fee) {
+        CMutableTransaction tx;
+        tx.nLockTime = locktime;
+        tx.vout.emplace_back(0, CScript{});
+        auto coin = std::make_shared<COutput>(COutPoint(tx.GetHash(), 0), tx.vout[0], 1, 1, true, true, 0, false, CAmount{0});
+        coin->ApplyBumpFee(bump_fee);
+        OutputGroup group;
+        group.Insert(coin, 0, 0);
+        return group;
+    };
+
+    SelectionResult exact{0, SelectionAlgorithm::MANUAL};
+    exact.AddInput(make_bumped_group(9, max_money / 3));
+    SelectionResult second{0, SelectionAlgorithm::MANUAL};
+    second.AddInput(make_bumped_group(10, max_money / 3));
+    SelectionResult third{0, SelectionAlgorithm::MANUAL};
+    third.AddInput(make_bumped_group(11, max_money / 3));
+    exact.Merge(second);
+    exact.Merge(third);
+    BOOST_REQUIRE(exact.GetTotalBumpFees());
+    BOOST_CHECK_EQUAL(*exact.GetTotalBumpFees(), max_money);
+
+    SelectionResult below_cap{0, SelectionAlgorithm::MANUAL};
+    below_cap.AddInput(make_bumped_group(12, max_money / 2 + 1));
+    SelectionResult over_cap{0, SelectionAlgorithm::MANUAL};
+    over_cap.AddInput(make_bumped_group(13, max_money / 2));
+    BOOST_CHECK_THROW(below_cap.Merge(over_cap), std::overflow_error);
+    BOOST_CHECK_EQUAL(below_cap.GetInputSet().size(), 1U);
+    BOOST_REQUIRE(below_cap.GetTotalBumpFees());
+    BOOST_CHECK_EQUAL(*below_cap.GetTotalBumpFees(), max_money / 2 + 1);
+}
+
+BOOST_AUTO_TEST_CASE(selection_result_clear_resets_bump_fee_discount)
+{
+    CMutableTransaction tx;
+    tx.nLockTime = 14;
+    tx.vout.emplace_back(0, CScript{});
+    auto coin = std::make_shared<COutput>(COutPoint(tx.GetHash(), 0), tx.vout[0], 1, 1, true, true, 0, false, CAmount{0});
+    coin->ApplyBumpFee(10);
+    OutputGroup group;
+    group.Insert(coin, 0, 0);
+
+    SelectionResult result{800, SelectionAlgorithm::MANUAL};
+    result.AddInput(group);
+    result.SetBumpFeeDiscount(5);
+    result.Clear();
+
+    BOOST_CHECK(result.GetInputSet().empty());
+    BOOST_CHECK_EQUAL(result.GetWeight(), 0);
+    BOOST_CHECK_EQUAL(result.GetTarget(), 800);
+    BOOST_CHECK(result.GetAlgo() == SelectionAlgorithm::MANUAL);
+    BOOST_REQUIRE(result.GetTotalBumpFees());
+    BOOST_CHECK_EQUAL(*result.GetTotalBumpFees(), 0);
+
+    CMutableTransaction next_tx;
+    next_tx.nLockTime = 15;
+    next_tx.vout.emplace_back(1000, CScript{});
+    auto next_coin = std::make_shared<COutput>(COutPoint(next_tx.GetHash(), 0), next_tx.vout[0], 1, 1, true, true, 0, false, CAmount{100});
+    next_coin->ApplyBumpFee(10);
+    FastRandomContext rng;
+    CoinSelectionParams subtract_fee_params{rng};
+    subtract_fee_params.m_subtract_fee_outputs = true;
+    OutputGroup next_group{subtract_fee_params};
+    next_group.Insert(next_coin, 0, 0);
+    result.AddInput(next_group);
+
+    BOOST_CHECK_EQUAL(result.GetChange(0, 0), 200);
+    BOOST_REQUIRE(result.GetTotalBumpFees());
+    BOOST_CHECK_EQUAL(*result.GetTotalBumpFees(), 10);
+}
+
+BOOST_AUTO_TEST_CASE(selection_result_add_input_failures_preserve_state)
+{
+    const auto make_coin = [](int locktime, CAmount value, CAmount fee, CAmount bump_fee) {
+        CMutableTransaction tx;
+        tx.nLockTime = locktime;
+        tx.vout.emplace_back(value, CScript{});
+        auto coin = std::make_shared<COutput>(COutPoint(tx.GetHash(), 0), tx.vout[0], 1, 1, true, true, 0, false, fee);
+        coin->ApplyBumpFee(bump_fee);
+        return coin;
+    };
+    FastRandomContext rng;
+    CoinSelectionParams regular_params{rng};
+    CoinSelectionParams subtract_fee_params{rng};
+    subtract_fee_params.m_subtract_fee_outputs = true;
+    auto coin = make_coin(16, 1000, 100, 10);
+    OutputGroup regular_group{regular_params};
+    regular_group.Insert(coin, 0, 0);
+    OutputGroup subtract_fee_duplicate{subtract_fee_params};
+    subtract_fee_duplicate.Insert(coin, 0, 0);
+
+    SelectionResult result{800, SelectionAlgorithm::MANUAL};
+    result.AddInput(regular_group);
+    result.SetBumpFeeDiscount(5);
+    const size_t prior_input_count{result.GetInputSet().size()};
+    const int prior_weight{result.GetWeight()};
+    const CAmount prior_total_bump_fees{*result.GetTotalBumpFees()};
+
+    BOOST_CHECK_THROW(result.AddInput(subtract_fee_duplicate), std::runtime_error);
+    std::shared_ptr<COutput> fresh_coin;
+    for (int locktime{17}; locktime < 1017; ++locktime) {
+        fresh_coin = make_coin(locktime, 1000, 0, 0);
+        if (OutputPtrComparator{}(fresh_coin, coin)) break;
+    }
+    BOOST_REQUIRE(fresh_coin);
+    OutputSet mixed_inputs{fresh_coin, coin};
+    BOOST_CHECK(*mixed_inputs.begin() == fresh_coin);
+    BOOST_CHECK_THROW(result.AddInputs(mixed_inputs, /*subtract_fee_outputs=*/true), std::runtime_error);
+
+    OutputGroup oversized_group{subtract_fee_params};
+    oversized_group.Insert(make_coin(1018, 1000, 0, 0), 0, 0);
+    oversized_group.m_weight = std::numeric_limits<int>::max();
+    BOOST_CHECK_THROW(result.AddInput(oversized_group), std::overflow_error);
+
+    BOOST_CHECK_EQUAL(result.GetInputSet().size(), prior_input_count);
+    BOOST_CHECK_EQUAL(result.GetWeight(), prior_weight);
+    BOOST_CHECK_EQUAL(result.GetTarget(), 800);
+    BOOST_CHECK(result.GetAlgo() == SelectionAlgorithm::MANUAL);
+    BOOST_CHECK_EQUAL(result.GetSelectedValue(), 1000);
+    BOOST_CHECK_EQUAL(result.GetSelectedEffectiveValue(), 895);
+    BOOST_REQUIRE(result.GetTotalBumpFees());
+    BOOST_CHECK_EQUAL(*result.GetTotalBumpFees(), prior_total_bump_fees);
+    BOOST_CHECK_EQUAL(result.GetChange(0, 0), 95);
+}
+
+BOOST_AUTO_TEST_CASE(selection_result_add_inputs_weight_preflight_is_atomic)
+{
+    const auto make_coin = [](int locktime, CAmount value, CAmount fee) {
+        CMutableTransaction tx;
+        tx.nLockTime = locktime;
+        tx.vout.emplace_back(value, CScript{});
+        return std::make_shared<COutput>(COutPoint(tx.GetHash(), 0), tx.vout[0], 1, 1, true, true, 0, false, fee);
+    };
+    auto existing_coin = make_coin(18, 1000, 100);
+    existing_coin->ApplyBumpFee(10);
+    OutputGroup existing_group;
+    existing_group.Insert(existing_coin, 0, 0);
+    SelectionResult result{800, SelectionAlgorithm::MANUAL};
+    result.AddInput(existing_group);
+    result.SetBumpFeeDiscount(5);
+
+    auto first_new_coin = make_coin(19, 1000, 0);
+    auto oversized_coin = make_coin(20, 1000, 0);
+    OutputSet inputs{first_new_coin, oversized_coin};
+    auto later_input{inputs.begin()};
+    ++later_input;
+    (*later_input)->input_bytes = std::numeric_limits<int>::max();
+
+    const size_t prior_input_count{result.GetInputSet().size()};
+    const int prior_weight{result.GetWeight()};
+    const CAmount prior_total_bump_fees{*result.GetTotalBumpFees()};
+    BOOST_CHECK_THROW(result.AddInputs(inputs, /*subtract_fee_outputs=*/true), std::overflow_error);
+
+    BOOST_CHECK_EQUAL(result.GetInputSet().size(), prior_input_count);
+    BOOST_CHECK_EQUAL(result.GetWeight(), prior_weight);
+    BOOST_CHECK_EQUAL(result.GetTarget(), 800);
+    BOOST_CHECK(result.GetAlgo() == SelectionAlgorithm::MANUAL);
+    BOOST_CHECK_EQUAL(result.GetSelectedValue(), 1000);
+    BOOST_CHECK_EQUAL(result.GetSelectedEffectiveValue(), 895);
+    BOOST_REQUIRE(result.GetTotalBumpFees());
+    BOOST_CHECK_EQUAL(*result.GetTotalBumpFees(), prior_total_bump_fees);
+    BOOST_CHECK_EQUAL(result.GetChange(0, 0), 95);
 }
 
 BOOST_AUTO_TEST_CASE(selected_value_aggregations_obey_active_money_range)
@@ -1580,7 +1950,7 @@ BOOST_AUTO_TEST_CASE(selection_weight_aggregation_rejects_overflow)
     BOOST_CHECK(bulk.GetInputSet().empty());
 }
 
-BOOST_AUTO_TEST_CASE(selection_solvers_reject_total_available_above_active_money_range)
+BOOST_AUTO_TEST_CASE(selection_solvers_allow_overrange_wallet_total_with_in_range_selection)
 {
     const CAmount max_money{Params().GetConsensus().max_money};
     auto make_group = [](int locktime, CAmount value) {
@@ -1594,10 +1964,14 @@ BOOST_AUTO_TEST_CASE(selection_solvers_reject_total_available_above_active_money
     };
 
     std::vector<OutputGroup> bnb_pool{make_group(1201, max_money), make_group(1202, 1)};
-    BOOST_CHECK(!SelectCoinsBnB(bnb_pool, max_money, 0));
+    const auto bnb{SelectCoinsBnB(bnb_pool, max_money, 0)};
+    BOOST_REQUIRE(bnb);
+    BOOST_CHECK_EQUAL(bnb->GetSelectedValue(), max_money);
 
     std::vector<OutputGroup> grinder_pool{make_group(1203, max_money), make_group(1204, 1)};
-    BOOST_CHECK(!CoinGrinder(grinder_pool, max_money, 0, MAX_STANDARD_TX_WEIGHT));
+    const auto grinder{CoinGrinder(grinder_pool, max_money, 0, MAX_STANDARD_TX_WEIGHT)};
+    BOOST_REQUIRE(grinder);
+    BOOST_CHECK_EQUAL(grinder->GetSelectedValue(), max_money);
 
     std::vector<OutputGroup> invalid_bnb_pool{make_group(1205, 1)};
     BOOST_CHECK(!SelectCoinsBnB(invalid_bnb_pool, 1, 0, -1));
@@ -1623,7 +1997,9 @@ BOOST_AUTO_TEST_CASE(selection_solvers_reject_total_available_above_active_money
     BOOST_REQUIRE(exact_knapsack);
     BOOST_CHECK_EQUAL(exact_knapsack->GetSelectedValue(), max_money);
     std::vector<OutputGroup> over_range_knapsack_pool{make_group(1210, max_money), make_group(1211, 1)};
-    BOOST_CHECK(!KnapsackSolver(over_range_knapsack_pool, max_money, 0, rng, MAX_STANDARD_TX_WEIGHT));
+    const auto over_range_knapsack{KnapsackSolver(over_range_knapsack_pool, max_money, 0, rng, MAX_STANDARD_TX_WEIGHT)};
+    BOOST_REQUIRE(over_range_knapsack);
+    BOOST_CHECK_EQUAL(over_range_knapsack->GetSelectedValue(), max_money);
     std::vector<OutputGroup> invalid_target_knapsack_pool{make_group(1212, max_money)};
     BOOST_CHECK(!KnapsackSolver(invalid_target_knapsack_pool, max_money, 1, rng, MAX_STANDARD_TX_WEIGHT));
 }

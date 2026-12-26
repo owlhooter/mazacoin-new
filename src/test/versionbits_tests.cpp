@@ -5,6 +5,7 @@
 #include <chain.h>
 #include <chainparams.h>
 #include <consensus/params.h>
+#include <consensus/maza_header_context.h>
 #include <deploymentstatus.h>
 #include <test/util/random.h>
 #include <test/util/common.h>
@@ -203,6 +204,68 @@ BOOST_AUTO_TEST_CASE(maza_testnet_minotaurx_activation_follows_parent_branch)
     BOOST_CHECK(!inactive_branch);
     BOOST_CHECK(active_state.active_for_child);
     BOOST_CHECK(!inactive_state.active_for_child);
+    constexpr int64_t adjusted_time{1'700'000'000};
+    constexpr int64_t candidate_time{adjusted_time + 1351};
+    // Feed the real branch-derived MinotaurX result into the production
+    // timestamp predicate: the same candidate is valid before activation
+    // and too far in the future on the active sibling branch.
+    bool inactive_limit_state;
+    bool active_limit_state;
+    BOOST_CHECK(IsMazaFutureBlockTimeAllowedAfter(*params, consensus, &inactive_followup.back(),
+                                                   cache, candidate_time, adjusted_time,
+                                                   inactive_limit_state));
+    BOOST_CHECK(!IsMazaFutureBlockTimeAllowedAfter(*params, consensus, &active_lockin.back(),
+                                                    cache, candidate_time, adjusted_time,
+                                                    active_limit_state));
+    BOOST_CHECK_EQUAL(inactive_limit_state, inactive_state.active_for_child);
+    BOOST_CHECK_EQUAL(active_limit_state, active_state.active_for_child);
+    // Exercise the same header-context rule used at the end of
+    // ContextualCheckBlockHeader, including its MTP and production timestamp
+    // boundary, with the branch-derived deployment state rather than a
+    // caller-invented activation boolean.
+    const auto check_context = [&](const CBlockIndex& parent, bool expected_active,
+                                   int64_t timestamp, maza::HeaderContextResult expected) {
+        CBlockHeader candidate;
+        candidate.nVersion = 4;
+        candidate.nTime = static_cast<uint32_t>(timestamp);
+        const auto activation{MazaMinotaurXStateAfter(&parent, consensus, cache)};
+        BOOST_CHECK_EQUAL(activation.active_for_child, expected_active);
+        bool contextual_active{!expected_active};
+        BlockValidationState state;
+        const bool accepted{CheckMazaContextualHeaderTime(candidate, consensus, *params, &parent,
+                                                          cache, adjusted_time, state,
+                                                          contextual_active)};
+        BOOST_CHECK_EQUAL(contextual_active, expected_active);
+        BOOST_CHECK_EQUAL(accepted, expected == maza::HeaderContextResult::PASS);
+        if (!accepted) {
+            BOOST_CHECK_EQUAL(state.GetResult(), BlockValidationResult::BLOCK_TIME_FUTURE);
+            BOOST_CHECK_EQUAL(state.GetRejectReason(), "time-too-new");
+        }
+    };
+    check_context(inactive_followup.back(), false, adjusted_time + 7200,
+                  maza::HeaderContextResult::PASS);
+    check_context(inactive_followup.back(), false, adjusted_time + 7201,
+                  maza::HeaderContextResult::TIME_TOO_NEW);
+    check_context(active_lockin.back(), true, adjusted_time + 1350,
+                  maza::HeaderContextResult::PASS);
+    check_context(active_lockin.back(), true, adjusted_time + 1351,
+                  maza::HeaderContextResult::TIME_TOO_NEW);
+    CBlockHeader stale_candidate;
+    stale_candidate.nTime = static_cast<uint32_t>(active_lockin.back().GetMedianTimePast());
+    BOOST_CHECK(IsMazaContextualHeaderTimeTooOld(stale_candidate, &active_lockin.back()));
+    BOOST_CHECK(IsMazaContextualHeaderTimeTooOld(stale_candidate, nullptr));
+    BlockValidationState stale_state;
+    BOOST_CHECK(!CheckMazaContextualHeaderMtp(stale_candidate, &active_lockin.back(), stale_state));
+    BOOST_CHECK_EQUAL(stale_state.GetResult(), BlockValidationResult::BLOCK_INVALID_HEADER);
+    BOOST_CHECK_EQUAL(stale_state.GetRejectReason(), "time-too-old");
+    bool missing_parent_active{false};
+    BlockValidationState missing_parent_state;
+    BOOST_CHECK(!CheckMazaContextualHeaderTime(stale_candidate, consensus, *params, nullptr,
+                                               cache, adjusted_time, missing_parent_state,
+                                               missing_parent_active));
+    BOOST_CHECK_EQUAL(missing_parent_state.GetResult(), BlockValidationResult::BLOCK_MISSING_PREV);
+    BOOST_CHECK_EQUAL(missing_parent_state.GetRejectReason(), "prev-blk-not-found");
+    BOOST_CHECK(!missing_parent_active);
     // createbees uses this exact branch-aware availability predicate, not the
     // synthetic height cutoff below.
     BOOST_CHECK(MazaCreateBeesAvailableAfter(&active_lockin.back(), consensus, cache));

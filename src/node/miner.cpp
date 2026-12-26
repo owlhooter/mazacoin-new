@@ -294,9 +294,8 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlockInternal(std::opti
         coinbaseTx.vout[0].scriptPubKey = *hive_proof_script;
         coinbaseTx.vout[0].nValue = 0;
         coinbaseTx.vout[1].scriptPubKey = *payout_script;
-        const CAmount hive_reward{GetMazaBlockReward(
-            nHeight, nFees, consensus,
-            maza_activation.active_for_child)};
+        const CAmount hive_reward{GetMazaCoinbaseOutputValue(
+            nHeight, nFees, consensus, maza_activation.active_for_child)};
         coinbaseTx.vout[1].nValue = hive_reward;
         coinbase_tx.block_reward_remaining = hive_reward;
     } else {
@@ -304,7 +303,8 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlockInternal(std::opti
         coinbaseTx.vout.resize(1);
         coinbaseTx.vout[0].scriptPubKey = m_options.coinbase_output_script;
         // Block subsidy + fees
-        const CAmount block_reward{nFees + GetBlockSubsidy(nHeight, chainparams.GetConsensus())};
+        const CAmount block_reward{GetMazaCoinbaseOutputValue(
+            nHeight, nFees, consensus, /*hive_bonus=*/false)};
         coinbaseTx.vout[0].nValue = block_reward;
         coinbase_tx.block_reward_remaining = block_reward;
     }
@@ -410,6 +410,9 @@ bool BlockAssembler::TestChunkTransactions(const std::vector<CTxMemPoolEntryRef>
 
 void BlockAssembler::AddToBlock(const CTxMemPoolEntry& entry)
 {
+    if (!MazaFeeAggregateAllows(nFees, entry.GetFee(), chainparams.GetConsensus().max_money)) {
+        throw std::runtime_error("Block assembler transaction fee aggregate exceeds Maza money range");
+    }
     pblocktemplate->block.vtx.emplace_back(entry.GetSharedTx());
     pblocktemplate->vTxFees.push_back(entry.GetFee());
     pblocktemplate->vTxSigOpsCost.push_back(entry.GetSigOpCost());
@@ -456,8 +459,20 @@ void BlockAssembler::addChunks()
             chunk_weight += tx.get().GetTxWeight();
         }
 
+        CAmount chunk_fees{nFees};
+        bool fees_in_range{true};
+        for (const auto& tx : selected_transactions) {
+            const CAmount fee{tx.get().GetFee()};
+            if (!MazaFeeAggregateAllows(chunk_fees, fee, chainparams.GetConsensus().max_money)) {
+                fees_in_range = false;
+                break;
+            }
+            chunk_fees += fee;
+        }
+
         // Check to see if this chunk will fit.
-        if (!TestChunkBlockLimits(chunk_weight, chunk_sig_ops) || !TestChunkTransactions(selected_transactions)) {
+        if (!fees_in_range || !TestChunkBlockLimits(chunk_weight, chunk_sig_ops) ||
+            !TestChunkTransactions(selected_transactions)) {
             // This chunk won't fit, so we skip it and will try the next best one.
             m_mempool->SkipBuilderChunk();
             ++nConsecutiveFailed;

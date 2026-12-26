@@ -323,6 +323,7 @@ BOOST_AUTO_TEST_CASE(rpc_rawsign_witness_exact_max_money_is_not_missing_amount)
     const std::string prevout_base{"[{\"txid\":\"b4cc287e58f87cdae59417329f710f3ecd75a4ee1d2872b7248f50977c8493f3\",\"vout\":1,\"scriptPubKey\":\"" + script_pub_key + "\",\"witnessScript\":\"" + witness_script + "\""};
     const std::string prevout_without_amount{prevout_base + "}]"};
     const std::string prevout_with_amount{prevout_base + ",\"amount\":21000000}]"};
+    const std::string prevout_with_high_maza_amount{prevout_base + ",\"amount\":30000000}]"};
     const UniValue created{CallRPC("createrawtransaction " + input + " {\"4uBaaaY3CubJ9PuQJesrSxt4ibWKG3cARB\":11}")};
     const std::string raw_tx{created.get_str()};
     const std::string keys{"[\"aCY4s6QWYH3FvkvVcHDDP8Us31zWJ62HjkcNQYVBDeSBXwJLWp5a\",\"aBNAYZwG8DP9cMuqFFUtcaoE4E27ZV6JuMxqTdWVUkNcm3W6wHBJ\"]"};
@@ -330,6 +331,8 @@ BOOST_AUTO_TEST_CASE(rpc_rawsign_witness_exact_max_money_is_not_missing_amount)
     BOOST_CHECK_THROW(CallRPC("signrawtransactionwithkey " + raw_tx + " " + keys + " " + prevout_without_amount), std::runtime_error);
     const UniValue signed_tx{CallRPC("signrawtransactionwithkey " + raw_tx + " " + keys + " " + prevout_with_amount)};
     BOOST_CHECK(signed_tx.get_obj().find_value("complete").get_bool());
+    const UniValue signed_high_maza_tx{CallRPC("signrawtransactionwithkey " + raw_tx + " " + keys + " " + prevout_with_high_maza_amount)};
+    BOOST_CHECK(signed_high_maza_tx.get_obj().find_value("complete").get_bool());
 }
 
 BOOST_AUTO_TEST_CASE(rpc_createraw_op_return)
@@ -367,6 +370,21 @@ BOOST_AUTO_TEST_CASE(rpc_createrawbct)
 BOOST_AUTO_TEST_CASE(rpc_createrawbct_preserves_high_maza_money_range)
 {
     auto& consensus{const_cast<Consensus::Params&>(m_node.chainman->GetConsensus())};
+    struct RestoreHiveGateParams {
+        CAmount& bee_min_cost;
+        int& contribution_factor;
+        CAmount original_bee_min_cost;
+        int original_contribution_factor;
+
+        ~RestoreHiveGateParams()
+        {
+            bee_min_cost = original_bee_min_cost;
+            contribution_factor = original_contribution_factor;
+        }
+    } restore{consensus.maza.hive_gate.bee_min_cost,
+              consensus.maza.hive_gate.contribution_factor,
+              consensus.maza.hive_gate.bee_min_cost,
+              consensus.maza.hive_gate.contribution_factor};
     consensus.maza.hive_gate.bee_min_cost = 30'000'000 * COIN;
     consensus.maza.hive_gate.contribution_factor = 10;
 
@@ -406,14 +424,17 @@ BOOST_AUTO_TEST_CASE(rpc_createrawbct_preserves_high_maza_money_range)
 
 BOOST_AUTO_TEST_CASE(rpc_getbeecost_matches_consensus_shift_bound)
 {
-    // Regtest has a 150-block subsidy interval and a 10-block minimum-
-    // difficulty boundary. At 10 + 63*150, CheckBeeCount permits the largest
-    // defined signed-CAmount shift and returns the minimum subsidy floor.
+    // Select the last height whose shift count is defined on this fixture's
+    // active Maza network. The largest legal count is 62: 63 is rejected.
+    const auto& hive{m_node.chainman->GetConsensus().maza.hive_gate};
+    BOOST_REQUIRE(hive.bee_halving_interval > 0);
+    const int drop_height{hive.bee_min_difficulty ? 10 : 100'000};
+    const int height{drop_height + 62 * hive.bee_halving_interval};
     JSONRPCRequest request;
     request.context = &m_node;
     request.strMethod = "getbeecost";
     request.params.setArray();
-    request.params.push_back(9460);
+    request.params.push_back(height);
     CRPCTable raw_rpc_table;
     RegisterRawTransactionRPCCommands(raw_rpc_table);
     if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
@@ -473,11 +494,83 @@ BOOST_AUTO_TEST_CASE(rpc_tx_to_univ_accepts_maza_fee_range)
     const CTransaction tx{mutable_tx};
 
     CTxUndo undo;
-    undo.vprevout.emplace_back(CTxOut{30'000'000 * COIN, CScript{}}, 1, false);
+    undo.vprevout.emplace_back(CTxOut{50'000'000 * COIN, CScript{}}, 1, false);
     UniValue result(UniValue::VOBJ);
-    TxToUniv(tx, uint256{}, result, /*include_hex=*/false, &undo);
+    TxToUniv(tx, uint256{}, result, /*include_hex=*/false, &undo,
+             TxVerbosity::SHOW_DETAILS_AND_PREVOUT);
 
-    BOOST_CHECK_EQUAL(result["fee"].write(), "5000000.00000000");
+    BOOST_CHECK_EQUAL(result["fee"].write(), "25000000.00000000");
+    BOOST_CHECK_EQUAL(result["vin"][0]["prevout"]["value"].write(), "50000000.00000000");
+}
+
+BOOST_AUTO_TEST_CASE(rpc_gettxout_preserves_exact_maza_max_amount)
+{
+    Chainstate& chainstate{Assert(m_node.chainman)->ActiveChainstate()};
+    const CAmount max_money{m_node.chainman->GetConsensus().max_money};
+    CMutableTransaction mutable_tx;
+    mutable_tx.vout.emplace_back(max_money, CScript{} << OP_TRUE);
+    const CTransactionRef tx{MakeTransactionRef(mutable_tx)};
+    const COutPoint outpoint{tx->GetHash(), /*n=*/0};
+    {
+        LOCK(cs_main);
+        Coin coin{tx->vout.front(), /*nHeight=*/1, /*fCoinBase=*/false};
+        chainstate.CoinsTip().AddCoin(outpoint, std::move(coin), /*possible_overwrite=*/true);
+        chainstate.CoinsTip().Flush(/*reallocate_cache=*/false);
+    }
+
+    const UniValue result{CallRPC(strprintf("gettxout %s 0 false", tx->GetHash().GetHex()))};
+    BOOST_REQUIRE(result.isObject());
+    BOOST_CHECK_EQUAL(result["value"].write(), "2400000000.00000000");
+}
+
+BOOST_AUTO_TEST_CASE(rpc_gettxoutsetinfo_preserves_exact_maza_max_amount)
+{
+    Chainstate& chainstate{Assert(m_node.chainman)->ActiveChainstate()};
+    const CAmount max_money{m_node.chainman->GetConsensus().max_money};
+    const auto get_total_amount = [this] {
+        const UniValue result{CallRPC("gettxoutsetinfo none")};
+        return AmountFromValue(result["total_amount"]);
+    };
+    const CAmount total_before{get_total_amount()};
+
+    CMutableTransaction mutable_tx;
+    mutable_tx.vout.emplace_back(max_money, CScript{} << OP_TRUE);
+    const CTransactionRef tx{MakeTransactionRef(mutable_tx)};
+    {
+        LOCK(cs_main);
+        Coin coin{tx->vout.front(), /*nHeight=*/1, /*fCoinBase=*/false};
+        chainstate.CoinsTip().AddCoin(COutPoint{tx->GetHash(), /*n=*/0}, std::move(coin), /*possible_overwrite=*/true);
+        chainstate.CoinsTip().Flush(/*reallocate_cache=*/false);
+    }
+
+    BOOST_CHECK_EQUAL(get_total_amount() - total_before, max_money);
+}
+
+BOOST_AUTO_TEST_CASE(rpc_gettxoutsetinfo_accumulates_maza_outputs_at_money_limit)
+{
+    Chainstate& chainstate{Assert(m_node.chainman)->ActiveChainstate()};
+    const CAmount max_money{m_node.chainman->GetConsensus().max_money};
+    const CAmount half_max{max_money / 2};
+    const auto get_total_amount = [this] {
+        const UniValue result{CallRPC("gettxoutsetinfo none")};
+        return AmountFromValue(result["total_amount"]);
+    };
+    const CAmount total_before{get_total_amount()};
+
+    CMutableTransaction mutable_tx;
+    mutable_tx.vout.emplace_back(half_max, CScript{} << OP_TRUE);
+    mutable_tx.vout.emplace_back(half_max, CScript{} << OP_TRUE);
+    const CTransactionRef tx{MakeTransactionRef(mutable_tx)};
+    {
+        LOCK(cs_main);
+        for (uint32_t n = 0; n < tx->vout.size(); ++n) {
+            Coin coin{tx->vout[n], /*nHeight=*/1, /*fCoinBase=*/false};
+            chainstate.CoinsTip().AddCoin(COutPoint{tx->GetHash(), n}, std::move(coin), /*possible_overwrite=*/true);
+        }
+        chainstate.CoinsTip().Flush(/*reallocate_cache=*/false);
+    }
+
+    BOOST_CHECK_EQUAL(get_total_amount() - total_before, max_money);
 }
 
 static UniValue ValueFromString(const std::string& str) noexcept

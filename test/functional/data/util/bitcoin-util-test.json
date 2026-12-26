@@ -854,5 +854,35 @@
     "return_code": 1,
     "error_txt": "error: Uncompressed pubkeys are not useable for SegWit outputs",
     "description": "Ensure adding witness outputs with uncompressed pubkeys fails"
+  },
+  { "exec": "./bitcoin-tx",
+    "args": ["-create",
+      "in=4d49a71ec9da436f71ec4ee231d04f292a29cd316f598bb7068feccabdc59485:0",
+      "set=privatekeys:[\"aCY4s6QWYH3FvkvVcHDDP8Us31zWJ62HjkcNQYVBDeSBXwJLWp5a\",\"aBNAYZwG8DP9cMuqFFUtcaoE4E27ZV6JuMxqTdWVUkNcm3W6wHBJ\"]",
+      "set=prevtxs:[{\"txid\":\"4d49a71ec9da436f71ec4ee231d04f292a29cd316f598bb7068feccabdc59485\",\"vout\":0,\"scriptPubKey\":\"0020232f8d08d02b7d3fe05cadbf56364e3d15ccc16adee701ced653221b8fa82c56\",\"redeemScript\":\"512103debedc17b3df2badbcdd86d5feb4562b86fe182e5998abd8bcd4f122c6155b1b21027e940bb73ab8732bfdf7f9216ecefca5b94d6df834e77e108f68e66f126044c052ae\",\"amount\":30000000}]",
+      "sign=ALL", "outscript=0.001:"],
+    "output_cmp": "maza-tx-sign-high-prevout.hex",
+    "description": "Signs a P2WSH input using a 30M-MAZA prevout amount"
+  },
+  { "exec": "./bitcoin-tx",
+    "args": ["-create",
+      "in=4d49a71ec9da436f71ec4ee231d04f292a29cd316f598bb7068feccabdc59485:0",
+      "set=privatekeys:[\"aCY4s6QWYH3FvkvVcHDDP8Us31zWJ62HjkcNQYVBDeSBXwJLWp5a\",\"aBNAYZwG8DP9cMuqFFUtcaoE4E27ZV6JuMxqTdWVUkNcm3W6wHBJ\"]",
+      "set=prevtxs:[{\"txid\":\"4d49a71ec9da436f71ec4ee231d04f292a29cd316f598bb7068feccabdc59485\",\"vout\":0,\"scriptPubKey\":\"0020232f8d08d02b7d3fe05cadbf56364e3d15ccc16adee701ced653221b8fa82c56\",\"redeemScript\":\"512103debedc17b3df2badbcdd86d5feb4562b86fe182e5998abd8bcd4f122c6155b1b21027e940bb73ab8732bfdf7f9216ecefca5b94d6df834e77e108f68e66f126044c052ae\"}]",
+      "sign=ALL", "outscript=0.001:"],
+    "return_code": 1,
+    "error_txt": "error: Missing amount for CTxOut with scriptPubKey=0020232f8d08d02b7d3fe05cadbf56364e3d15ccc16adee701ced653221b8fa82c56",
+    "description": "Rejects witness signing when prevout amount is omitted"
+  },
+  { "exec": "./bitcoin-tx",
+    "args": ["-json", "-create", "outscript=2400000000:"],
+    "output_cmp": "maza-tx-output-max.json",
+    "description": "Accepts an output at the exact 2.4B-MAZA network limit"
+  },
+  { "exec": "./bitcoin-tx",
+    "args": ["-create", "outscript=2400000000.00000001:"],
+    "return_code": 1,
+    "error_txt": "error: invalid TX output value",
+    "description": "Rejects an output one satoshi above the 2.4B-MAZA network limit"
   }
 ]

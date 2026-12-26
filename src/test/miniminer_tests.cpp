@@ -757,6 +757,29 @@ BOOST_FIXTURE_TEST_CASE(miniminer_ancestor_state_updates_are_checked, TestingSet
     BOOST_CHECK_EQUAL(size_entry.GetSizeWithAncestors(), std::numeric_limits<int64_t>::max());
 }
 
+BOOST_FIXTURE_TEST_CASE(miniminer_initial_ancestor_state_validation_is_shared, TestingSetup)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    const auto tx{make_tx({}, 1)};
+    const node::MiniMinerMempoolEntry valid{tx, 100, 100, max_money, max_money};
+    BOOST_CHECK(valid.HasValidInitialState(max_money));
+
+    // The Maza network cap is deliberately above Bitcoin's default MAX_MONEY.
+    // A valid Maza fee at that cap must not be rejected by this shared path.
+    BOOST_CHECK_GT(max_money, 21'000'000 * COIN);
+    const node::MiniMinerMempoolEntry maza_range_fee{tx, 100, 100, 21'000'000 * COIN + 1, 21'000'000 * COIN + 1};
+    BOOST_CHECK(maza_range_fee.HasValidInitialState(max_money));
+
+    const node::MiniMinerMempoolEntry over_fee{tx, 100, 100, max_money + 1, max_money};
+    BOOST_CHECK(!over_fee.HasValidInitialState(max_money));
+    const node::MiniMinerMempoolEntry under_fee{tx, 100, 100, -max_money - 1, 0};
+    BOOST_CHECK(!under_fee.HasValidInitialState(max_money));
+    const node::MiniMinerMempoolEntry undersized_ancestor{tx, 100, 99, 0, 0};
+    BOOST_CHECK(!undersized_ancestor.HasValidInitialState(max_money));
+    const node::MiniMinerMempoolEntry too_large_ancestor{tx, 100, int64_t{std::numeric_limits<int32_t>::max()} + 1, 0, 0};
+    BOOST_CHECK(!too_large_ancestor.HasValidInitialState(max_money));
+}
+
 BOOST_FIXTURE_TEST_CASE(miniminer_rejects_invalid_initial_ancestor_state, TestingSetup)
 {
     const auto tx{make_tx({}, 1)};
@@ -764,11 +787,24 @@ BOOST_FIXTURE_TEST_CASE(miniminer_rejects_invalid_initial_ancestor_state, Testin
     const auto descendants{std::map<Txid, std::set<Txid>>{{txid, {txid}}}};
     const CAmount max_money{Params().GetConsensus().max_money};
 
+    BOOST_CHECK_GT(max_money, 21'000'000 * COIN);
+    const std::vector<node::MiniMinerMempoolEntry> maza_range_fee{
+        node::MiniMinerMempoolEntry{tx, 100, 100, 21'000'000 * COIN + 1, 21'000'000 * COIN + 1},
+    };
+    node::MiniMiner maza_fee_miner{maza_range_fee, descendants};
+    BOOST_CHECK(maza_fee_miner.IsReadyToCalculate());
+
     const std::vector<node::MiniMinerMempoolEntry> excessive_fee{
         node::MiniMinerMempoolEntry{tx, 100, 100, 0, max_money + 1},
     };
     node::MiniMiner excessive_fee_miner{excessive_fee, descendants};
     BOOST_CHECK(!excessive_fee_miner.IsReadyToCalculate());
+
+    const std::vector<node::MiniMinerMempoolEntry> negative_fee{
+        node::MiniMinerMempoolEntry{tx, 100, 100, -max_money - 1, 0},
+    };
+    node::MiniMiner negative_fee_miner{negative_fee, descendants};
+    BOOST_CHECK(!negative_fee_miner.IsReadyToCalculate());
 
     const std::vector<node::MiniMinerMempoolEntry> invalid_size{
         node::MiniMinerMempoolEntry{tx, 101, 100, 0, 0},
@@ -780,8 +816,21 @@ BOOST_FIXTURE_TEST_CASE(miniminer_rejects_invalid_initial_ancestor_state, Testin
 BOOST_FIXTURE_TEST_CASE(miniminer_overflow_fails_closed_at_public_api, TestingSetup)
 {
     const CAmount max_money{Params().GetConsensus().max_money};
+    BOOST_CHECK_GT(max_money, 21'000'000 * COIN);
     const auto tx_a{make_tx({COutPoint{Txid::FromUint256(GetRandHash()), 0}}, 1)};
     const auto tx_b{make_tx({COutPoint{Txid::FromUint256(GetRandHash()), 0}}, 1)};
+    const std::vector<node::MiniMinerMempoolEntry> exact_cap_entries{
+        node::MiniMinerMempoolEntry{tx_a, 100, 100, max_money / 2, max_money / 2},
+        node::MiniMinerMempoolEntry{tx_b, 100, 100, max_money - max_money / 2, max_money - max_money / 2},
+    };
+    const std::map<Txid, std::set<Txid>> exact_cap_descendants{
+        {tx_a->GetHash(), {tx_a->GetHash()}},
+        {tx_b->GetHash(), {tx_b->GetHash()}},
+    };
+    node::MiniMiner exact_cap{exact_cap_entries, exact_cap_descendants};
+    BOOST_REQUIRE(exact_cap.IsReadyToCalculate());
+    BOOST_CHECK_EQUAL(exact_cap.Linearize().size(), 2);
+
     const std::vector<node::MiniMinerMempoolEntry> entries{
         node::MiniMinerMempoolEntry{tx_a, 100, 100, max_money, max_money},
         node::MiniMinerMempoolEntry{tx_b, 100, 100, max_money, max_money},

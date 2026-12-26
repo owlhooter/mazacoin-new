@@ -107,9 +107,22 @@ extern const std::vector<std::string> CHECKLEVEL_DOC;
 
 CAmount GetBlockSubsidy(int nHeight, const Consensus::Params& consensusParams);
 CAmount GetMazaBlockReward(int nHeight, CAmount fees, const Consensus::Params& consensusParams, bool hive_bonus);
+CAmount GetMazaCoinbaseOutputValue(int nHeight, CAmount fees, const Consensus::Params& consensusParams, bool hive_bonus);
 int64_t GetMazaFutureTimeLimitSeconds(const CChainParams& chainparams, bool minotaurx_active);
 bool IsMazaFutureBlockTimeAllowed(const CChainParams& chainparams, int64_t block_time,
                                   int64_t now_seconds, bool minotaurx_active);
+bool IsMazaContextualHeaderTimeTooOld(const CBlockHeader& block, const CBlockIndex* parent);
+bool CheckMazaContextualHeaderMtp(const CBlockHeader& block, const CBlockIndex* parent,
+                                 BlockValidationState& state);
+bool IsMazaFutureBlockTimeAllowedAfter(const CChainParams& chainparams,
+                                       const Consensus::Params& consensus,
+                                       const CBlockIndex* parent, VersionBitsCache& cache,
+                                       int64_t block_time, int64_t now_seconds,
+                                       bool& minotaurx_active);
+bool CheckMazaContextualHeaderTime(const CBlockHeader& block, const Consensus::Params& consensus,
+                                   const CChainParams& chainparams, const CBlockIndex* parent,
+                                   VersionBitsCache& cache, int64_t now_seconds,
+                                   BlockValidationState& state, bool& minotaurx_active);
 maza::HiveProofNetwork GetMazaHiveProofNetwork(ChainType chain_type);
 bool IsMazaHiveBlock(const CBlock& block, const Consensus::Params& consensusParams);
 bool IsMazaCoinbaseRewardValid(CAmount coinbase_value, int nHeight, CAmount fees,

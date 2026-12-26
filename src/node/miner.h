@@ -40,6 +40,14 @@ using interfaces::BlockRef;
 namespace node {
 class KernelNotifications;
 
+/** Check whether one more fee can fit in the active Maza aggregate fee range. */
+constexpr bool MazaFeeAggregateAllows(const CAmount aggregate_fees, const CAmount next_fee,
+                                     const CAmount max_money)
+{
+    return aggregate_fees >= 0 && aggregate_fees <= max_money && next_fee >= 0 &&
+           next_fee <= max_money - aggregate_fees;
+}
+
 struct CBlockTemplate
 {
     CBlock block;

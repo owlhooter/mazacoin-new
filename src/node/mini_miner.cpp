@@ -42,6 +42,14 @@ void MiniMinerMempoolEntry::UpdateAncestorState(const int64_t vsize_change, cons
     fee_with_ancestors = *updated_fee;
 }
 
+bool MiniMinerMempoolEntry::HasValidInitialState(const CAmount max_money) const
+{
+    return vsize_individual > 0 && vsize_with_ancestors >= vsize_individual &&
+           vsize_with_ancestors <= std::numeric_limits<int32_t>::max() &&
+           fee_individual >= -max_money && fee_individual <= max_money &&
+           fee_with_ancestors >= -max_money && fee_with_ancestors <= max_money;
+}
+
 MiniMiner::MiniMiner(const CTxMemPool& mempool, const std::vector<COutPoint>& outpoints)
 {
     LOCK(mempool.cs);
@@ -164,10 +172,7 @@ MiniMiner::MiniMiner(const std::vector<MiniMinerMempoolEntry>& manual_entries,
     for (const auto& entry : manual_entries) {
         const auto& txid = entry.GetTx().GetHash();
         const CAmount max_money{Params().GetConsensus().max_money};
-        if (entry.GetTxSize() <= 0 || entry.GetSizeWithAncestors() < entry.GetTxSize() ||
-            entry.GetSizeWithAncestors() > std::numeric_limits<int32_t>::max() ||
-            entry.GetModifiedFee() < -max_money || entry.GetModifiedFee() > max_money ||
-            entry.GetModFeesWithAncestors() < -max_money || entry.GetModFeesWithAncestors() > max_money) {
+        if (!entry.HasValidInitialState(max_money)) {
             m_ready_to_calculate = false;
             return;
         }

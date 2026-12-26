@@ -2,6 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <consensus/amount.h>
+#include <consensus/tx_check.h>
 #include <consensus/validation.h>
 #include <key_io.h>
 #include <policy/packages.h>
@@ -20,6 +22,39 @@
 
 
 BOOST_AUTO_TEST_SUITE(txvalidation_tests)
+
+BOOST_FIXTURE_TEST_CASE(maza_check_transaction_uses_network_amount_limit, TestChain100Setup)
+{
+    const CAmount maza_max{m_node.chainman->GetConsensus().max_money};
+    BOOST_REQUIRE_EQUAL(maza_max, 2'400'000'000 * COIN);
+
+    CMutableTransaction valid_tx;
+    valid_tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256{1}), 0});
+    valid_tx.vout.emplace_back(maza_max, CScript{} << OP_TRUE);
+
+    TxValidationState maza_state;
+    BOOST_CHECK(CheckTransaction(CTransaction{valid_tx}, maza_state, maza_max));
+
+    // Negative control: the upstream Bitcoin cap must reject the same valid
+    // Maza transaction, proving the test detects a lost chain-specific limit.
+    TxValidationState bitcoin_state;
+    BOOST_CHECK(!CheckTransaction(CTransaction{valid_tx}, bitcoin_state, MAX_MONEY));
+    BOOST_CHECK_EQUAL(bitcoin_state.GetRejectReason(), "bad-txns-vout-toolarge");
+
+    CMutableTransaction output_overflow_tx{valid_tx};
+    output_overflow_tx.vout[0].nValue = maza_max + 1;
+    TxValidationState output_state;
+    BOOST_CHECK(!CheckTransaction(CTransaction{output_overflow_tx}, output_state, maza_max));
+    BOOST_CHECK_EQUAL(output_state.GetRejectReason(), "bad-txns-vout-toolarge");
+
+    CMutableTransaction aggregate_overflow_tx;
+    aggregate_overflow_tx.vin = valid_tx.vin;
+    aggregate_overflow_tx.vout.emplace_back(maza_max / 2, CScript{} << OP_TRUE);
+    aggregate_overflow_tx.vout.emplace_back(maza_max / 2 + 1, CScript{} << OP_TRUE);
+    TxValidationState aggregate_state;
+    BOOST_CHECK(!CheckTransaction(CTransaction{aggregate_overflow_tx}, aggregate_state, maza_max));
+    BOOST_CHECK_EQUAL(aggregate_state.GetRejectReason(), "bad-txns-txouttotal-toolarge");
+}
 
 /**
  * Ensure that the mempool won't accept coinbase transactions.

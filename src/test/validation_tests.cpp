@@ -11,9 +11,12 @@
 #include <signet.h>
 #include <uint256.h>
 #include <util/chaintype.h>
+#include <versionbits.h>
 #include <validation.h>
 
+#include <limits>
 #include <string>
+#include <vector>
 
 #include <test/util/chainstate.h>
 #include <test/util/setup_common.h>
@@ -44,6 +47,11 @@ BOOST_AUTO_TEST_CASE(maza_future_timestamp_limit_uses_chain_schedule)
     constexpr int64_t NOW{1'000'000};
     BOOST_CHECK(IsMazaFutureBlockTimeAllowed(*maza, NOW + MAX_FUTURE_BLOCK_TIME, NOW, false));
     BOOST_CHECK(!IsMazaFutureBlockTimeAllowed(*maza, NOW + MAX_FUTURE_BLOCK_TIME + 1, NOW, false));
+    // Legacy CheckBlockHeader switches limits from the parent branch's
+    // MinotaurX state; candidate timestamp alone must not select the limit.
+    BOOST_CHECK(IsMazaFutureBlockTimeAllowed(*maza, NOW + 1351, NOW, false));
+    BOOST_CHECK(!IsMazaFutureBlockTimeAllowed(*maza, NOW + 7201, NOW, false));
+    BOOST_CHECK(IsMazaFutureBlockTimeAllowed(*maza, NOW + 7200, NOW, false));
     BOOST_CHECK(IsMazaFutureBlockTimeAllowed(*maza, NOW + 1350, NOW, true));
     BOOST_CHECK(!IsMazaFutureBlockTimeAllowed(*maza, NOW + 1351, NOW, true));
 }
@@ -246,6 +254,14 @@ BOOST_AUTO_TEST_CASE(maza_hive_coinbase_reward_gate_accepts_exact_and_rejects_ex
     BOOST_CHECK_GT(GetMazaBlockReward(height, MAX_MONEY + 1, params->GetConsensus(), true), MAX_MONEY);
     BOOST_CHECK_EQUAL(GetMazaBlockReward(height, params->GetConsensus().max_money + 1,
                                          params->GetConsensus(), true), 0);
+    BOOST_CHECK_EQUAL(GetMazaCoinbaseOutputValue(height, params->GetConsensus().max_money,
+                                                 params->GetConsensus(), false),
+                      params->GetConsensus().max_money);
+    BOOST_CHECK_EQUAL(GetMazaCoinbaseOutputValue(height, params->GetConsensus().max_money,
+                                                 params->GetConsensus(), true),
+                      params->GetConsensus().max_money);
+    BOOST_CHECK_EQUAL(GetMazaCoinbaseOutputValue(height, params->GetConsensus().max_money + 1,
+                                                 params->GetConsensus(), false), 0);
 
     // The upstream 21M threshold is not Maza's consensus amount limit.
     BOOST_CHECK(IsMazaCoinbaseRewardValid(MAX_MONEY + 1, height, MAX_MONEY,

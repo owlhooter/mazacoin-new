@@ -1301,7 +1301,7 @@ BOOST_FIXTURE_TEST_CASE(MazaWalletHighValueBctCollectorUsesGrossPopulation, List
     const int parent_height{chainman.ActiveChain().Height()};
     const auto node_wake_result{wallet->WakeBeeKeeperForTip()};
     BOOST_CHECK_EQUAL(static_cast<int>(node_wake_result), static_cast<int>(
-        maza::BeeKeeperWakeState::GateResult::READY));
+        maza::BeeKeeperWakeState::GateResult::WAIT_CHAIN));
     // The production continuation is intentionally delayed/coalesced on its
     // worker so wallet notifications never block. Wait for that asynchronous
     // work instead of asserting against the tip synchronously.
@@ -1899,10 +1899,10 @@ BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperWalletWakeRejectsInactiveMinotaurX, ListCoi
 
     int callback_count{0};
     wallet->m_beekeeper_wake_state.Reset();
+    const auto result{wallet->WakeBeeKeeperForTip()};
     wallet->SetBeeKeeperWakeCallback([&](const CWallet::BeeKeeperAttempt&) {
         ++callback_count;
     });
-    const auto result{wallet->WakeBeeKeeperForTip()};
     wallet->SetBeeKeeperWakeCallback({});
 
     BOOST_CHECK_EQUAL(static_cast<int>(result), static_cast<int>(

@@ -50,6 +50,7 @@ public:
     int64_t GetTxSize() const { return vsize_individual; }
     int64_t GetSizeWithAncestors() const { return vsize_with_ancestors; }
     const CTransaction& GetTx() const LIFETIMEBOUND { return *tx; }
+    bool HasValidInitialState(CAmount max_money) const;
     void UpdateAncestorState(int64_t vsize_change, CAmount fee_change);
 };
 

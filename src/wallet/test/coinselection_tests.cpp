@@ -9,6 +9,9 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <memory>
+#include <stdexcept>
+
 namespace wallet {
 BOOST_FIXTURE_TEST_SUITE(coinselection_tests, TestingSetup)
 
@@ -256,6 +259,277 @@ BOOST_AUTO_TEST_CASE(maza_high_value_coin_selection_sentinels)
     const auto grinder{CoinGrinder(grinder_pool, effective - 1, /*change_target=*/1, MAX_STANDARD_TX_WEIGHT)};
     BOOST_REQUIRE_MESSAGE(grinder, "CoinGrinder must select a valid Maza UTXO above Bitcoin MAX_MONEY");
     BOOST_CHECK_EQUAL(grinder->GetSelectedEffectiveValue(), effective);
+}
+
+BOOST_AUTO_TEST_CASE(maza_bnb_total_wallet_value_can_exceed_money_range)
+{
+    constexpr CAmount high_value{30'000'000 * COIN};
+    const CAmount effective{high_value - default_cs_params.m_effective_feerate.GetFee(P2WPKH_INPUT_VSIZE)};
+    std::vector<OutputGroup> utxo_pool;
+    AddCoins(utxo_pool, std::vector<CAmount>(81, effective)); // 2.43B MAZA effective total, above the 2.4B Maza money range.
+
+    const auto result{SelectCoinsBnB(utxo_pool, effective, /*cost_of_change=*/0, MAX_STANDARD_TX_WEIGHT)};
+    BOOST_REQUIRE_MESSAGE(result, "BnB should select an in-range UTXO even when total wallet value exceeds max_money");
+    BOOST_CHECK_EQUAL(result->GetSelectedEffectiveValue(), effective);
+    BOOST_CHECK_EQUAL(result->GetInputSet().size(), 1U);
+
+    std::vector<OutputGroup> insufficient_pool;
+    AddCoins(insufficient_pool, std::vector<CAmount>(80, effective));
+    const auto insufficient{SelectCoinsBnB(insufficient_pool, Params().GetConsensus().max_money, /*cost_of_change=*/0, MAX_STANDARD_TX_WEIGHT)};
+    BOOST_CHECK_MESSAGE(!insufficient, "Saturating lookahead must not claim funds when the capped total remains below target");
+}
+
+BOOST_AUTO_TEST_CASE(maza_bnb_over_max_pool_finds_exact_money_cap_subset)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    constexpr CAmount twenty_million{20'000'000 * COIN};
+    constexpr CAmount thirty_million{30'000'000 * COIN};
+    std::vector<OutputGroup> utxo_pool;
+    AddCoins(utxo_pool, {max_money - twenty_million, thirty_million, twenty_million});
+    const int exact_subset_weight{utxo_pool[0].m_weight + utxo_pool[2].m_weight};
+
+    const auto result{SelectCoinsBnB(utxo_pool, max_money, /*cost_of_change=*/0, exact_subset_weight)};
+    BOOST_REQUIRE_MESSAGE(result, "BnB should retain an exact-cap subset when another branch overshoots max_money");
+    BOOST_CHECK_EQUAL(result->GetSelectedEffectiveValue(), max_money);
+    BOOST_CHECK_EQUAL(result->GetInputSet().size(), 2U);
+
+    std::vector<OutputGroup> overweight_pool;
+    AddCoins(overweight_pool, {max_money - twenty_million, thirty_million, twenty_million});
+    const auto overweight{SelectCoinsBnB(overweight_pool, max_money, /*cost_of_change=*/0,
+                                          exact_subset_weight - 1)};
+    BOOST_CHECK_MESSAGE(!overweight, "BnB must reject the exact-cap subset when its weight exceeds the limit by one");
+}
+
+BOOST_AUTO_TEST_CASE(maza_output_group_insert_enforces_money_cap_atomically)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    constexpr CAmount twenty_million{20'000'000 * COIN};
+    auto lower{MakeCoin(max_money - twenty_million, /*is_eff_value=*/false)};
+    auto cap_coin{MakeCoin(twenty_million, /*is_eff_value=*/false)};
+
+    OutputGroup exact_cap{default_cs_params};
+    exact_cap.Insert(lower.m_outputs.front(), /*ancestors=*/0, /*cluster_count=*/0);
+    exact_cap.Insert(cap_coin.m_outputs.front(), /*ancestors=*/0, /*cluster_count=*/0);
+    BOOST_CHECK_EQUAL(exact_cap.m_value, max_money);
+    BOOST_CHECK_EQUAL(exact_cap.m_outputs.size(), 2U);
+
+    auto over_cap_coin{MakeCoin(twenty_million + 1, /*is_eff_value=*/false)};
+    OutputGroup rejected{default_cs_params};
+    rejected.Insert(lower.m_outputs.front(), /*ancestors=*/0, /*cluster_count=*/0);
+    const CAmount prior_effective_value{rejected.effective_value};
+    const CAmount prior_fee{rejected.fee};
+    const int prior_weight{rejected.m_weight};
+    BOOST_CHECK_THROW(rejected.Insert(over_cap_coin.m_outputs.front(), /*ancestors=*/0, /*cluster_count=*/0), std::overflow_error);
+    BOOST_CHECK_EQUAL(rejected.m_outputs.size(), 1U);
+    BOOST_CHECK_EQUAL(rejected.m_value, max_money - twenty_million);
+    BOOST_CHECK_EQUAL(rejected.effective_value, prior_effective_value);
+    BOOST_CHECK_EQUAL(rejected.fee, prior_fee);
+    BOOST_CHECK_EQUAL(rejected.m_weight, prior_weight);
+
+    for (const CAmount invalid_output_value : {CAmount{-1}, max_money + 1}) {
+        auto invalid_coin{MakeCoin(1, /*is_eff_value=*/false)};
+        auto invalid_output{invalid_coin.m_outputs.front()};
+        invalid_output->txout.nValue = invalid_output_value;
+        OutputGroup invalid_group{default_cs_params};
+        BOOST_CHECK_THROW(invalid_group.Insert(invalid_output, /*ancestors=*/0, /*cluster_count=*/0), std::overflow_error);
+        BOOST_CHECK(invalid_group.m_outputs.empty());
+        BOOST_CHECK_EQUAL(invalid_group.m_value, 0);
+        BOOST_CHECK_EQUAL(invalid_group.effective_value, 0);
+        BOOST_CHECK_EQUAL(invalid_group.fee, 0);
+        BOOST_CHECK_EQUAL(invalid_group.m_weight, 0);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(maza_output_group_insert_enforces_fee_cap_atomically)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    const auto make_output = [](CAmount value, CAmount fee) {
+        CMutableTransaction tx;
+        tx.vout.resize(1);
+        tx.vout.front().nValue = value;
+        tx.nLockTime = next_lock_time++;
+        return std::make_shared<COutput>(COutPoint(tx.GetHash(), 0), tx.vout.front(),
+                                         /*depth=*/1, /*input_bytes=*/P2WPKH_INPUT_VSIZE,
+                                         /*solvable=*/true, /*safe=*/true, /*time=*/0,
+                                         /*from_me=*/false, fee);
+    };
+    constexpr CAmount each_value{500'000'000 * COIN};
+    const CAmount each_fee{max_money / 3};
+    OutputGroup group{default_cs_params};
+    for (int i{0}; i < 3; ++i) group.Insert(make_output(each_value, each_fee), /*ancestors=*/0, /*cluster_count=*/0);
+    BOOST_CHECK_EQUAL(group.fee, each_fee * 3);
+
+    const size_t prior_output_count{group.m_outputs.size()};
+    const CAmount prior_value{group.m_value};
+    const CAmount prior_effective_value{group.effective_value};
+    const CAmount prior_fee{group.fee};
+    const int prior_weight{group.m_weight};
+    BOOST_CHECK_THROW(group.Insert(make_output(0, max_money - each_fee * 3 + 1),
+                                   /*ancestors=*/0, /*cluster_count=*/0), std::overflow_error);
+    BOOST_CHECK_EQUAL(group.m_outputs.size(), prior_output_count);
+    BOOST_CHECK_EQUAL(group.m_value, prior_value);
+    BOOST_CHECK_EQUAL(group.effective_value, prior_effective_value);
+    BOOST_CHECK_EQUAL(group.fee, prior_fee);
+    BOOST_CHECK_EQUAL(group.m_weight, prior_weight);
+}
+
+BOOST_AUTO_TEST_CASE(maza_output_group_insert_enforces_long_term_fee_cap_atomically)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    const CAmount each_long_term_fee{max_money / 3};
+    CoinSelectionParams cs_params{default_cs_params};
+    cs_params.m_long_term_feerate = CFeeRate{each_long_term_fee};
+    const auto make_output = [](CAmount value) {
+        CMutableTransaction tx;
+        tx.vout.resize(1);
+        tx.vout.front().nValue = value;
+        tx.nLockTime = next_lock_time++;
+        return std::make_shared<COutput>(COutPoint(tx.GetHash(), 0), tx.vout.front(),
+                                         /*depth=*/1, /*input_bytes=*/1000,
+                                         /*solvable=*/true, /*safe=*/true, /*time=*/0,
+                                         /*from_me=*/false, /*fees=*/0);
+    };
+
+    OutputGroup group{cs_params};
+    for (int i{0}; i < 3; ++i) group.Insert(make_output(COIN), /*ancestors=*/0, /*cluster_count=*/0);
+    BOOST_CHECK_EQUAL(group.long_term_fee, max_money);
+
+    const size_t prior_output_count{group.m_outputs.size()};
+    const CAmount prior_value{group.m_value};
+    const CAmount prior_fee{group.long_term_fee};
+    const int prior_weight{group.m_weight};
+    BOOST_CHECK_THROW(group.Insert(make_output(0), /*ancestors=*/0, /*cluster_count=*/0), std::overflow_error);
+    BOOST_CHECK_EQUAL(group.m_outputs.size(), prior_output_count);
+    BOOST_CHECK_EQUAL(group.m_value, prior_value);
+    BOOST_CHECK_EQUAL(group.long_term_fee, prior_fee);
+    BOOST_CHECK_EQUAL(group.m_weight, prior_weight);
+}
+
+BOOST_AUTO_TEST_CASE(maza_output_group_insert_enforces_ancestor_bump_fee_cap_atomically)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    const CAmount each_fee{max_money / 6};
+    const CAmount each_bump{max_money / 6};
+    const auto make_output = [](CAmount value, CAmount fee, CAmount bump_fee) {
+        CMutableTransaction tx;
+        tx.vout.resize(1);
+        tx.vout.front().nValue = value;
+        tx.nLockTime = next_lock_time++;
+        auto output{std::make_shared<COutput>(COutPoint(tx.GetHash(), 0), tx.vout.front(),
+                                              /*depth=*/1, /*input_bytes=*/P2WPKH_INPUT_VSIZE,
+                                              /*solvable=*/true, /*safe=*/true, /*time=*/0,
+                                              /*from_me=*/false, fee)};
+        output->ApplyBumpFee(bump_fee);
+        return output;
+    };
+
+    OutputGroup group{default_cs_params};
+    for (int i{0}; i < 3; ++i) {
+        group.Insert(make_output(500'000'000 * COIN, each_fee, each_bump),
+                     /*ancestors=*/0, /*cluster_count=*/0);
+    }
+    BOOST_CHECK_EQUAL(group.fee, max_money);
+
+    const size_t prior_output_count{group.m_outputs.size()};
+    const CAmount prior_value{group.m_value};
+    const CAmount prior_effective_value{group.effective_value};
+    const CAmount prior_fee{group.fee};
+    const int prior_weight{group.m_weight};
+    BOOST_CHECK_THROW(group.Insert(make_output(0, 1, 0), /*ancestors=*/0, /*cluster_count=*/0), std::overflow_error);
+    BOOST_CHECK_EQUAL(group.m_outputs.size(), prior_output_count);
+    BOOST_CHECK_EQUAL(group.m_value, prior_value);
+    BOOST_CHECK_EQUAL(group.effective_value, prior_effective_value);
+    BOOST_CHECK_EQUAL(group.fee, prior_fee);
+    BOOST_CHECK_EQUAL(group.m_weight, prior_weight);
+}
+
+BOOST_AUTO_TEST_CASE(maza_coin_grinder_total_wallet_value_can_exceed_money_range)
+{
+    constexpr CAmount high_value{30'000'000 * COIN};
+    const CAmount effective{high_value - default_cs_params.m_effective_feerate.GetFee(P2WPKH_INPUT_VSIZE)};
+    std::vector<OutputGroup> utxo_pool;
+    AddCoins(utxo_pool, std::vector<CAmount>(81, effective)); // 2.43B MAZA effective total.
+
+    const auto result{CoinGrinder(utxo_pool, effective - 1, /*change_target=*/1, MAX_STANDARD_TX_WEIGHT)};
+    BOOST_REQUIRE_MESSAGE(result, "CoinGrinder should select an in-range UTXO when total wallet value exceeds max_money");
+    BOOST_CHECK_EQUAL(result->GetSelectedEffectiveValue(), effective);
+    BOOST_CHECK_EQUAL(result->GetInputSet().size(), 1U);
+}
+
+BOOST_AUTO_TEST_CASE(maza_knapsack_total_wallet_value_can_exceed_money_range)
+{
+    constexpr CAmount high_value{30'000'000 * COIN};
+    const CAmount effective{high_value - default_cs_params.m_effective_feerate.GetFee(P2WPKH_INPUT_VSIZE)};
+    std::vector<OutputGroup> utxo_pool;
+    AddCoins(utxo_pool, std::vector<CAmount>(81, effective)); // 2.43B MAZA effective total.
+
+    const auto result{KnapsackSolver(utxo_pool, effective - 1, /*change_target=*/1,
+                                     default_cs_params.rng_fast, MAX_STANDARD_TX_WEIGHT)};
+    BOOST_REQUIRE_MESSAGE(result, "Knapsack should select an in-range UTXO when total wallet value exceeds max_money");
+    BOOST_CHECK_EQUAL(result->GetSelectedEffectiveValue(), effective);
+    BOOST_CHECK_EQUAL(result->GetInputSet().size(), 1U);
+}
+
+BOOST_AUTO_TEST_CASE(maza_knapsack_candidate_pool_over_max_keeps_valid_subset)
+{
+    constexpr CAmount high_value{30'000'000 * COIN};
+    const CAmount effective{high_value - default_cs_params.m_effective_feerate.GetFee(P2WPKH_INPUT_VSIZE)};
+    std::vector<OutputGroup> utxo_pool;
+    AddCoins(utxo_pool, std::vector<CAmount>(81, effective));
+    constexpr CAmount target{2'320'000'000LL * COIN};
+    constexpr CAmount change_target{80'000'000LL * COIN};
+
+    for (int attempt{0}; attempt < 5; ++attempt) {
+        auto candidate_pool{utxo_pool};
+        const auto result{KnapsackSolver(candidate_pool, target, change_target,
+                                         default_cs_params.rng_fast, MAX_STANDARD_TX_WEIGHT)};
+        BOOST_REQUIRE_MESSAGE(result, "Knapsack should find a valid sub-max subset in an over-max candidate pool");
+        BOOST_CHECK_GE(result->GetSelectedEffectiveValue(), target);
+        BOOST_CHECK_LE(result->GetSelectedEffectiveValue(), Params().GetConsensus().max_money);
+    }
+
+    std::vector<OutputGroup> insufficient_pool;
+    AddCoins(insufficient_pool, std::vector<CAmount>(77, effective));
+    const auto insufficient{KnapsackSolver(insufficient_pool, target, change_target,
+                                           default_cs_params.rng_fast, MAX_STANDARD_TX_WEIGHT)};
+    BOOST_CHECK_MESSAGE(!insufficient, "Saturated aggregate accounting must not invent funds below the target");
+}
+
+BOOST_AUTO_TEST_CASE(maza_srd_over_max_candidate_combination_keeps_valid_single_coin)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    constexpr CAmount small_coin{30'000'000 * COIN};
+    const CAmount minimum_change_cost{CHANGE_LOWER + default_cs_params.m_change_fee};
+    const CAmount target{max_money - small_coin + 10'000'000 * COIN - minimum_change_cost};
+    const CAmount large_coin{max_money - small_coin + 10'000'000 * COIN};
+
+    for (uint64_t seed{0}; seed < 20; ++seed) {
+        std::vector<OutputGroup> utxo_pool;
+        AddCoins(utxo_pool, {large_coin, small_coin});
+        FastRandomContext rng{uint256{static_cast<unsigned char>(seed)}};
+        const auto result{SelectCoinsSRD(utxo_pool, target, default_cs_params.m_change_fee,
+                                         rng, MAX_STANDARD_TX_WEIGHT)};
+        BOOST_REQUIRE_MESSAGE(result, "SRD must keep the valid large coin when another candidate would push the pair over max_money");
+        BOOST_CHECK_EQUAL(result->GetInputSet().size(), 1U);
+        BOOST_CHECK_EQUAL(result->GetSelectedEffectiveValue(), large_coin);
+    }
+
+    std::vector<OutputGroup> below_target_pool;
+    AddCoins(below_target_pool, {30'000'000 * COIN, 40'000'000 * COIN});
+    const CAmount below_target{80'000'000 * COIN - minimum_change_cost};
+    FastRandomContext below_target_rng{uint256{0}};
+    const auto below_target_result{SelectCoinsSRD(below_target_pool, below_target,
+                                                  default_cs_params.m_change_fee,
+                                                  below_target_rng, MAX_STANDARD_TX_WEIGHT)};
+    BOOST_CHECK_MESSAGE(!below_target_result, "SRD must not invent value when the complete pool is below target");
+
+    std::vector<OutputGroup> overweight_pool;
+    AddCoins(overweight_pool, {large_coin});
+    FastRandomContext overweight_rng{uint256{0}};
+    const auto overweight_result{SelectCoinsSRD(overweight_pool, target,
+                                                default_cs_params.m_change_fee,
+                                                overweight_rng, 1)};
+    BOOST_CHECK_MESSAGE(!overweight_result, "SRD must reject a target-reaching group above the weight limit");
 }
 
 BOOST_AUTO_TEST_CASE(bnb_feerate_sensitivity_test)

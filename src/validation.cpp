@@ -1883,6 +1883,13 @@ CAmount GetMazaBlockReward(int nHeight, CAmount fees, const Consensus::Params& c
     return subsidy_with_bonus + fees;
 }
 
+CAmount GetMazaCoinbaseOutputValue(int nHeight, CAmount fees, const Consensus::Params& consensusParams, bool hive_bonus)
+{
+    if (consensusParams.max_money < 0) return 0;
+    return std::min(GetMazaBlockReward(nHeight, fees, consensusParams, hive_bonus),
+                    consensusParams.max_money);
+}
+
 maza::HiveProofNetwork GetMazaHiveProofNetwork(ChainType chain_type)
 {
     switch (chain_type) {
@@ -1902,6 +1909,49 @@ bool IsMazaFutureBlockTimeAllowed(const CChainParams& chainparams, int64_t block
                                   int64_t now_seconds, bool minotaurx_active)
 {
     return block_time <= now_seconds + GetMazaFutureTimeLimitSeconds(chainparams, minotaurx_active);
+}
+
+bool IsMazaFutureBlockTimeAllowedAfter(const CChainParams& chainparams,
+                                       const Consensus::Params& consensus,
+                                       const CBlockIndex* parent, VersionBitsCache& cache,
+                                       int64_t block_time, int64_t now_seconds,
+                                       bool& minotaurx_active)
+{
+    minotaurx_active = consensus.maza.enabled &&
+        MazaMinotaurXStateAfter(parent, consensus, cache).active_for_child;
+    return IsMazaFutureBlockTimeAllowed(chainparams, block_time, now_seconds, minotaurx_active);
+}
+
+bool IsMazaContextualHeaderTimeTooOld(const CBlockHeader& block, const CBlockIndex* parent)
+{
+    return parent == nullptr || block.GetBlockTime() <= parent->GetMedianTimePast();
+}
+
+bool CheckMazaContextualHeaderMtp(const CBlockHeader& block, const CBlockIndex* parent,
+                                 BlockValidationState& state)
+{
+    if (IsMazaContextualHeaderTimeTooOld(block, parent)) {
+        return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "time-too-old",
+                             "block's timestamp is too early");
+    }
+    return true;
+}
+
+bool CheckMazaContextualHeaderTime(const CBlockHeader& block, const Consensus::Params& consensus,
+                                   const CChainParams& chainparams, const CBlockIndex* parent,
+                                   VersionBitsCache& cache, int64_t now_seconds,
+                                   BlockValidationState& state, bool& minotaurx_active)
+{
+    if (parent == nullptr) {
+        return state.Invalid(BlockValidationResult::BLOCK_MISSING_PREV, "prev-blk-not-found",
+                             "block timestamp has no parent context");
+    }
+    if (!IsMazaFutureBlockTimeAllowedAfter(chainparams, consensus, parent, cache,
+                                           block.GetBlockTime(), now_seconds, minotaurx_active)) {
+        return state.Invalid(BlockValidationResult::BLOCK_TIME_FUTURE, "time-too-new",
+                             "block timestamp too far in the future");
+    }
+    return true;
 }
 
 bool IsMazaHiveBlock(const CBlock& block, const Consensus::Params& consensusParams)
@@ -4497,13 +4547,7 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-diffbits", "incorrect proof of work");
     }
 
-    // Check timestamp against prev
-    if (block.GetBlockTime() <= pindexPrev->GetMedianTimePast())
-        return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "time-too-old", "block's timestamp is too early");
-
-    const bool minotaurx_active{consensusParams.maza.enabled &&
-        ((consensusParams.fPowNoRetargeting && consensusParams.maza.hive_activation_height == 0) ||
-         DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_MAZA_MINOTAURX))};
+    if (!CheckMazaContextualHeaderMtp(block, pindexPrev, state)) return false;
 
     // Testnet4 and regtest only: Check timestamp against prev for difficulty-adjustment
     // blocks to prevent timewarp attacks (see https://github.com/bitcoin/bitcoin/pull/15482).
@@ -4520,11 +4564,11 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
     // Check timestamp. Legacy Maza keeps the two-hour bound before MinotaurX,
     // then switches to its chain-specific 1,350-second bound. Do not apply the
     // post-fork schedule to historical pre-activation blocks.
-    if (!IsMazaFutureBlockTimeAllowed(chainman.GetParams(), block.GetBlockTime(),
-                                      TicksSinceEpoch<std::chrono::seconds>(NodeClock::now()),
-                                      minotaurx_active)) {
-        return state.Invalid(BlockValidationResult::BLOCK_TIME_FUTURE, "time-too-new", "block timestamp too far in the future");
-    }
+    bool minotaurx_active;
+    if (!CheckMazaContextualHeaderTime(block, consensusParams, chainman.GetParams(), pindexPrev,
+                                       chainman.m_versionbitscache,
+                                       TicksSinceEpoch<std::chrono::seconds>(NodeClock::now()),
+                                       state, minotaurx_active)) return false;
 
     // Reject blocks with outdated version
     // Maza (legacy-faithful, audit-pinned in consensus/maza_header_context.h):

@@ -4,6 +4,7 @@
 
 #include <addresstype.h>
 #include <key.h>
+#include <node/psbt.h>
 #include <psbt.h>
 #include <script/descriptor.h>
 #include <script/script.h>
@@ -19,6 +20,77 @@
 #include <vector>
 
 BOOST_FIXTURE_TEST_SUITE(psbt_tests, BasicTestingSetup)
+
+BOOST_AUTO_TEST_CASE(maza_high_value_psbt_analysis)
+{
+    CMutableTransaction tx;
+    tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256{1}), 0});
+    tx.vout.emplace_back(29'000'000 * COIN, CScript{} << OP_TRUE);
+
+    PartiallySignedTransaction psbt{tx};
+    psbt.inputs[0].witness_utxo = CTxOut{30'000'000 * COIN, CScript{} << OP_TRUE};
+
+    const node::PSBTAnalysis analysis{node::AnalyzePSBT(std::move(psbt))};
+    BOOST_CHECK(analysis.error.empty());
+    BOOST_REQUIRE(analysis.fee);
+    BOOST_CHECK_EQUAL(*analysis.fee, 1'000'000 * COIN);
+    BOOST_REQUIRE_EQUAL(analysis.inputs.size(), 1U);
+    BOOST_CHECK(analysis.inputs[0].has_utxo);
+}
+
+BOOST_AUTO_TEST_CASE(maza_psbt_aggregate_amounts_respect_money_range)
+{
+    const CScript anyone_can_spend{CScript{} << OP_TRUE};
+    constexpr CAmount HALF_MAX_MAZA{1'200'000'000 * COIN};
+    constexpr CAmount MAX_MAZA{2'400'000'000 * COIN};
+
+    CMutableTransaction input_overflow_tx;
+    input_overflow_tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256{1}), 0});
+    input_overflow_tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256{2}), 0});
+    input_overflow_tx.vout.emplace_back(COIN, anyone_can_spend);
+    PartiallySignedTransaction input_overflow_psbt{input_overflow_tx};
+    input_overflow_psbt.inputs[0].witness_utxo = CTxOut{HALF_MAX_MAZA, anyone_can_spend};
+    input_overflow_psbt.inputs[1].witness_utxo = CTxOut{HALF_MAX_MAZA + 1, anyone_can_spend};
+    const node::PSBTAnalysis input_analysis{node::AnalyzePSBT(std::move(input_overflow_psbt))};
+    BOOST_CHECK_EQUAL(input_analysis.error, "PSBT is not valid. Input 1 has invalid value");
+
+    CMutableTransaction output_overflow_tx;
+    output_overflow_tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256{3}), 0});
+    output_overflow_tx.vout.emplace_back(HALF_MAX_MAZA, anyone_can_spend);
+    output_overflow_tx.vout.emplace_back(HALF_MAX_MAZA + 1, anyone_can_spend);
+    PartiallySignedTransaction output_overflow_psbt{output_overflow_tx};
+    output_overflow_psbt.inputs[0].witness_utxo = CTxOut{MAX_MAZA, anyone_can_spend};
+    const node::PSBTAnalysis output_analysis{node::AnalyzePSBT(std::move(output_overflow_psbt))};
+    BOOST_CHECK_EQUAL(output_analysis.error, "PSBT is not valid. Output amount invalid");
+}
+
+BOOST_AUTO_TEST_CASE(maza_psbt_aggregate_amounts_at_money_limit_analyze)
+{
+    const CScript anyone_can_spend{CScript{} << OP_TRUE};
+    constexpr CAmount HALF_MAX_MAZA{1'200'000'000 * COIN};
+    constexpr CAmount MAX_MAZA{2'400'000'000 * COIN};
+    constexpr CAmount FEE{COIN};
+    CMutableTransaction tx;
+    tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256{4}), 0});
+    tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256{5}), 0});
+    tx.vout.emplace_back(HALF_MAX_MAZA, anyone_can_spend);
+    tx.vout.emplace_back(HALF_MAX_MAZA - FEE, anyone_can_spend);
+
+    PartiallySignedTransaction psbt{tx};
+    psbt.inputs[0].witness_utxo = CTxOut{HALF_MAX_MAZA, anyone_can_spend};
+    psbt.inputs[1].witness_utxo = CTxOut{HALF_MAX_MAZA, anyone_can_spend};
+
+    const node::PSBTAnalysis analysis{node::AnalyzePSBT(std::move(psbt))};
+    BOOST_CHECK(analysis.error.empty());
+    BOOST_REQUIRE(analysis.fee);
+    BOOST_CHECK_EQUAL(*analysis.fee, FEE);
+    BOOST_REQUIRE_EQUAL(analysis.inputs.size(), 2U);
+    BOOST_CHECK(analysis.inputs[0].has_utxo);
+    BOOST_CHECK(analysis.inputs[1].has_utxo);
+    BOOST_CHECK_EQUAL(tx.vout[0].nValue + tx.vout[1].nValue, MAX_MAZA - FEE);
+    BOOST_CHECK_GT(tx.vout[0].nValue, MAX_MONEY);
+    BOOST_CHECK_GT(tx.vout[1].nValue, MAX_MONEY);
+}
 
 static PSBTProprietary MakeProprietary(uint64_t subtype, uint8_t key_data, uint8_t value)
 {

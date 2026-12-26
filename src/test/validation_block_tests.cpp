@@ -48,6 +48,42 @@ struct MinerTestingSetup : public RegTestingSetup {
 
 BOOST_FIXTURE_TEST_SUITE(validation_block_tests, MinerTestingSetup)
 
+BOOST_AUTO_TEST_CASE(maza_contextual_header_timestamp_reject_reasons)
+{
+    bool ignored_new_block;
+    BlockValidationState ignored_state;
+    const auto genesis{std::make_shared<CBlock>(Params().GenesisBlock())};
+    BOOST_REQUIRE(Assert(m_node.chainman)->ProcessNewBlock(genesis, true, true,
+                                                           &ignored_new_block, &ignored_state));
+
+    const auto make_header = [&](uint32_t timestamp) {
+        auto block{Block(genesis->GetHash())};
+        CBlockHeader header{*block};
+        header.nTime = timestamp;
+        header.nNonce = 0;
+        while (!CheckProofOfWork(header.GetHash(), header.nBits, Params().GetConsensus())) {
+            ++header.nNonce;
+        }
+        return header;
+    };
+
+    const auto& chainman{Assert(m_node.chainman)};
+    const auto* parent{chainman->ActiveChain().Tip()};
+    BOOST_REQUIRE(parent);
+
+    const auto stale_header{make_header(static_cast<uint32_t>(parent->GetMedianTimePast()))};
+    BlockValidationState stale_state;
+    BOOST_CHECK(!chainman->ProcessNewBlockHeaders({{stale_header}}, true, stale_state));
+    BOOST_CHECK_EQUAL(stale_state.GetResult(), BlockValidationResult::BLOCK_INVALID_HEADER);
+    BOOST_CHECK_EQUAL(stale_state.GetRejectReason(), "time-too-old");
+
+    const auto future_header{make_header(static_cast<uint32_t>(GetTime() + 1351))};
+    BlockValidationState future_state;
+    BOOST_CHECK(!chainman->ProcessNewBlockHeaders({{future_header}}, true, future_state));
+    BOOST_CHECK_EQUAL(future_state.GetResult(), BlockValidationResult::BLOCK_TIME_FUTURE);
+    BOOST_CHECK_EQUAL(future_state.GetRejectReason(), "time-too-new");
+}
+
 struct TestSubscriber final : public CValidationInterface {
     uint256 m_expected_tip;
 

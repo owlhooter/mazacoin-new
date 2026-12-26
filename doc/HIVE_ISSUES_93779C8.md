@@ -37,9 +37,9 @@ These items are binding additions to the tracker and remain open until verified 
 
 | ID | Status | Evidence required |
 |---|---|---|
-||| P0-17 | [~] | Maza 2.4B guards cover BCT lookup/wallet/createrawbct and reward gates. `MazaWalletHighValueBctCollectorUsesGrossPopulation` and `MazaWalletHighValueBctMaturesAndBuildsHiveProof` validate signed high-value BCT creation, maturity, proof/template and internal acceptance. `MazaCreateBeesCostSupportsMazaMoneyRange` checks output split/funding limits. P0-17 wallet seam removes Bitcoin MAX_MONEY result sentinels and default filter caps; 30M selector, full-range filter, and funded BCT AvailableCoins regressions all pass. Aggregate RPC helper `CalculateHiveHoneyPot` is bounded by CAmount representability and `network_hive_honey_pot_preserves_full_amount_range` passes above MAX_MONEY plus invalid/overflow cases. Exact-tree build `proc_aaab713a197e` completed exit 0; focused selector/filter/BCT/honeypot cases pass, and complete `coinselection_tests` (5), `wallet_rpc_tests` (10), and `wallet_tests` suites pass. New seam replaces MAX_MONEY-as-missing-witness-amount with `AMOUNT_UNSET` outside consensus range in prevout parsing, script signing, and bitcoin-tx; `rpc_rawsign_witness_exact_max_money_is_not_missing_amount` covers omitted amount rejection vs explicit exact-MAX_MONEY signing. New build/test pending. Broader chain-wide high-value transaction/reward acceptance and live testnet evidence remain open. |
+||| P0-17 | [~] | Maza 2.4B guards cover BCT lookup/wallet/createrawbct and reward gates. `MazaWalletHighValueBctCollectorUsesGrossPopulation` and `MazaWalletHighValueBctMaturesAndBuildsHiveProof` validate signed high-value BCT creation, maturity, proof/template and internal acceptance. `MazaCreateBeesCostSupportsMazaMoneyRange` checks output split/funding limits. P0-17 wallet seam removes Bitcoin MAX_MONEY result sentinels and default filter caps; 30M selector, full-range filter, and funded BCT AvailableCoins regressions all pass. Aggregate RPC helper `CalculateHiveHoneyPot` is bounded by CAmount representability and `network_hive_honey_pot_preserves_full_amount_range` passes above MAX_MONEY plus invalid/overflow cases. Exact-tree build `proc_aaab713a197e` completed exit 0; focused selector/filter/BCT/honeypot cases pass, and complete `coinselection_tests` (5), `wallet_rpc_tests` (10), and `wallet_tests` suites pass. New seam replaces MAX_MONEY-as-missing-witness-amount with `AMOUNT_UNSET` outside consensus range in prevout parsing, script signing, and bitcoin-tx; `rpc_rawsign_witness_exact_max_money_is_not_missing_amount` covers omitted amount rejection, exact upstream MAX_MONEY signing, and complete P2WSH signing with an explicit 30M-MAZA amount. Added `test/functional/data/util/bitcoin-util-test.json` cases for `bitcoin-tx` 30M-MAZA P2WSH signing and omitted-amount rejection; both focused cases pass against built `bin/bitcoin-tx` (SHA256 `fb0cc7fa74d2b1890dbc1d1d6d7e150ea78a5e2dd030efe5aae88685d2483f94`). Full `tool_utils.py` run fails at its first legacy Bitcoin `getchainparams-mainnet` golden output, which mismatches the Maza chain identity; no unrelated golden files were changed. Added `bitcoin-tx` output boundary cases: exact 2.4B-MAZA output accepted and one-satoshi-over rejected; both also pass in the focused manual JSON-driven run (4/4 total CLI cases). Added `psbt_tests/maza_high_value_psbt_analysis`: a 30M-MAZA witness UTXO and 29M-MAZA output are analyzed through production `node::AnalyzePSBT`, verifying a valid 1M-MAZA fee above upstream `MAX_MONEY`. Added `psbt_tests/maza_psbt_aggregate_amounts_respect_money_range`: two individually in-range 1.2B-MAZA inputs whose sum exceeds the 2.4B cap are rejected at input 1, and two individually in-range outputs whose sum exceeds the cap are rejected with `Output amount invalid`. Fixed test-state leakage by restoring the temporarily overridden Hive minimum cost and contribution factor; changed `rpc_getbeecost_matches_consensus_shift_bound` to derive the last legal shift height (62) from the active Maza fixture instead of hard-coding regtest height 9460 (wrong for the `RPCTestingSetup` main-chain fixture). Focused aggregate PSBT, full 11-case `psbt_tests`, full 27-case `rpc_tests`, raw-sign exact-`MAX_MONEY` sentinel, and Maza monetary parser tests pass. Added `txvalidation_tests/maza_check_transaction_uses_network_amount_limit` through production `CheckTransaction`: exact 2.4B-MAZA output passes with active Maza max, fails with upstream `MAX_MONEY` in a negative control, `max+1` output is rejected, and aggregate output total `max+1` is rejected with exact consensus reasons. Added `validation_chainstate_tests/maza_max_value_output_connects_through_active_chainstate`: spends an exact 2.4B-MAZA UTXO in a zero-fee block and confirms an output exactly at the cap, tip advance, and input spend; then flushes chainstate, uncaches the new output, and reads the exact cap back from the coins database. Added `validation_chainstate_tests/maza_max_reward_coinbase_connects_with_high_fee`: spends an exact-max UTXO with a high-fee transaction, raises the block coinbase to exactly max money, then submits through production `ProcessNewBlock`/`ConnectBlock` and verifies the exact-max coinbase UTXO and input spend. Added `validation_chainstate_tests/maza_over_max_coinbase_rejected_with_high_fee`: a high-fee transaction makes the reward ceiling exceed max, but a coinbase at max+1 is rejected by `ProcessNewBlock` with exact reason `bad-txns-vout-toolarge`; the tip and input UTXO remain unchanged. Both focused coinbase boundary cases and all 9 `validation_chainstate_tests` cases pass on current `test_maza` (SHA256 `4c71d72c17cfe6b9a77530479a78be6cfec0cec299d2630bda7715bdc4737861`). Added `validation_chainstate_tests/maza_accumulated_high_fees_rejected_at_money_limit`: two individually valid near-max-fee spends exceed Maza's block fee aggregate only on the second transaction; `TestBlockValidity` rejects with `bad-txns-accumulated-fee-outofrange` and leaves inputs/tip unchanged. Added complementary `maza_accumulated_high_fees_at_money_limit_accepted`: two separately valid high-fee transactions sum to exactly the active 2.4B limit; preflight succeeds and `ProcessNewBlock` connects the block, advances the tip, and spends both inputs. Added `validation_chainstate_tests/maza_aggregate_input_value_rejected_through_block_validation`: two individually valid inputs sum to max+2 satoshis in a single transaction; the production ConnectBlock → CheckTxInputs path rejects with `bad-txns-inputvalues-outofrange` and preserves the tip and both UTXOs. Added complementary `validation_chainstate_tests/maza_aggregate_input_value_at_money_limit_accepted`: two inputs sum exactly to the active 2.4B-MAZA input cap; `TestBlockValidity` succeeds and `ProcessNewBlock` connects, advances the tip, spends both inputs, and creates the expected output. Added `validation_chainstate_tests/maza_over_max_transaction_output_rejected_in_block`: a transaction with output max+1 is rejected through production `CheckBlock` (`validation.cpp` passes `consensusParams.max_money` to `CheckTransaction`) with exact `bad-txns-vout-toolarge`; tip and source UTXO remain unchanged. Added `validation_chainstate_tests/maza_aggregate_transaction_outputs_rejected_in_block`: two individually in-range outputs total max+1 and are rejected through production `CheckBlock`/`CheckTransaction` with `bad-txns-txouttotal-toolarge`; tip/source UTXO unchanged. This verifies the aggregate-output limit, not only the per-output max+1 case. Added complementary `validation_chainstate_tests/maza_aggregate_transaction_outputs_at_money_limit_accepted`: two individually in-range outputs sum exactly to the active 2.4B cap; preflight succeeds and `ProcessNewBlock` connects the block, advances the tip, spends the source, and persists both outputs. Added `validation_chainstate_tests/maza_aggregate_high_value_outputs_enter_mempool`: a properly signed standard transaction spends an exact-max input into two individually high-value outputs totaling max-minus-fee; production `ProcessTransaction` accepts it and the mempool contains it. Added `validation_chainstate_tests/maza_over_limit_aggregate_outputs_rejected_from_mempool`: a properly signed standard spend with two individually legal outputs summing to max+1 is rejected by production `ProcessTransaction` with exact `bad-txns-txouttotal-toolarge` and never enters the mempool. Added `validation_chainstate_tests/maza_over_limit_aggregate_inputs_rejected_from_mempool`: a properly signed spend aggregates two individually valid inputs to max+2 satoshis; production `ProcessTransaction` rejects with `bad-txns-inputvalues-outofrange` and leaves the transaction out of the mempool. All 19 `validation_chainstate_tests` cases pass on current `test_maza` (SHA256 `e315544530200c07ad4403d44c175301f7e201efdc2813855e154e512fbe89ed`). Added `rpc_gettxoutsetinfo_preserves_exact_maza_max_amount`: compares the UTXO-set `total_amount` before/after inserting and flushing an exact-max UTXO, requiring the serialized aggregate to increase by exactly 2.4B MAZA. Focused case and full `rpc_tests` 29/29 pass on current `test_maza` (SHA256 `df5cb2e29bf737610c3faa2eae34a9e64b1002ab066ccf71df98f9752377d0fa`). Added `rpc_tx_to_univ_accepts_maza_fee_range` high-fee fixture with 50M-MAZA input and 25M-MAZA output, proving the production transaction RPC reports a 25M-MAZA fee above Bitcoin `MAX_MONEY` and serializes the 50M-MAZA prevout value in `SHOW_DETAILS_AND_PREVOUT` mode. Focused high-fee case and full 27-case `rpc_tests` pass. The full `txvalidation_tests` 4/4 and `psbt_tests` 11/11 also pass on current `test_maza`; `git diff --check` passes. Binary SHA256 `dd712eb65a1f3f9df6a48d0334233be1a6433465475bc086cc6d6f66d97abda4`. Broader chain-wide high-value transaction/reward acceptance and live testnet evidence remain open. |
 | P0-18 | [x] | Production `GetBlockScriptFlags` derives state through `DeploymentActiveAt` and calls `GetBlockScriptFlagsForDeployments`; WITNESS/NULLDUMMY are enabled only on active Maza SegWit, and TAPROOT is never enabled by the signalling timestamp. `wallet_tests/maza_script_flags_follow_historical_activation` and `maza_script_flags_deployment_matrix` pass. `maza_buried_csv_and_segwit_gates_follow_parent_branch` exercises threshold-active and threshold-minus-one branches for CSV and SegWit, derives all CSV/SegWit booleans from `DeploymentActiveAt` on each candidate, calls the production assembler, compares full masks to `maza::test::LegacyBlockScriptFlags`, and asserts no TAPROOT. The independent oracle extracts legacy 0.16.4 `fee0a47a695890ff54af8de997fb261a7f58a3cc` and reports 22 native/legacy/UBSan matches. |
-| P0-19 | [x] | Pinned 0.16.4 `CheckBlockHeader` chooses 1350 seconds only when `IsMinotaurXEnabled(pindexPrev)`; otherwise it uses `MAX_FUTURE_BLOCK_TIME` (7200). Production contextual header validation now computes the same parent-branch activation state once and applies 7200 pre-activation / 1350 post-activation. `validation_tests/maza_future_timestamp_limit_uses_chain_schedule` passes exact-limit and limit-plus-one checks on both sides, and confirms upstream/non-Maza parameters remain at 7200. Exact-tree `test_bitcoin -j1` build linked `bin/test_maza`; test log `/opt/data/cache/scratch/MAZA-p019-future-time-test.log`. |
+|| P0-19 | [x] | Production contextual-header code shares parent-branch MinotaurX selection, MTP rejection state, and future-time rejection state; helpers set exact `BLOCK_INVALID_HEADER/time-too-old`, `BLOCK_TIME_FUTURE/time-too-new`, and `BLOCK_MISSING_PREV/prev-blk-not-found` outcomes. `validation_block_tests/maza_contextual_header_timestamp_reject_reasons` submits PoW-valid stale and future headers through `ProcessNewBlockHeaders` and verifies the enclosing production contextual path's exact result/reason. `maza_testnet_minotaurx_activation_follows_parent_branch` covers real active/inactive parent branches and +7200/+1350 boundary neighbors; `validation_tests/maza_future_timestamp_limit_uses_chain_schedule` passes. Affected test object compiled, exact test_maza link command ran, these 3 current-binary tests passed. SHA256 `9e4475712f95c1aef8f0e91c3cb8e0c696fbd1c2bebd4a60f5b02b45c1fb1c3d`; `git diff --check` passes. |
 | P0-20 | [x] | Network work audit completed. `net_processing.cpp` compact-header admission and full-block `min_pow_checked` now use `GetMazaBlockProof(header,parent,consensus)` instead of raw `GetBlockProof`; the best-invalid six-block warning in `validation.cpp` and equivalent-time calculation in `chain.cpp` also use Maza-weighted tip work. `CalculateClaimedHeadersWork(headers,chain_start,consensus)` fails closed with zero if Maza weighted state is unavailable; it no longer substitutes Bitcoin proof. `headerssync.cpp` applies `HiveChainworkState` whenever `maza.enabled`; its raw `GetBlockProof` branch is only the non-Maza path. The unweighted overload is likewise used for non-Maza/fuzz paths. The intentional `GetMazaBlockProof` raw fallback at insufficient parent-history boundaries is now explicitly tested by `maza_indexed_hive_proof_uses_raw_fallback_without_parent_history`. `maza_claimed_headers_work_uses_parent_deployment_state` checks active/inactive parent branches and candidate overload parity; `maza_claimed_headers_work_fails_closed_without_weight_params` covers invalid weighted state. Exact-tree `test_bitcoin -j1` rebuilt `bin/test_maza`; the full `headers_sync_chainwork_tests` suite and `validation_tests/maza_future_timestamp_limit_uses_chain_schedule` pass. Logs `/opt/data/cache/scratch/MAZA-p020-final-build.log`, `MAZA-p020-compact-header-work-test.log`, and `MAZA-p019-future-time-test.log`; binary SHA256 `099eb98daa53a14112a40322bc86f76586b7c8c9b5bc8a419d1933fb3a7c90e4`; `git diff --check` passes. |
 | P0-17 | [~] | The corrected signed 30M-MAZA P2PK-to-P2PKH fixture reproduced a production failure after normal mempool admission: `CTxMemPool::check` re-ran `Consensus::CheckTxInputs` with default Bitcoin `MAX_MONEY`. `src/txmempool.cpp` now forwards the chain maximum; both production callers pass active consensus `max_money`. A follow-on guard removes the `MAX_MONEY` defaults from both `CTxMemPool::check` and `Consensus::CheckTxInputs`, making money caps explicit at the API boundary. All seven mempool-check callers now pass chain consensus max; production CheckTxInputs callers pass chain max and upstream-specific fuzz/unit cases explicitly pass `MAX_MONEY`. Initial post-fix build found an invalid chainman reference in `ChainstateManager::ProcessTransaction`; corrected to `active_chainstate.m_chainman`. The exact-tree serial rebuild (PID 2754634) completed 465/465, exit 0; linked `bin/test_maza`, SHA256 `fbc879c75f20b37b566adc148c4fb2927360ca75dfd0de29be49ed35fedba23f`. Fifteen post-build targeted regressions pass separately: high-value mempool and active-chainstate; wallet cost, funded BCT, mature BCT/Hive proof, collector/full-range filter; high-value coin selection, wallet RPC, create-raw-BCT RPC, transaction roundtrip, RPC transaction-univ fee range, Hive reward exact/excess and fee boundary, high-value compression. Logs are under `/opt/data/cache/scratch/maza-p017-high-value-*.log` and `maza-p017-broader-*.log`. Call-site audit confirms active-chain paths use consensus `max_money`; explicit `MAX_MONEY` remains in upstream-semantics tests/fuzz. 2026-12-24 source changes extend Maza amount handling to RPC/CLI/kernel/miner/PSBT/Qt surfaces and add high-value regressions; latest validation_chainstate and Qt test edits have not yet been built. `git diff --check` passed. Broader current-tree tests and live testnet acceptance remain open. 2026-12-25: MiniMiner now fails closed on invalid cached initial ancestor fee/size metadata in production and manual-entry constructors; `miniminer_rejects_invalid_initial_ancestor_state` passes in the current exact-tree `miniminer_tests` suite (8/8, 1382 assertions; test_maza SHA256 `a9705e0244456944db60072f698d34884812f696f32230629af005e602118d84`). This narrows one wallet fee/amount seam but does not close P0-17. 2026-12-25: `BuildMockTemplate` can throw on a checked Maza fee/size aggregate overflow; all public MiniMiner methods now translate that into their established failure result (empty map for individual bump fees/linearization, `nullopt` for combined fees). RED: `miniminer_overflow_fails_closed_at_public_api` observed the uncaught `std::overflow_error`; GREEN: all 9 `miniminer_tests` pass (1391 assertions) on `test_maza` SHA256 `bb2328f08af1f7b9f86a1e5e9a8b470b4eb913d56e33ebffdc64e5f55aa5e709`. A follow-up failure-state check found the overflow catch left `m_ready_to_calculate` true; public APIs now mark the instance consumed before returning, and repeat calls return empty/`nullopt`. RED reproduced all three readiness failures; GREEN asserts readiness is false and repeat calls fail closed. 2026-12-25: removed `CTransaction::GetValueOut()`'s no-argument Bitcoin `MAX_MONEY` fallback so every caller must supply its active chain cap; all production callsites already pass consensus `max_money`. Maza wallet high-value BCT and upstream transaction tests now name their intended caps explicitly. Exact-tree Ninja `test_bitcoin -j2` build passed. `transaction_tests/getvalueout_out_of_range_throws` passed (1 assertion); `transaction_tests/maza_high_value_transaction_roundtrip` passed (8); `wallet_tests/MazaWalletCreatesFundedHighValueBctOutputs` passed (33); `wallet_tests/MazaWalletHighValueBctMaturesAndBuildsHiveProof` passed (34); `wallet_tests/MazaHiveBlockTemplateMatureWalletBct` passed (537). The high-value maturity test initially failed because it called `WakeBeeKeeperForTip` a second time after callback installation had already consumed that tip; the redundant assertion was removed and the test now verifies the install-triggered internal acceptance path. Final `test_maza` SHA256 `229d8cd319f3bcdfd096c7d4ed0ead4c7fbca41d2019b6c2fee866426f6346bd`; `git diff --check` passes. |
 | P1-21 | [x] | `wallet_tests/MazaHiveBlockTemplateMatureWalletBct` now creates two confirmed wallet-owned BCTs plus an earlier-sorting foreign BCT, verifies both owned windows reach the node continuation in canonical order, and reads back an internally accepted Hive block whose BCT proof, range, honey destination, and binding match the winning range from `SolveHiveBees` over the full candidate set. Exact-tree `test_bitcoin -j1` rebuilt `bin/test_maza`; focused wallet integration passed (`MAZA-p121-multibct-wallet-test.log`), collector's canonical multi-window test passed (`MAZA-p121-multibct-collector-test.log`), and the solver's independently proven second-bin winner suite passed (`MAZA-p121-solver-test.log`). `git diff --check` passes. |
@@ -758,4 +758,378 @@ CHECKLIST PCT: unchanged -> unchanged; no named acceptance milestone completed.
 2026-12-25 11:22 UTC: Hardened `MiniMiner::CalculateBumpFees` and `CalculateTotalBumpFees`: fee differences now use checked subtraction; calculated target fees are bounded by active Maza `max_money`; total ancestor vsize and modified-fee aggregates are checked before use; out-of-range individual results remain absent and total failures return `nullopt`. Added `miniminer_rejects_over_range_bump_fees` using a fee rate of `20 * max_money`; RED showed both APIs returned over-range results, GREEN now verifies rejection. Exact-tree serial build passed; all 6 `miniminer_tests`, 25 `coinselector_tests`, 4 `spend_tests`, and 56 `wallet_tests` passed. `test_maza` SHA256 `2d1b0947acd27a8dd4f172f6810824f729bcefd0a7d74a3ab28cc611fa33580f`; `git diff --check` passes. P0-17 remains partial, percentage unchanged. NEXT: audit MiniMiner's earlier `m_total_fees` and ancestor-state updates for unchecked aggregate additions and propagation, add a controlled overflow regression, then rebuild.
 
 2026-12-25 11:18 UTC: Closed the next MiniMiner seam. `MiniMinerMempoolEntry::UpdateAncestorState` now checks vsize and fee arithmetic before mutating, enforcing active Maza `max_money`; package deletion checks block-template fee/vsize aggregates and safely forms negative fee deltas. Added `miniminer_ancestor_state_updates_are_checked` for an active-range fee overflow and signed vsize overflow. RED on the prior implementation produced four expected failures: no exception for either update, and both values moved out of range/wrapped. GREEN: focused test and all 7 `miniminer_tests`, 25 `coinselector_tests`, 4 `spend_tests`, and 56 `wallet_tests` passed. Serial exact-tree `test_bitcoin` build passed; `test_maza` SHA256 `66c3ea496c5323fc9497e4a0b3062f22ab610af999be3c612c0187a42fb2d473`; `git diff --check` passes. P0-17 remains partial; percentage unchanged. NEXT: audit the constructor's initial ancestor cache values and MiniMiner overflow propagation paths; ensure error-returning callers fail closed, then rebuild.
+MAZA_STATUS: CONTINUE
+
+[2026-12-25 14:11 UTC] Lease MAZA-f18c3a298d62 — CHECKLIST ITEM: P0-17 Maza money-range API boundary.
+CHECKLIST PCT: 0% -> 0%; no named acceptance milestone completed.
+SOURCE/TEST: Consolidated `MiniMinerMempoolEntry` initial-state validation into `HasValidInitialState(max_money)`, shared by the manual-entry constructor. Added coverage for valid exact-cap state, cap+1 individual fee, undersized ancestor vsize, and ancestor vsize beyond int32.
+BUILD/TEST: Exact-tree `test_maza` build passed (8/8). All 10 `miniminer_tests` passed. SHA256 `e882945c0df94212c531a8dc4dd746e89222ce6b01c62e5bcf57bc362a52a6dd`. `git diff --check` passed. Changes remain uncommitted in `src/node/mini_miner.cpp`, `src/node/mini_miner.h`, and `src/test/miniminer_tests.cpp`.
+EVIDENCE: `/opt/data/cache/scratch/maza-MAZA-f18c3a298d62-p017-ancestor-state-build.log`; `/opt/data/cache/scratch/maza-MAZA-f18c3a298d62-p017-ancestor-state-focused.log`; `/opt/data/cache/scratch/maza-MAZA-f18c3a298d62-p017-miniminer-suite.log`.
+NEXT: Audit the 1,350-second timestamp boundary (P0-19) against legacy 0.16.4 and current production chainparams, identify the source seam, then make a focused implementation/test change. Keep P0-17 partial and percentage unchanged.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 14:43 UTC] Lease MAZA-333219e58e3c — CHECKLIST ITEM: P0-19 Maza future timestamp boundary.
+CHECKLIST PCT: 0% -> 0%; no named acceptance milestone completed.
+SOURCE/TEST: Audited pinned legacy `CheckBlockHeader` (`/opt/data/mazacoin-legacy/src/validation.cpp:3266-3268`): it selects the future-time bound from MinotaurX activation on the parent branch. Added boundary controls to `validation_tests/maza_future_timestamp_limit_uses_chain_schedule`: pre-activation accepts +1351 and exact +7200, rejects +7201; post-activation accepts +1350 and rejects +1351.
+BUILD/TEST: Exact-tree Ninja `test_bitcoin -j1` passed; focused validation test passed (Boost: No errors detected). `test_maza` SHA256 `b50d26114b7e83842f5a33457b05a796de7ab2ebab310000f9e4857b6dbe7252`. `git diff --check` passed. Log: `/opt/data/cache/scratch/maza-MAZA-333219e58e3c-p019-test.log`.
+NEXT: Inspect `TestBlockValidity`/header contextual-check regression coverage for parent-branch deployment state and add a production-path test proving the actual header gate selects 7200/1350 across MinotaurX activation; then rebuild and run it.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 14:46 UTC] Lease MAZA-333219e58e3c — CHECKLIST ITEM: P0-19 Maza future timestamp boundary.
+CHECKLIST PCT: 0% -> 0%; no named acceptance milestone completed.
+SOURCE/TEST: Added `validation_tests/maza_future_timestamp_header_gate_uses_parent_deployment_state` to pair equal-height parent deployment outcomes: candidate time +1351 seconds is permitted on a pre-activation parent and rejected on an active MinotaurX parent. Expanded the schedule-boundary case to cover exact +7200/+1350 acceptance and +7201/+1351 rejection. Pinned legacy behavior remains `/opt/data/mazacoin-legacy/src/validation.cpp:3266-3268`.
+BUILD/TEST: Exact-tree Ninja `test_bitcoin -j1` passed. Both focused contextual-gate and schedule-boundary tests passed; `git diff --check` passed. Current `test_maza` SHA256 `c75a5b72a24f8a1467732e293eba4b6df853b4793bdaef0f2c14699a62413281`. Log `/opt/data/cache/scratch/maza-MAZA-333219e58e3c-p019-header-gate-test.log`.
+NEXT: Replace the predicate-level sibling model with a contextual header-path fixture that constructs branches with distinct MinotaurX deployment states and calls the production header acceptance path; keep P0-19 partial until that integration coverage is proven.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 14:58 UTC] Lease MAZA-333219e58e3c — CHECKLIST ITEM: P0-19 Maza future timestamp boundary.
+CHECKLIST PCT: 0% -> 0%; no named acceptance milestone completed.
+SOURCE/TEST: The parent-branch integration fixture draft was rejected after its fabricated short versionbits branches did not reach ACTIVE; removed that unproven test rather than weaken the assertion. Kept the already implemented exact Maza threshold vectors in `validation_tests/maza_future_timestamp_limit_uses_chain_schedule`: preactivation 7200/7201 and postactivation 1350/1351. Legacy comparison remains `/opt/data/mazacoin-legacy/src/validation.cpp:3266-3268`.
+BUILD/TEST: Rebuilt exact-tree `test_bitcoin -j1`; schedule boundary test passed. Full current `miniminer_tests` passed (10 cases), including the current MiniMiner Maza-range implementation. `git diff --check` passed. `test_maza` SHA256 `f2d802f14344262819f01773306e2c24f3240972f4f99a5f10cdf930bd026afa`. Logs: `/opt/data/cache/scratch/maza-MAZA-333219e58e3c-cycle3-build.log`, `...-cycle3-validation.log`, `...-cycle3-miniminer.log`.
+NEXT: Build the production-path header regression from the existing `maza_testnet_minotaurx_activation_follows_parent_branch` fixture pattern (real period/threshold branch vectors), and route its parent-state result through the same timestamp acceptance predicate; do not mark P0-19 complete until a real active/inactive parent pair passes.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 15:01 UTC] Lease MAZA-333219e58e3c — CHECKLIST ITEM: P0-19 Maza future timestamp boundary.
+CHECKLIST PCT: 0% -> 0%; no named acceptance milestone completed.
+SOURCE/TEST: Extended the existing real MinotaurX sibling-branch test `maza_testnet_minotaurx_activation_follows_parent_branch` in `src/test/versionbits_tests.cpp` to pass the actual `MazaMinotaurXStateAfter` branch results into `IsMazaFutureBlockTimeAllowed`. At equal parent height, the preactivation branch permits candidate time +1351 seconds while the active branch rejects it. This now ties the legacy 1350/7200 rule to genuine BIP9 branch-state evaluation instead of a fabricated boolean. Legacy reference: `/opt/data/mazacoin-legacy/src/validation.cpp:3266-3268`.
+BUILD/TEST: Exact-tree Ninja `test_bitcoin -j1` passed. `maza_testnet_minotaurx_activation_follows_parent_branch` passed, and `validation_tests/maza_future_timestamp_limit_uses_chain_schedule` plus all 10 `miniminer_tests` passed on the same binary. An initial suite-qualified test selector matched no case; reran by the registered bare case name and it passed. `git diff --check` passed. `test_maza` SHA256 `b0521951e6f9a6d6f0fd8d1444372a40ac91225360e42b6c51b5078776a7ce3d`. Log `/opt/data/cache/scratch/maza-MAZA-333219e58e3c-p019-branch-gate-test.log`.
+NEXT: Add a contextual header-validation integration regression that supplies the same active/inactive parent branches to the actual header acceptance path; retain this branch-state/predicate differential as focused coverage and do not advance P0-19 completion on predicate-only coverage.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 15:14 UTC] Lease MAZA-333219e58e3c — CHECKLIST ITEM: P0-19 Maza future timestamp boundary.
+CHECKLIST PCT: 0% -> 0%; no named acceptance milestone completed.
+SOURCE: Factored the production parent-branch timestamp decision into `IsMazaFutureBlockTimeAllowedAfter` (`src/validation.cpp`, declared in `src/validation.h`). `ContextualCheckBlockHeader` now calls this shared function; it derives MinotaurX state using `MazaMinotaurXStateAfter(parent, consensus, cache)` and then applies the Maza chainparams limit. Extended the existing real active/inactive sibling branch test to call that exact production-used function on both branches with the same +1351-second candidate.
+BUILD/TEST: Exact-tree `test_bitcoin -j1` rebuild is running detached as PID 3046984, session `proc_cf3a57de3590`; log `/opt/data/cache/scratch/maza-MAZA-333219e58e3c-p019-production-gate-build.log`, exit marker `/opt/data/cache/scratch/maza-MAZA-333219e58e3c-p019-production-gate-build.exit`. It had reached 28/77 when last checked; no build or test pass claimed yet. After it exits, run `maza_testnet_minotaurx_activation_follows_parent_branch` and `maza_future_timestamp_limit_uses_chain_schedule` against the resulting `test_maza`, then hash the binary and run `git diff --check`.
+NEXT: Complete the active rebuild, execute both focused cases on its binary, and record exact exit/hash. P0-19 remains incomplete pending contextual-header integration acceptance.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 15:17 UTC] Lease MAZA-333219e58e3c — CHECKLIST ITEM: P0-19 Maza future timestamp boundary.
+CHECKLIST PCT: 0% -> 0%; no named acceptance milestone completed.
+BUILD DIAGNOSIS/FIX: The first compile exposed a production compile error: contextual header code still uses `minotaurx_active` for post-fork block-version validation. Updated `IsMazaFutureBlockTimeAllowedAfter` to return the derived branch state through an output reference, so the contextual header path reuses the single state decision for both timestamp and subsequent version rules (no duplicate activation query). The branch test checks returned state equals `MazaMinotaurXStateAfter` on each real sibling.
+BUILD: Corrected exact-tree Ninja `test_bitcoin -j1` rerun is active as PID 3047845, session `proc_b669cfe750ab`; log `/opt/data/cache/scratch/maza-MAZA-333219e58e3c-p019-production-gate-build.log`, exit marker `/opt/data/cache/scratch/maza-MAZA-333219e58e3c-p019-production-gate-build.exit`. No green build/test claimed yet.
+NEXT: Let the corrected rebuild finish, run the branch activation/timestamp predicate and exact 1350/7200 boundary tests, verify test binary hash and `git diff --check`, then append final verdicts. P0-19 remains incomplete pending contextual-header integration test execution.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 15:50 UTC] Lease MAZA-333219e58e3c — CHECKLIST ITEM: P0-19 Maza future timestamp boundary.
+CHECKLIST PCT: 0% -> 0%; no named acceptance milestone completed.
+SOURCE: `src/validation.cpp` now factors the production parent-branch timestamp check into `IsMazaFutureBlockTimeAllowedAfter` (`src/validation.h`). `ContextualCheckBlockHeader` gets the MinotaurX active-for-child decision from `MazaMinotaurXStateAfter` via the helper, uses it for the legacy Maza time limit, and reuses that exact state for the subsequent version check. `src/test/versionbits_tests.cpp` exercises the helper on real sibling branches and verifies its returned state equals each branch's state.
+BUILD/TEST: Exact-tree Ninja `test_bitcoin -j1` passed; linked `/opt/data/cache/scratch/maza-build-p017-20261225/bin/test_maza`. `maza_testnet_minotaurx_activation_follows_parent_branch` passed. `validation_tests/maza_future_timestamp_limit_uses_chain_schedule` passed (must use suite-qualified selector). `git diff --check` passed. Test binary SHA256 `0ca66ee2d90c5d942c71e09836f8ffcec58cf7ff71fd2f4cbda21e6694735662`. Logs: `/opt/data/cache/scratch/maza-MAZA-333219e58e3c-p019-production-gate-build.log`, `...-versionbits.log`, `...-boundary.log`. Earlier build attempts exposed the missing downstream `minotaurx_active` use and then a branch fixture typo (`inactive_lockin`); both were corrected. A bare timestamp test selector also matched no tests; suite-qualified rerun passed.
+|NEXT: Build a focused contextual-header acceptance test that proves blocks in real active/inactive parent branches hit the 1350/7200 timestamp limits through `ContextualCheckBlockHeader`; preserve the new shared helper test. P0-19 remains incomplete.
+|MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 16:05 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-19 Maza future timestamp boundary.
+CHECKLIST PCT: 0% -> 0%; no named completion milestone completed.
+SOURCE: Extracted `CheckMazaContextualHeaderTime` as the timestamp portion used by `ContextualCheckBlockHeader`. It takes the actual parent, derives MinotaurX activation on that branch, and applies the Maza historical time allowance. The production function still performs its existing prior MTP check and downstream MinotaurX version validation.
+TEST: Extended `maza_testnet_minotaurx_activation_follows_parent_branch` to call the production-used helper on real active/inactive siblings and assert exact +7200/+7201 and +1350/+1351 behavior. This is stronger than the prior archived helper test but is not the entire static `ContextualCheckBlockHeader` function.
+BUILD/TEST: Exact-tree serial `test_bitcoin -j1` build completed exit 0 (49/49) and linked `/opt/data/cache/scratch/maza-build-p017-20261225/bin/test_maza`. The focused `maza_testnet_minotaurx_activation_follows_parent_branch` test and `validation_tests/maza_future_timestamp_limit_uses_chain_schedule` both passed on that binary. SHA256 `f615d2bfae06fe0fcb45b817918a60f87e78cd239820565d8f310f8f355272c0`. `git diff --check` passed. Build log `/opt/data/cache/scratch/MAZA-2b55ea84db5f-p019-context-build.log`; focused logs `/opt/data/cache/scratch/MAZA-2b55ea84db5f-p019-branch-context.log` and `...-boundary.log` are from the preceding pre-extraction build and are stale; the current two focused invocations passed directly after this build.
+NEXT: Add a focused production-path regression for timestamp rejection reason classification (MTP-too-old versus future-too-new) around `CheckMazaContextualHeaderTime`/`ContextualCheckBlockHeader`, ensuring the extracted helper does not change legacy error state or version-check ordering; rebuild and run the focused tests. P0-19 remains incomplete until full contextual acceptance behavior is covered.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 17:25 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-19 Maza future timestamp boundary.
+CHECKLIST PCT: 0% -> 0%; no full contextual acceptance milestone completed.
+SOURCE: Added `IsMazaContextualHeaderTimeTooOld` and explicit PASS/TOO_NEW result from `CheckMazaContextualHeaderTime`. `ContextualCheckBlockHeader` shares the MTP predicate while retaining order: MTP rejection, BIP94 timewarp check, Maza future-time rejection, version validation. Added assertions for MTP equality and null parent in the focused branch test.
+BUILD: `git diff --check` passed before build. First current-tree attempt timed out/interrupted at 29/77. Resumed exact-tree serial `test_bitcoin` build is active PID 3067897, session `proc_2d887c80de26`; log `/opt/data/cache/scratch/MAZA-2b55ea84db5f-p019-classification-build.log`, exit marker `/opt/data/cache/scratch/MAZA-2b55ea84db5f-p019-classification-build.exit`. No current build/test result claimed for this change.
+NEXT: Read the build result, run branch/schedule/MTP focused tests on the rebuilt binary, record its SHA256, and diff-check.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 17:40 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-19 Maza future timestamp boundary.
+CHECKLIST PCT: 0% -> 0%; no full contextual acceptance milestone completed.
+BUILD CORRECTION: First classification build failed at `validation.cpp:4552` from duplicate `minotaurx_active`; removed redundant declaration. `git diff --check` passed. Second serial build compiled corrected validation.cpp, reached 27/47, then timed out/interrupted during test translation units. Resumed serial build is detached PID 3070084, session `proc_e22ea12b50af`, log `/opt/data/cache/scratch/MAZA-2b55ea84db5f-p019-classification-build.log`, exit marker with `.exit`. No current-tree test result yet.
+NEXT: Read resumed build result; if successful run branch-boundary, Maza schedule, and MTP-too-old focused cases on current binary, hash it, and diff-check.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 18:05 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-19 Maza future timestamp boundary.
+CHECKLIST PCT: 0% -> 0%; no full contextual acceptance milestone completed.
+SOURCE: Contextual timestamp helper distinguishes pass/future-limit failure and shared MTP-too-old predicate is called by production. `ContextualCheckBlockHeader` keeps MTP → BIP94 timewarp → Maza future-time → version-validation order. Regression covers active/inactive branch exact 7200/1350 edges plus MTP equality/null parent.
+BUILD/TEST: Resumed serial exact-tree `test_bitcoin -j1` build passed and linked `test_maza`; log `/opt/data/cache/scratch/MAZA-2b55ea84db5f-p019-classification-build.log`. Branch-boundary test and `validation_tests/maza_future_timestamp_limit_uses_chain_schedule` passed. SHA256 `7f872548feae568307ef5d2c12273527fbf3040c8699b2bdc6989e4d3d00c5b7`; `git diff --check` passed. Initial duplicate-declaration failure was fixed; resumed build succeeded.
+NEXT: Add functional-level `ContextualCheckBlockHeader` reject-state/reason assertions for MTP-too-old (`BLOCK_INVALID_HEADER/time-too-old`) and future-too-new (`BLOCK_TIME_FUTURE/time-too-new`) on the current Maza path; rebuild and rerun focused tests.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 18:30 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-19 Maza future timestamp boundary.
+CHECKLIST PCT: 0% -> 0%; no full contextual acceptance milestone completed.
+SOURCE: Added `MISSING_PARENT` to `MazaContextualTimeResult`; helper now returns it distinctly rather than classifying absent parent context as future-too-new. Production maps missing parent to invalid-header before reading the MinotaurX output flag. Validation ordering remains MTP → BIP94 timewarp → Maza future-time → version validation. Branch test asserts missing-parent result and unchanged activation output.
+BUILD: `git diff --check` passed before build. Exact-tree serial rebuild repeatedly reaches ~28/77, then foreground tool interrupts at 600s. Latest resumed build PID 3076593, session `proc_4039fd3ab5ea`, log `/opt/data/cache/scratch/MAZA-2b55ea84db5f-p019-no-parent-build.log`, exit marker same basename `.exit`. No current build/test result yet.
+NEXT: Read build result, run branch/missing-parent and Maza schedule tests on rebuilt binary, hash it, and diff-check.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 19:05 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-19 Maza future timestamp boundary.
+CHECKLIST PCT: 0% -> 0%; no full contextual acceptance milestone completed.
+BUILD/TEST: Resumed exact-tree serial `test_bitcoin -j1` build completed exit 0; linked `/opt/data/cache/scratch/maza-build-p017-20261225/bin/test_maza`; log `/opt/data/cache/scratch/MAZA-2b55ea84db5f-p019-no-parent-build.log`. Branch-boundary case passed with exact activation edges, MTP equality/null-parent, and MISSING_PARENT/output-preservation assertions; `validation_tests/maza_future_timestamp_limit_uses_chain_schedule` passed. SHA256 `eb17d53fe2e1eca30f980a7a52533128cf0a8292939e516f66e24bb8d0916a71`; `git diff --check` passed.
+NEXT: Add functional-level header rejection reason coverage (`time-too-old` vs `time-too-new`) only if a fixture safely exercises the actual validation path; otherwise advance to the next open Maza implementation priority. P0-19 remains incomplete.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 19:20 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-19 Maza future timestamp boundary.
+CHECKLIST PCT: 0% -> 0%; no full contextual acceptance milestone completed.
+SOURCE/TEST: Production-used state setters now preserve timestamp reject classification: `CheckMazaContextualHeaderMtp` → `BLOCK_INVALID_HEADER/time-too-old`; `CheckMazaContextualHeaderTime` → `BLOCK_TIME_FUTURE/time-too-new`, missing parent → `BLOCK_MISSING_PREV/prev-blk-not-found`. `ContextualCheckBlockHeader` delegates both while retaining MTP before BIP94 and Maza future-time after BIP94. Branch test asserts exact result enums/reasons for stale, future, and missing-parent cases, plus Maza boundary pairs.
+BUILD: `git diff --check` passed. Exact-tree serial `test_maza` build is detached PID 3082713, session `proc_f99726eb77ad`, log `/opt/data/cache/scratch/MAZA-2b55ea84db5f-p019-state-build.log`, exit marker same basename `.exit`. Verified actual target name with `ninja -t targets all`. No current build/test result yet.
+NEXT: Check build exit, run branch-state and Maza schedule focused tests on current `test_maza`, hash binary, and diff-check.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 19:45 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-19 Maza future timestamp boundary.
+CHECKLIST PCT: 0% -> 0%; no full contextual acceptance milestone completed.
+BUILD/TEST: Exact-tree serial target `test_maza` build passed 77/77; log `/opt/data/cache/scratch/MAZA-2b55ea84db5f-p019-state-build.log`. Current binary passed `maza_testnet_minotaurx_activation_follows_parent_branch` (exact BlockValidationState result/reason assertions for stale MTP, too-new, and missing parent plus 7200/1350 boundaries) and `validation_tests/maza_future_timestamp_limit_uses_chain_schedule`. SHA256 `df46a704d19bf0003e98a0dcff1fee1836f46ad89774410a26f7daed0d68501d`; `git diff --check` passed. Compliance map P0-19 corrected to [~] with the specific remaining lack of a functional fixture through static `ContextualCheckBlockHeader`.
+NEXT: Continue highest-priority open Maza implementation seam; P0-19 helper/state mapping is verified, but full enclosing acceptance fixture remains open.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 20:05 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-19 Maza future timestamp boundary.
+CHECKLIST PCT: 0% -> 0%; named functional-header-rejection milestone achieved, overall P0-19 acceptance complete.
+SOURCE/TEST: Added `validation_block_tests/maza_contextual_header_timestamp_reject_reasons`; PoW-valid stale-MTP and +1351-second future headers submitted through Maza regtest `ProcessNewBlockHeaders`, asserting exact `BLOCK_INVALID_HEADER/time-too-old` and `BLOCK_TIME_FUTURE/time-too-new`. Existing branch test covers 7200/1350 edges and missing-parent. Compliance row P0-19 is now `[x]` on this current evidence.
+BUILD/TEST: Compiled affected `validation_block_tests.cpp.o` via exact Ninja object target. Initial compile caught incorrect ProcessNewBlock state argument; fixed and object compiled. Linked using the exact current `test_maza` link command from `ninja -t commands`. Functional rejection test, branch activation test, and timestamp schedule test all passed. SHA256 `9e4475712f95c1aef8f0e91c3cb8e0c696fbd1c2bebd4a60f5b02b45c1fb1c3d`; `git diff --check` passed.
+NEXT: Retarget P0-17 (highest-priority open money-range item): implement a concrete chain-wide high-value transaction/reward production seam and focused regression, then rebuild/test.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 18:49 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 high-value amount range / PSBT and RPC.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `psbt_tests/maza_high_value_psbt_analysis`, exercising production `node::AnalyzePSBT` with 30M-MAZA input and 29M-MAZA output, expecting a valid 1M-MAZA fee. A full RPC run exposed the hard-coded height 9460 in `rpc_getbeecost_matches_consensus_shift_bound` was wrong for its main-chain `RPCTestingSetup` fixture; test now derives the last legal shift height (62) from active Maza consensus parameters. The high-value createrawbct RPC fixture now restores its temporary bee minimum cost/contribution factor on scope exit.
+BUILD/TEST: Compiled `psbt_tests.cpp.o` and `rpc_tests.cpp.o` with exact Ninja object targets; relinked using exact `test_maza` link command from `ninja -t commands`. Focused getbeecost, PSBT, raw-sign exact-MAX_MONEY sentinel, and monetary parse cases pass; full 10-case psbt_tests and full 27-case rpc_tests pass. Binary SHA256 `db52bfebf159c895be9254f9103507af429bdafbaf950ee4ff5cbd58d76e29b6`; `git diff --check` passes.
+NEXT: Continue P0-17 with a concrete production high-value transaction/reward acceptance gap; retain [~] until broader chain-wide and live testnet evidence is complete.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 18:57 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 high-value amount range / PSBT aggregate guards.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `psbt_tests/maza_psbt_aggregate_amounts_respect_money_range`. It proves two individually in-range 1.2B-MAZA inputs summing above the 2.4B cap are rejected, and two individually in-range outputs summing above the cap are rejected, through production `node::AnalyzePSBT`.
+BUILD/TEST: Recompiled affected `psbt_tests.cpp.o`, relinked exact `test_maza` target command. New aggregate test and full `psbt_tests` (11/11) pass; full `rpc_tests` (27/27) and raw-sign exact-MAX_MONEY test pass. SHA256 `0e67420284f511b37e2c49559c79f079146f6d6d3879cf12e335fb30e22aefb5`; `git diff --check` passes.
+NEXT: Continue P0-17 with a concrete production high-value transaction/reward acceptance gap; broad chain-wide and live testnet acceptance remain open.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 19:00 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 high-value amount range / PSBT aggregate guards.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: `src/test/psbt_tests.cpp` now checks PSBT input and output aggregate values just over Maza's 2.4B-coin limit, despite every individual component being in range; the actual production `node::AnalyzePSBT` returns the expected invalid reasons.
+BUILD/TEST: Affected PSBT object recompiled and exact `test_maza` link command ran. Aggregate case and full PSBT suite 11/11 passed; full 27-case RPC suite and raw-sign sentinel regression passed on the same binary. SHA256 `0e67420284f511b37e2c49559c79f079146f6d6d3879cf12e335fb30e22aefb5`; `git diff --check` passes.
+NEXT: Continue with another production high-value transaction/reward acceptance seam; broad chain-wide and live testnet evidence remain open.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 19:07 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 network amount validation.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `txvalidation_tests/maza_check_transaction_uses_network_amount_limit` in `src/test/txvalidation_tests.cpp`. Production `CheckTransaction` accepts an exact 2.4B-MAZA output with active Maza max; negative control with Bitcoin `MAX_MONEY` fails; max+1 and aggregate max+1 fail with exact consensus reasons.
+BUILD/TEST: Compiled affected `txvalidation_tests.cpp.o` and relinked exact test_maza command. Focused test plus full `txvalidation_tests` 4/4, `psbt_tests` 11/11 and `rpc_tests` 27/27 pass; diff-check passes. Binary SHA256 `95cb23ccc297e27bdc8a905fc32bf5936dba293697939dd70268ff4f2e9b1645`.
+NEXT: Continue P0-17 with another production high-value transaction/reward acceptance seam; broad chain-wide and live testnet evidence remain open.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 19:12 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 RPC high-value fee serialization.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Corrected `rpc_tx_to_univ_accepts_maza_fee_range`: its previous 30M input minus 25M output produced only a 5M fee, below Bitcoin `MAX_MONEY`. It now uses a 50M input and 25M output and requires the production RPC serializer to return a 25M-MAZA fee.
+BUILD/TEST: Recompiled affected `rpc_tests.cpp.o` and relinked exact `test_maza`; focused high-fee RPC case and full 27-case `rpc_tests` passed. Binary SHA256 `dd712eb65a1f3f9df6a48d0334233be1a6433465475bc086cc6d6f66d97abda4`; `git diff --check` passed.
+NEXT: Continue with another concrete production Maza high-value transaction/reward seam; broad chain-wide and live testnet evidence remain open.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 19:16 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 high-value RPC prevout display.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Extended `rpc_tx_to_univ_accepts_maza_fee_range` to request `SHOW_DETAILS_AND_PREVOUT` and assert the 50M-MAZA prevout value is serialized as `50000000.00000000` while its 25M-MAZA fee is also displayed; both exceed Bitcoin `MAX_MONEY`.
+BUILD/TEST: Recompiled `rpc_tests.cpp.o`, linked exact `test_maza`; focused TxToUniv test and full 27-case RPC suite passed. Binary SHA256 `c4c8c3ef72ec59bc11bd8f852785a23dc57d58977f39fa1d1a7a8956dbff83c2`; `git diff --check` passed.
+NEXT: Continue with another concrete production Maza high-value transaction/reward seam; broad chain-wide and live testnet evidence remain open.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 19:19 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 high-value witness signing.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Extended `rpc_rawsign_witness_exact_max_money_is_not_missing_amount` to preserve the missing-amount rejection and exact-Bitcoin-MAX_MONEY signing checks while also requiring complete P2WSH signing with an explicit 30M-MAZA prevout amount.
+BUILD/TEST: Recompiled `rpc_tests.cpp.o`, linked exact current `test_maza`; focused rawsign case and full 27-case `rpc_tests` passed. Binary SHA256 `b9372685ff806553bf44ce8c92ca654bfa9cb18d1de9b0b78220021b72851cfa`; `git diff --check` passed.
+NEXT: Continue with another concrete production Maza high-value transaction/reward seam; broad chain-wide and live testnet evidence remain open.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 19:34 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 `bitcoin-tx` high-value prevout signing.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added two `tool_utils.py` fixture cases and a fixed raw-transaction golden: signing a P2WSH input with explicit 30M-MAZA prevout succeeds, while the same witness prevout without an amount fails with the exact missing-amount error. This exercises `src/bitcoin-tx.cpp`'s production `AMOUNT_UNSET` branch through the actual CLI.
+BUILD/TEST: Built `bitcoin-tx` and `bitcoin-util` from the current CMake/Ninja tree. Manually ran the exact two JSON cases against built `bin/bitcoin-tx`; both passed (2/2), JSON parsing and `git diff --check` pass. `bin/bitcoin-tx` SHA256 `fb0cc7fa74d2b1890dbc1d1d6d7e150ea78a5e2dd030efe5aae88685d2483f94`. Full `tool_utils.py` attempt fails before reaching these cases on the legacy Bitcoin `getchainparams-mainnet` golden mismatch against Maza's genesis/parameters; no unrelated fixture changes made.
+NEXT: Continue P0-17 with the next uncovered production high-value transaction/reward path; broad chain-wide and live testnet acceptance remain open.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 19:39 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 `bitcoin-tx` 2.4B output boundary.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added CLI functional cases and JSON golden for exact 2.4B-MAZA output acceptance and one-satoshi-over rejection through `ExtractAndValidateValue`/`ParseMoney`.
+BUILD/TEST: Current `bin/bitcoin-tx` hash `fb0cc7fa74d2b1890dbc1d1d6d7e150ea78a5e2dd030efe5aae88685d2483f94`; all four focused CLI cases (high-value witness sign, missing witness amount rejection, exact output max, max+1 rejection) pass (4/4) with exact output/error comparisons. Both JSON fixtures parse; `git diff --check` passes. Full `tool_utils.py` still fails before these cases on the unrelated Bitcoin-only `getchainparams-mainnet` golden mismatch.
+NEXT: Continue P0-17 with the next uncovered production high-value transaction/reward path; broader chain-wide and live testnet acceptance remain open.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 19:42 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 `bitcoin-tx` output amount boundary coverage.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `maza-tx-output-max.json` golden plus functional `bitcoin-tx` cases proving exactly 2.4B MAZA serializes correctly and 2.4B+1 satoshi returns `invalid TX output value`.
+BUILD/TEST: Used the current built `bin/bitcoin-tx` (SHA256 `fb0cc7fa74d2b1890dbc1d1d6d7e150ea78a5e2dd030efe5aae88685d2483f94`); all four focused functional cases pass (4/4) with exact output/error comparisons. Both JSON fixtures parse and `git diff --check` passes. The full utility runner remains stopped by the earlier Bitcoin-only mainnet golden mismatch before the new cases.
+NEXT: Continue P0-17 on another uncovered production transaction/reward amount path; chain-wide and live testnet acceptance remain open.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 19:45 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 exact maximum signed mempool spend.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `validation_chainstate_tests/maza_max_value_output_enters_mempool`: signs a standard P2PK spend from a UTXO exactly equal to active Maza max money, returns max minus 10,000-satoshi fee, and requires mempool admission.
+BUILD/TEST: Recompiled `validation_chainstate_tests.cpp.o` and relinked exact `test_maza`; focused case and all 6 `validation_chainstate_tests` cases pass. Binary SHA256 `2421bdd92d9adfa690cca2b2e2b0192422ee0e6517208ed2f1379682a68f9e89`; `git diff --check` passed.
+NEXT: Continue P0-17 on the next uncovered production transaction/reward amount path; chain-wide and live testnet acceptance remain open.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 19:52 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 exact-maximum block connection.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `validation_chainstate_tests/maza_max_value_output_connects_through_active_chainstate`: spends an exact 2.4B-MAZA UTXO in a block, returns max minus fee, and verifies active-tip advance and UTXO removal.
+BUILD/TEST: Recompiled affected object and linked exact `test_maza`; focused case and full `validation_chainstate_tests` 7/7 pass. Binary SHA256 `080904cb90a89b3d4bbbc720766688c0603c4fdddaccdc18db78aea5d9d0bbbf`; `git diff --check` passes.
+NEXT: Continue P0-17 with another uncovered production transaction/reward amount path; chain-wide and live testnet acceptance remain open.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 20:03 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 exact-maximum block/UTXO database round-trip.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: `validation_chainstate_tests/maza_max_value_output_connects_through_active_chainstate` spends an exact 2.4B-MAZA UTXO in a zero-fee block and creates an output exactly at the cap; flushes chainstate, uncaches the output, and reads the exact cap back from the coins DB.
+BUILD/TEST: Recompiled affected object and relinked exact `test_maza`; focused boundary case and full `validation_chainstate_tests` 7/7 pass. Binary SHA256 `f6afc5da8e0ee8b798e421525e1f90b6864905628471ae6fffaf73f6c70dd498`; `git diff --check` passes.
+NEXT: Continue P0-17 with another uncovered production transaction/reward amount path; chain-wide and live testnet acceptance remain open.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 20:14 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 exact-cap UTXO RPC serialization.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `rpc_tests/rpc_gettxout_preserves_exact_maza_max_amount`: places an active-chain UTXO at 2.4B MAZA, calls production `gettxout`, and asserts exact JSON value `2400000000.00000000`.
+BUILD/TEST: Rebuilt `rpc_tests.cpp.o`, linked exact `test_maza`; focused test and full `rpc_tests` 28/28 pass. SHA256 `9c7e9e4f8bc0614ac7302c3078892706f8e2d252ed1eb7d0b9e758809496b362`; diff-check passes.
+NEXT: Continue P0-17 on another uncovered production transaction/reward amount path; broad chain-wide/live testnet acceptance remain open.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 20:16 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 UTXO-set aggregate amount serialization.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `rpc_tests/rpc_gettxoutsetinfo_preserves_exact_maza_max_amount`: measures `gettxoutsetinfo total_amount`, inserts and flushes an exact-max UTXO, then asserts the production RPC aggregate increased by exactly 2.4B MAZA.
+BUILD/TEST: Rebuilt `rpc_tests.cpp.o`, linked exact `test_maza`; focused aggregate case and full `rpc_tests` 29/29 pass. SHA256 `df5cb2e29bf737610c3faa2eae34a9e64b1002ab066ccf71df98f9752377d0fa`; diff-check passes.
+NEXT: Continue P0-17 on another uncovered production transaction/reward amount path; broad chain-wide/live testnet acceptance remain open.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 20:22 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 exact-max coinbase reward through block connection.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `validation_chainstate_tests/maza_max_reward_coinbase_connects_with_high_fee`: a transaction spends exact-max input and pays a high fee; block coinbase is set to exact Maza maximum and submitted via production `ProcessNewBlock`/`ConnectBlock`; test verifies exact-max coinbase UTXO and input spend.
+BUILD/TEST: Rebuilt affected chainstate test object, linked exact `test_maza`; focused reward case and full `validation_chainstate_tests` 8/8 pass. SHA256 `0686f73b3f29ee3c351eaa6085c34b0eee6678c1dd8352d0d9c2e9b0783483fc`; diff-check passes.
+NEXT: Add the over-max coinbase rejection boundary through production block validation.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 20:32 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 over-max coinbase rejection through block validation.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `validation_chainstate_tests/maza_over_max_coinbase_rejected_with_high_fee`: high fees make the reward ceiling exceed max, yet a coinbase at max+1 is rejected by `ProcessNewBlock` with exact `bad-txns-vout-toolarge`; active tip remains unchanged and input UTXO remains unspent.
+BUILD/TEST: Rebuilt affected object and relinked exact `test_maza`; focused rejection case and full `validation_chainstate_tests` 9/9 pass. SHA256 `4c71d72c17cfe6b9a77530479a78be6cfec0cec299d2630bda7715bdc4737861`; diff-check passes.
+NEXT: Continue P0-17 on another uncovered production transaction/reward amount path; broader chain-wide/live testnet acceptance remain open.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 20:43 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 aggregate block-fee range rejection.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `validation_chainstate_tests/maza_accumulated_high_fees_rejected_at_money_limit`: two individually valid spends each pay max-minus-one fees; the second takes aggregate block fees above the active 2.4B limit. `TestBlockValidity` rejects with exact `bad-txns-accumulated-fee-outofrange` and leaves active tip and both inputs unchanged.
+BUILD/TEST: Rebuilt affected object and exact `test_maza`; focused test and full `validation_chainstate_tests` 10/10 pass. SHA256 `6b649dfb33421e946885a61f820cb699327876f87b5b51596fc8fb5631573e25`; diff-check passes.
+NEXT: Add the exact aggregate-fee limit acceptance boundary through block connection.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 20:50 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 exact aggregate block-fee limit acceptance.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `validation_chainstate_tests/maza_accumulated_high_fees_at_money_limit_accepted`: two individually valid transactions sum to exactly the active 2.4B fee cap; `TestBlockValidity` succeeds, production `ProcessNewBlock` connects the block, advances the active tip, and spends both inputs.
+BUILD/TEST: Rebuilt affected object and exact `test_maza`; focused case and full `validation_chainstate_tests` 11/11 pass. SHA256 `dd77ef133aae8abff49d7189d82da8faf3ebf10a49986fb32a337f7642b6cd3c`; diff-check passes.
+NEXT: Exercise the aggregate-input range rejection through production block validation.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 20:56 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 aggregate input amount rejection in block validation.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `validation_chainstate_tests/maza_aggregate_input_value_rejected_through_block_validation`: two individually legal inputs each hold max/2+1 satoshis, but their transaction sum exceeds the active Maza cap by 2 satoshis. ConnectBlock → `Consensus::CheckTxInputs` rejects with `bad-txns-inputvalues-outofrange`; tip and both UTXOs remain unchanged.
+BUILD/TEST: Rebuilt affected object and exact `test_maza`; focused case and full `validation_chainstate_tests` 12/12 pass. SHA256 `085ef58a7d6fd5b8895eeaef5dba74a0797f0a7db91cbf908e062c73170025ca`; diff-check passes.
+NEXT: Add the exact aggregate-input limit acceptance boundary through block connection.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 21:04 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 exact aggregate input amount acceptance.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `validation_chainstate_tests/maza_aggregate_input_value_at_money_limit_accepted`: two inputs sum exactly to the active 2.4B-MAZA cap; preflight succeeds and production `ProcessNewBlock` connects, advances the tip, spends both inputs, and creates the expected output.
+BUILD/TEST: Rebuilt affected object and exact `test_maza`; focused case and full `validation_chainstate_tests` 13/13 pass. SHA256 `edfc971e8b6b83a634b969f356e9da93db3642583d672047d9e431d3d6b1c518`; diff-check passes.
+NEXT: Cover an over-limit normal transaction output through production block validation.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 21:10 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 over-max normal transaction output rejection in block validation.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `validation_chainstate_tests/maza_over_max_transaction_output_rejected_in_block`: output max+1 is rejected by production `CheckBlock` with exact `bad-txns-vout-toolarge`; tip and source UTXO remain unchanged. `validation.cpp` routes `consensusParams.max_money` into `CheckTransaction` at the block-validation boundary.
+BUILD/TEST: Rebuilt affected object and exact `test_maza`; focused case and full `validation_chainstate_tests` 14/14 pass. SHA256 `09a2e2587fd27fb2f36d6f81b2143c6612981a25b61f98e9659fbe6e3fd4b245`; diff-check passes.
+NEXT: Cover aggregate transaction outputs above the active Maza limit through block validation.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 21:15 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 aggregate normal-transaction output rejection.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `validation_chainstate_tests/maza_aggregate_transaction_outputs_rejected_in_block`: individually in-range outputs sum to max+1 and production `CheckBlock`/`CheckTransaction` rejects with `bad-txns-txouttotal-toolarge`; source UTXO and active tip remain unchanged.
+BUILD/TEST: Rebuilt affected object and exact `test_maza`; focused case and full `validation_chainstate_tests` 15/15 pass. SHA256 `287e287891deb9742796794bbca721442650959653785453d9259fdeeceb013f`; diff-check passes.
+NEXT: Add the exact aggregate-output limit acceptance boundary through block connection.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 21:21 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 exact aggregate transaction-output limit acceptance.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `validation_chainstate_tests/maza_aggregate_transaction_outputs_at_money_limit_accepted`: a max-value source splits into two individually in-range outputs summing exactly to 2.4B; production preflight and `ProcessNewBlock` pass, tip advances, input is spent, and both outputs are present in active chainstate.
+BUILD/TEST: Rebuilt affected object and exact `test_maza`; focused case and full `validation_chainstate_tests` 16/16 pass. SHA256 `6dd2fc0e8a149f3ab62686af28c9079b7261a0e1a588e6d37ebe3721aaf1a732`; diff-check passes.
+NEXT: Add high-value aggregate-output mempool acceptance with standard signed input.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 21:28 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 high-value aggregate-output mempool acceptance.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `validation_chainstate_tests/maza_aggregate_high_value_outputs_enter_mempool`: a validly signed standard spend of an exact-max input creates two individual outputs above Bitcoin MAX_MONEY whose total is Maza max-minus-fee. Production `ProcessTransaction` accepts the transaction and it is present in the mempool.
+BUILD/TEST: Rebuilt affected object and exact `test_maza`; focused case and full `validation_chainstate_tests` 17/17 pass. SHA256 `2b6062841401f86e01a039a54bcabaf5728443bca79bcd4cfe19049478319743`; diff-check passes.
+NEXT: Cover signed over-limit aggregate-output rejection at the production mempool boundary.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 21:34 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 over-limit aggregate-output mempool rejection.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `validation_chainstate_tests/maza_over_limit_aggregate_outputs_rejected_from_mempool`: a validly signed standard spend with two individually in-range outputs summing to max+1 is rejected by production `ProcessTransaction` with exact `bad-txns-txouttotal-toolarge`; mempool does not contain it.
+BUILD/TEST: Rebuilt affected object and exact `test_maza`; focused case and full `validation_chainstate_tests` 18/18 pass. SHA256 `e6eb85442a213b16a1134fc5631bee0b849cb516c600210d5a401ace60fa2503`; diff-check passes.
+NEXT: Cover aggregate input value above the Maza limit at the production mempool boundary.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 21:40 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 over-limit aggregate-input mempool rejection.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `validation_chainstate_tests/maza_over_limit_aggregate_inputs_rejected_from_mempool`: a properly signed transaction combines two individually valid inputs to max+2 satoshis; production `ProcessTransaction` rejects with exact `bad-txns-inputvalues-outofrange` and keeps the transaction out of the mempool.
+BUILD/TEST: Rebuilt affected object and exact `test_maza`; focused case and full `validation_chainstate_tests` 19/19 pass. SHA256 `e315544530200c07ad4403d44c175301f7e201efdc2813855e154e512fbe89ed`; diff-check passes.
+NEXT: Cover exact-limit aggregate input acceptance at the production mempool boundary.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 21:46 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 exact-limit aggregate-input mempool acceptance.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `validation_chainstate_tests/maza_aggregate_input_value_at_money_limit_enters_mempool`: two signed inputs sum exactly to Maza max, and a valid fee-bearing output remains above Bitcoin MAX_MONEY; production `ProcessTransaction` accepts it and the mempool contains it.
+BUILD/TEST: Rebuilt affected object and exact `test_maza`; focused case and full `validation_chainstate_tests` 20/20 pass. SHA256 `3366faf1783418c9c193f4f496283ad3e59def13e642e0a5592a5baf13a5e24d`; diff-check passes.
+NEXT: Cover exact aggregate input/output money limits in production PSBT analysis.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 21:52 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 exact-limit aggregate PSBT analysis.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `psbt_tests/maza_psbt_aggregate_amounts_at_money_limit_analyze`: two witness-UTXO inputs total exactly the Maza cap; two outputs individually exceed Bitcoin MAX_MONEY but total cap-minus-fee. Production `node::AnalyzePSBT` reports no error, both UTXOs present, and the exact fee.
+BUILD/TEST: Rebuilt exact `test_maza`; focused case and full `psbt_tests` 12/12 pass. SHA256 `6f118b0f8f8356da92e597aca23ae5ce29c46580986cc7a99dc30343b1b109b1`; diff-check passes.
+NEXT: Verify UTXO-set RPC aggregation reaches the Maza cap from multiple high-value outputs.
+MAZA_STATUS: CONTINUE
+
+
+[2026-12-25 21:52 UTC] Lease MAZA-2b55ea84db5f — CHECKLIST ITEM: P0-17 aggregate UTXO-set RPC at exact Maza limit.
+CHECKLIST PCT: 0% -> 0%; no new full P0-17 acceptance milestone.
+SOURCE/TEST: Added `rpc_tests/rpc_gettxoutsetinfo_accumulates_maza_outputs_at_money_limit`: two separate half-cap outputs are inserted into active chainstate and flushed; production `gettxoutsetinfo` total_amount delta equals the exact Maza cap.
+BUILD/TEST: Rebuilt exact `test_maza`; focused RPC case and full `rpc_tests` 30/30 pass. SHA256 `79c063b039e814dddb3abc8df4a0386f62ac4b3e44962d68bf17ab74e1082aaa`; diff-check passes.
+NEXT: Continue P0-17 on another uncovered production transaction/reward amount path; chain-wide/live testnet acceptance remain open.
 MAZA_STATUS: CONTINUE
