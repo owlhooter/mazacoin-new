@@ -418,13 +418,13 @@ void TestGUI(interfaces::Node& node, const std::shared_ptr<CWallet>& wallet)
         QTRY_COMPARE(walletModel.getEncryptionStatus(), WalletModel::Locked);
         QTRY_VERIFY(!beekeeper_enabled->isEnabled());
         QVERIFY(walletModel.wallet().isBeeKeeperEnabled());
-        refresh_hive->click();
         QVERIFY(beekeeper_enabled->isChecked());
-        QVERIFY(hive_status->text().contains("locked; unlock the wallet to allow Hive attempts"));
+        QTRY_VERIFY(hive_status->text().contains("locked; unlock the wallet to allow Hive attempts"));
         QVERIFY(walletModel.setWalletLocked(false, SecureString{"maza-qt-test-passphrase"}));
         QTRY_COMPARE(walletModel.getEncryptionStatus(), WalletModel::Unlocked);
         QTRY_VERIFY(beekeeper_enabled->isEnabled());
         QVERIFY(walletModel.wallet().isBeeKeeperEnabled());
+        QTRY_VERIFY(hive_status->text().contains("enabled; attempts wake automatically"));
     }
     refresh_hive->click();
     QVERIFY(beekeeper_enabled->isChecked());
