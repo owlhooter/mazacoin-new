@@ -420,6 +420,46 @@ void TestGUI(interfaces::Node& node, const std::shared_ptr<CWallet>& wallet)
         QVERIFY(walletModel.wallet().isBeeKeeperEnabled());
         QVERIFY(beekeeper_enabled->isChecked());
         QTRY_VERIFY(hive_status->text().contains("locked; unlock the wallet to allow Hive attempts"));
+
+        // Confirming BCT creation while locked must request an unlock, and
+        // cancelling that prompt must not create or commit a wallet transaction.
+        hive_bee_count->setValue(5);
+        const auto wallet_tx_count_before_locked_create{walletModel.wallet().getWalletTxs().size()};
+        bool hive_confirmation_seen{false};
+        bool unlock_prompt_cancelled{false};
+        QTimer cancel_unlock_prompt;
+        cancel_unlock_prompt.setInterval(10);
+        QObject::connect(&cancel_unlock_prompt, &QTimer::timeout, [&] {
+            for (QWidget* widget : QApplication::topLevelWidgets()) {
+                if (!widget->findChild<QLineEdit*>(QStringLiteral("passEdit1"))) continue;
+                auto* button_box{widget->findChild<QDialogButtonBox*>()};
+                if (!button_box) continue;
+                auto* cancel_button{button_box->button(QDialogButtonBox::Cancel)};
+                if (!cancel_button) continue;
+                unlock_prompt_cancelled = true;
+                cancel_button->click();
+                cancel_unlock_prompt.stop();
+                return;
+            }
+        });
+        cancel_unlock_prompt.start();
+        QTimer::singleShot(0, [&] {
+            for (QWidget* widget : QApplication::topLevelWidgets()) {
+                auto* dialog = qobject_cast<QMessageBox*>(widget);
+                if (!dialog || !dialog->text().contains("5 bees")) continue;
+                hive_confirmation_seen = true;
+                if (auto* yes_button = dialog->button(QMessageBox::Yes)) yes_button->click();
+                return;
+            }
+        });
+        create_hive_bct->click();
+        cancel_unlock_prompt.stop();
+        QVERIFY(hive_confirmation_seen);
+        QVERIFY(unlock_prompt_cancelled);
+        QCOMPARE(walletModel.getEncryptionStatus(), WalletModel::Locked);
+        QCOMPARE(walletModel.wallet().getWalletTxs().size(), wallet_tx_count_before_locked_create);
+        QTRY_VERIFY(hive_status->text().contains("locked; unlock the wallet to allow Hive attempts"));
+
         QVERIFY(walletModel.setWalletLocked(false, SecureString{"maza-qt-test-passphrase"}));
         QTRY_COMPARE(walletModel.getEncryptionStatus(), WalletModel::Unlocked);
         QTRY_VERIFY(beekeeper_enabled->isEnabled());
