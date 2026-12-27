@@ -523,22 +523,49 @@ void TestGUI(interfaces::Node& node, const std::shared_ptr<CWallet>& wallet)
     QVERIFY(!hive_status->text().isEmpty());
     QCOMPARE(walletModel.wallet().getWalletTxs().size(), wallet_tx_count);
 
-    // A funded affirmative submission must reach createHiveBct and commit one
-    // wallet-owned BCT transaction from the GUI action.
+    // A funded request from a locked wallet must unlock in the UI, then reach
+    // createHiveBct and commit one wallet-owned BCT transaction.
+    QVERIFY(walletModel.setWalletLocked(true));
+    QTRY_COMPARE(walletModel.getEncryptionStatus(), WalletModel::Locked);
+    QTRY_VERIFY(!beekeeper_enabled->isEnabled());
+    QTRY_VERIFY(hive_status->text().contains("locked; unlock the wallet to allow Hive attempts"));
     hive_bee_count->setValue(8);
+    hive_contribution->setChecked(true);
     QString funded_confirmation_text;
     const auto wallet_tx_count_before_funded_create{walletModel.wallet().getWalletTxs().size()};
+    bool unlock_prompt_accepted{false};
+    QTimer accept_unlock_prompt;
+    accept_unlock_prompt.setInterval(10);
+    QObject::connect(&accept_unlock_prompt, &QTimer::timeout, [&] {
+        for (QWidget* widget : QApplication::topLevelWidgets()) {
+            auto* passphrase_edit{widget->findChild<QLineEdit*>(QStringLiteral("passEdit1"))};
+            auto* button_box{widget->findChild<QDialogButtonBox*>()};
+            if (!passphrase_edit || !button_box) continue;
+            passphrase_edit->setText(QStringLiteral("maza-qt-test-passphrase"));
+            auto* ok_button{button_box->button(QDialogButtonBox::Ok)};
+            if (!ok_button || !ok_button->isEnabled()) continue;
+            unlock_prompt_accepted = true;
+            ok_button->click();
+            accept_unlock_prompt.stop();
+            return;
+        }
+    });
+    accept_unlock_prompt.start();
     QTimer::singleShot(0, [&funded_confirmation_text] {
         for (QWidget* widget : QApplication::topLevelWidgets()) {
             auto* dialog = qobject_cast<QMessageBox*>(widget);
-            if (!dialog) continue;
+            if (!dialog || !dialog->text().contains("8 bees")) continue;
             funded_confirmation_text = dialog->text();
             if (auto* yes_button = dialog->button(QMessageBox::Yes)) yes_button->click();
+            return;
         }
     });
     create_hive_bct->click();
+    accept_unlock_prompt.stop();
     QVERIFY(funded_confirmation_text.contains("8 bees"));
     QVERIFY(funded_confirmation_text.contains("with"));
+    QVERIFY(unlock_prompt_accepted);
+    QCOMPARE(walletModel.getEncryptionStatus(), WalletModel::Unlocked);
     QCOMPARE(walletModel.wallet().getWalletTxs().size(), wallet_tx_count_before_funded_create + 1);
     QVERIFY(hive_status->text().contains("Wallet Hive BCTs: 1 total, 1 immature"));
 }
