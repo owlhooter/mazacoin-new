@@ -675,11 +675,6 @@ bool CWallet::ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase,
 {
     bool fWasLocked = IsLocked();
 
-    // Do not leave wallet-owned Hive work enabled across a key-locking
-    // transition. Disable before taking cs_wallet: an in-flight BeeKeeper
-    // callback may need that lock while SetBeeKeeperEnabled drains it.
-    if (IsBeeKeeperEnabled()) SetBeeKeeperEnabled(false);
-
     {
         LOCK2(m_relock_mutex, cs_wallet);
         Lock();
@@ -886,10 +881,6 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
 
     if (HasEncryptionKeys())
         return false;
-
-    // Encryption locks the wallet before returning. Stop BeeKeeper before
-    // entering the wallet critical section so an active callback can drain.
-    if (IsBeeKeeperEnabled()) SetBeeKeeperEnabled(false);
 
     CKeyingMaterial plain_master_key;
 
@@ -3787,11 +3778,6 @@ bool CWallet::Lock()
 {
     if (!HasEncryptionKeys())
         return false;
-
-    // A locked wallet cannot sign a Hive proof. Disable wallet-owned solving
-    // before acquiring cs_wallet so any active attempt can finish or cancel
-    // without deadlocking on the wallet lock.
-    if (IsBeeKeeperEnabled()) SetBeeKeeperEnabled(false);
 
     {
         LOCK2(m_relock_mutex, cs_wallet);
