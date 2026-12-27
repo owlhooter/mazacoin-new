@@ -41,6 +41,49 @@ BOOST_AUTO_TEST_CASE(ensure_unique_wallet_name)
     BOOST_CHECK_THROW(TestWalletName("/wallet/foobar", "foo"), UniValue);
 }
 
+BOOST_AUTO_TEST_CASE(balance_change_checked_add_is_failure_atomic)
+{
+    CAmount positive{std::numeric_limits<CAmount>::max() - 1};
+    BOOST_CHECK(wallet::AddBalanceChange(positive, 1));
+    BOOST_CHECK_EQUAL(positive, std::numeric_limits<CAmount>::max());
+    BOOST_CHECK(!wallet::AddBalanceChange(positive, 1));
+    BOOST_CHECK_EQUAL(positive, std::numeric_limits<CAmount>::max());
+
+    CAmount negative{std::numeric_limits<CAmount>::min() + 1};
+    BOOST_CHECK(wallet::AddBalanceChange(negative, -1));
+    BOOST_CHECK_EQUAL(negative, std::numeric_limits<CAmount>::min());
+    BOOST_CHECK(!wallet::AddBalanceChange(negative, -1));
+    BOOST_CHECK_EQUAL(negative, std::numeric_limits<CAmount>::min());
+}
+
+BOOST_AUTO_TEST_CASE(wallet_output_credit_uses_active_money_range)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    CAmount change{-COIN};
+    BOOST_CHECK(wallet::AddWalletOutputCredit(change, COIN));
+    BOOST_CHECK_EQUAL(change, 0);
+    BOOST_CHECK(!wallet::AddWalletOutputCredit(change, -1));
+    BOOST_CHECK_EQUAL(change, 0);
+    BOOST_CHECK(!wallet::AddWalletOutputCredit(change, max_money + 1));
+    BOOST_CHECK_EQUAL(change, 0);
+    BOOST_CHECK(wallet::AddWalletOutputCredit(change, max_money));
+    BOOST_CHECK_EQUAL(change, max_money);
+}
+
+BOOST_AUTO_TEST_CASE(gettransaction_amount_and_fee_use_checked_balance_deltas)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    CAmount net{max_money};
+    BOOST_CHECK(wallet::AddBalanceChange(net, -max_money));
+    BOOST_CHECK_EQUAL(net, 0);
+
+    CAmount fee{0};
+    BOOST_CHECK(wallet::AddBalanceChange(fee, -max_money)); // Preserve legacy negative-fee cases.
+    CAmount amount{net};
+    BOOST_CHECK(wallet::AddBalanceChange(amount, -fee));
+    BOOST_CHECK_EQUAL(amount, max_money);
+}
+
 BOOST_AUTO_TEST_CASE(createbees_cost_preserves_legacy_gross_bee_cost)
 {
     Consensus::Params::Maza::HiveGate hive;
@@ -262,6 +305,13 @@ BOOST_AUTO_TEST_CASE(createbees_legacy_age_boundaries)
     BOOST_CHECK(expired.status == HiveBctAgeStatus::EXPIRED);
     BOOST_CHECK_EQUAL(expired.blocks_left, 0);
 
+    const auto zero_lifespan_boundary{CalculateHiveBctAge(1, 1, 0)};
+    BOOST_CHECK(zero_lifespan_boundary.status == HiveBctAgeStatus::IMMATURE);
+    BOOST_CHECK_EQUAL(zero_lifespan_boundary.blocks_left, 1);
+    const auto zero_lifespan_expired{CalculateHiveBctAge(2, 1, 0)};
+    BOOST_CHECK(zero_lifespan_expired.status == HiveBctAgeStatus::EXPIRED);
+    BOOST_CHECK_EQUAL(zero_lifespan_expired.blocks_left, 0);
+
     const auto mainnet_at_threshold{CalculateHiveBctAge(720, 720, 10080)};
     BOOST_CHECK(mainnet_at_threshold.status == HiveBctAgeStatus::IMMATURE);
     BOOST_CHECK_EQUAL(mainnet_at_threshold.blocks_left, 10081);
@@ -372,6 +422,111 @@ BOOST_AUTO_TEST_CASE(add_amount_in_money_range_uses_active_consensus_limit)
     CAmount invalid_total{0};
     BOOST_CHECK(!AddAmountInMoneyRange(invalid_total, -1));
     BOOST_CHECK_EQUAL(invalid_total, 0);
+
+    CAmount negative_total{-1};
+    BOOST_CHECK(!AddAmountInMoneyRange(negative_total, 1));
+    BOOST_CHECK_EQUAL(negative_total, -1);
+    CAmount over_range_total{max_money + 1};
+    BOOST_CHECK(!AddAmountInMoneyRange(over_range_total, 0));
+    BOOST_CHECK_EQUAL(over_range_total, max_money + 1);
+}
+
+BOOST_AUTO_TEST_CASE(simulated_transaction_output_total_uses_active_money_range)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    CAmount output_total{0};
+    BOOST_CHECK(AddAmountInMoneyRange(output_total, max_money));
+    BOOST_CHECK_EQUAL(output_total, max_money);
+    BOOST_CHECK(!AddAmountInMoneyRange(output_total, 1));
+    BOOST_CHECK_EQUAL(output_total, max_money);
+
+    CAmount output_total_with_invalid_value{0};
+    BOOST_CHECK(AddAmountInMoneyRange(output_total_with_invalid_value, max_money - 1));
+    BOOST_CHECK(!AddAmountInMoneyRange(output_total_with_invalid_value, 2));
+    BOOST_CHECK_EQUAL(output_total_with_invalid_value, max_money - 1);
+}
+
+BOOST_AUTO_TEST_CASE(simulated_transaction_input_total_uses_active_money_range)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    CAmount input_total{0};
+    BOOST_CHECK(AddAmountInMoneyRange(input_total, max_money - 1));
+    BOOST_CHECK(!AddAmountInMoneyRange(input_total, 2));
+    BOOST_CHECK_EQUAL(input_total, max_money - 1);
+}
+
+BOOST_AUTO_TEST_CASE(simulated_transaction_input_tracks_raw_value_separately_from_wallet_debit)
+{
+    CAmount input_total{0};
+    CAmount balance_change{0};
+    BOOST_CHECK(wallet::AddSimulatedTransactionInput(input_total, balance_change, 2 * COIN, 0));
+    BOOST_CHECK_EQUAL(input_total, 2 * COIN);
+    BOOST_CHECK_EQUAL(balance_change, 0);
+
+    const CAmount original_input_total{input_total};
+    const CAmount original_balance_change{balance_change};
+    BOOST_CHECK(!wallet::AddSimulatedTransactionInput(input_total, balance_change,
+                                                      Params().GetConsensus().max_money + 1, 0));
+    BOOST_CHECK_EQUAL(input_total, original_input_total);
+    BOOST_CHECK_EQUAL(balance_change, original_balance_change);
+}
+
+BOOST_AUTO_TEST_CASE(add_hive_population_count_checks_integer_bounds)
+{
+    int total{std::numeric_limits<int>::max() - 2};
+    BOOST_CHECK(AddHivePopulationCount(total, 2));
+    BOOST_CHECK_EQUAL(total, std::numeric_limits<int>::max());
+    BOOST_CHECK(!AddHivePopulationCount(total, 1));
+    BOOST_CHECK_EQUAL(total, std::numeric_limits<int>::max());
+
+    int invalid{-1};
+    BOOST_CHECK(!AddHivePopulationCount(invalid, 1));
+    BOOST_CHECK_EQUAL(invalid, -1);
+    BOOST_CHECK(!AddHivePopulationCount(total, -1));
+    BOOST_CHECK_EQUAL(total, std::numeric_limits<int>::max());
+}
+
+BOOST_AUTO_TEST_CASE(getbctinfo_reward_totals_use_active_money_range)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    CAmount one_block_reward{0};
+    BOOST_CHECK(AddAmountInMoneyRange(one_block_reward, max_money / 2));
+    BOOST_CHECK(AddAmountInMoneyRange(one_block_reward, max_money - max_money / 2));
+    BOOST_CHECK_EQUAL(one_block_reward, max_money);
+    BOOST_CHECK(!AddAmountInMoneyRange(one_block_reward, 1));
+    BOOST_CHECK_EQUAL(one_block_reward, max_money);
+
+    CAmount lifetime_rewards{max_money - one_block_reward};
+    BOOST_CHECK(AddAmountInMoneyRange(lifetime_rewards, one_block_reward));
+    BOOST_CHECK_EQUAL(lifetime_rewards, max_money);
+    BOOST_CHECK(!AddAmountInMoneyRange(lifetime_rewards, 1));
+    BOOST_CHECK_EQUAL(lifetime_rewards, max_money);
+}
+
+BOOST_AUTO_TEST_CASE(getbctinfo_gross_bct_value_uses_active_money_range)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    CAmount gross{max_money - 1};
+    BOOST_CHECK(AddAmountInMoneyRange(gross, 1));
+    BOOST_CHECK_EQUAL(gross, max_money);
+    BOOST_CHECK(!AddAmountInMoneyRange(gross, 1));
+    BOOST_CHECK_EQUAL(gross, max_money);
+}
+
+BOOST_AUTO_TEST_CASE(getbctinfo_infers_exact_hive_bee_count)
+{
+    int bee_count{0};
+    BOOST_CHECK(wallet::InferHiveBeeCount(420, 42, bee_count));
+    BOOST_CHECK_EQUAL(bee_count, 10);
+    BOOST_CHECK(wallet::InferHiveBeeCount(42'000'042, 42, bee_count));
+    BOOST_CHECK_EQUAL(bee_count, 1'000'001);
+
+    BOOST_CHECK(!wallet::InferHiveBeeCount(421, 42, bee_count));
+    BOOST_CHECK_EQUAL(bee_count, 1'000'001);
+    BOOST_CHECK(!wallet::InferHiveBeeCount(0, 42, bee_count));
+    BOOST_CHECK(!wallet::InferHiveBeeCount(42, 0, bee_count));
+    BOOST_CHECK(!wallet::InferHiveBeeCount(CAmount{std::numeric_limits<int>::max()} + 1, 1, bee_count));
+    BOOST_CHECK_EQUAL(bee_count, 1'000'001);
 }
 
 BOOST_AUTO_TEST_CASE(sendall_fee_boundary_uses_active_money_range)
@@ -391,6 +546,11 @@ BOOST_AUTO_TEST_CASE(sendall_fee_boundary_uses_active_money_range)
     BOOST_CHECK_EQUAL(effective, 0);
     BOOST_CHECK(!CalculateSendAllEffectiveValue(max_money, max_money, 1, effective));
     BOOST_CHECK_EQUAL(effective, 0);
+    CAmount unchanged{77};
+    BOOST_CHECK(!CalculateSendAllEffectiveValue(max_money, -1, 0, unchanged));
+    BOOST_CHECK_EQUAL(unchanged, 77);
+    BOOST_CHECK(!CalculateSendAllEffectiveValue(max_money, 0, -1, unchanged));
+    BOOST_CHECK_EQUAL(unchanged, 77);
 }
 
 BOOST_AUTO_TEST_CASE(sendall_remainder_shares_sum_to_active_money_cap)
@@ -418,6 +578,11 @@ BOOST_AUTO_TEST_CASE(sendall_remainder_shares_sum_to_active_money_cap)
     BOOST_CHECK(!CalculateSendAllRemainderShare(max_money, 0, 0, unchanged));
     BOOST_CHECK_EQUAL(unchanged, 17);
     BOOST_CHECK(!CalculateSendAllRemainderShare(max_money, 3, 3, unchanged));
+    BOOST_CHECK_EQUAL(unchanged, 17);
+    // The RPC accepts a size_t count, but the helper divides in CAmount.
+    // Reject counts that cannot be represented as an in-range Maza amount
+    // before narrowing; the caller's output must remain unchanged.
+    BOOST_CHECK(!CalculateSendAllRemainderShare(max_money, std::numeric_limits<size_t>::max(), 0, unchanged));
     BOOST_CHECK_EQUAL(unchanged, 17);
     BOOST_CHECK(!CalculateSendAllRemainderShare(max_money + 1, 3, 0, unchanged));
     BOOST_CHECK_EQUAL(unchanged, 17);

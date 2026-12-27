@@ -8,10 +8,12 @@
 #include <common/url.h>
 #include <rpc/util.h>
 #include <util/any.h>
+#include <util/overflow.h>
 #include <util/translation.h>
 #include <wallet/context.h>
 #include <wallet/wallet.h>
 
+#include <limits>
 #include <optional>
 #include <string_view>
 #include <univalue.h>
@@ -25,6 +27,51 @@ bool AddAmountInMoneyRange(CAmount& total, CAmount amount)
     const CAmount max_money{Params().GetConsensus().max_money};
     if (total < 0 || amount < 0 || total > max_money || amount > max_money - total) return false;
     total += amount;
+    return true;
+}
+
+bool AddHivePopulationCount(int& total, int increment)
+{
+    if (total < 0 || increment < 0 || total > std::numeric_limits<int>::max() - increment) return false;
+    total += increment;
+    return true;
+}
+
+bool AddBalanceChange(CAmount& total, CAmount delta)
+{
+    const auto updated{CheckedAdd(total, delta)};
+    if (!updated) return false;
+    total = *updated;
+    return true;
+}
+
+bool AddWalletOutputCredit(CAmount& total, CAmount credit)
+{
+    if (credit < 0 || credit > Params().GetConsensus().max_money) return false;
+    return AddBalanceChange(total, credit);
+}
+
+bool AddSimulatedTransactionInput(CAmount& total_input_value, CAmount& balance_change,
+                                  CAmount input_value, CAmount wallet_debit)
+{
+    CAmount updated_input_value{total_input_value};
+    CAmount updated_balance_change{balance_change};
+    if (!AddAmountInMoneyRange(updated_input_value, input_value) ||
+        wallet_debit < 0 || wallet_debit > Params().GetConsensus().max_money ||
+        !AddBalanceChange(updated_balance_change, -wallet_debit)) {
+        return false;
+    }
+    total_input_value = updated_input_value;
+    balance_change = updated_balance_change;
+    return true;
+}
+
+bool InferHiveBeeCount(CAmount gross, CAmount cost_per_bee, int& bee_count)
+{
+    if (gross <= 0 || cost_per_bee <= 0 || gross % cost_per_bee != 0) return false;
+    const CAmount count{gross / cost_per_bee};
+    if (count > std::numeric_limits<int>::max()) return false;
+    bee_count = static_cast<int>(count);
     return true;
 }
 

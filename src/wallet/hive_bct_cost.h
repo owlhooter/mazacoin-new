@@ -35,7 +35,7 @@ struct HiveBctAge {
 inline HiveBctAge CalculateHiveBctAge(int depth, int gestation, int lifespan)
 {
     const int64_t lifetime{static_cast<int64_t>(gestation) + lifespan};
-    const bool expired{lifespan > 0 && static_cast<int64_t>(depth) > lifetime};
+    const bool expired{static_cast<int64_t>(depth) > lifetime};
     const auto status{expired ? HiveBctAgeStatus::EXPIRED :
                       depth > gestation ? HiveBctAgeStatus::MATURE : HiveBctAgeStatus::IMMATURE};
     return {status, std::max<int64_t>(0, lifetime - depth + 1)};

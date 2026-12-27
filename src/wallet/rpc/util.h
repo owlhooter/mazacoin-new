@@ -57,6 +57,17 @@ void HandleWalletError(const std::shared_ptr<CWallet>& wallet, DatabaseStatus& s
 void AppendLastProcessedBlock(UniValue& entry, const CWallet& wallet) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
 //! Add a nonnegative amount without exceeding the active network's money range.
 bool AddAmountInMoneyRange(CAmount& total, CAmount amount);
+//! Add a nonnegative Hive population count without overflowing int.
+bool AddHivePopulationCount(int& total, int increment);
+//! Add a signed balance delta without overflowing CAmount; failure leaves total unchanged.
+bool AddBalanceChange(CAmount& total, CAmount delta);
+//! Add an owned wallet output to a signed balance change after validating its amount.
+bool AddWalletOutputCredit(CAmount& total, CAmount credit);
+//! Apply a simulated transaction input's raw value and its distinct wallet debit atomically.
+bool AddSimulatedTransactionInput(CAmount& total_input_value, CAmount& balance_change,
+                                 CAmount input_value, CAmount wallet_debit);
+//! Infer an exact Hive bee count from a gross BCT cost and per-bee cost.
+bool InferHiveBeeCount(CAmount gross, CAmount cost_per_bee, int& bee_count);
 //! Compute a send-all amount after fees, saturating at zero when fees consume the input.
 bool CalculateSendAllEffectiveValue(CAmount input, CAmount size_fee, CAmount bump_fee, CAmount& effective_value);
 //! Split a send-all remainder among unassigned destinations without exceeding the active money range.

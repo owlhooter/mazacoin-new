@@ -36,9 +36,9 @@ bool CheckTransaction(const CTransaction& tx, TxValidationState& state, CAmount 
             return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-vout-negative");
         if (txout.nValue > max_money)
             return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-vout-toolarge");
-        nValueOut += txout.nValue;
-        if (nValueOut < 0 || nValueOut > max_money)
+        if (txout.nValue > max_money - nValueOut)
             return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-txouttotal-toolarge");
+        nValueOut += txout.nValue;
     }
 
     // Check for duplicate inputs (see CVE-2018-17144)

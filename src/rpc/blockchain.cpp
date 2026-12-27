@@ -14,6 +14,7 @@
 #include <coins.h>
 #include <common/args.h>
 #include <consensus/amount.h>
+#include <consensus/maza_amount.h>
 #include <consensus/consensus.h>
 #include <consensus/params.h>
 #include <consensus/validation.h>
@@ -2119,7 +2120,11 @@ static RPCMethod getblockstats()
         CAmount tx_total_out = 0;
         if (loop_outputs) {
             for (const CTxOut& out : tx->vout) {
-                tx_total_out += out.nValue;
+                const auto updated_tx_total_out{maza::MazaAmountAdd(tx_total_out, out.nValue)};
+                if (!updated_tx_total_out) {
+                    throw JSONRPCError(RPC_MISC_ERROR, "Block transaction output total exceeds the active network money range");
+                }
+                tx_total_out = *updated_tx_total_out;
 
                 uint64_t out_size{GetSerializeSize(out) + PER_UTXO_OVERHEAD};
                 utxo_size_inc += out_size;
@@ -2140,7 +2145,11 @@ static RPCMethod getblockstats()
         }
 
         inputs += tx->vin.size(); // Don't count coinbase's fake input
-        total_out += tx_total_out; // Don't count coinbase reward
+        const auto updated_total_out{maza::CheckedCAmountAdd(total_out, tx_total_out)};
+        if (!updated_total_out) {
+            throw JSONRPCError(RPC_MISC_ERROR, "Block total output volume exceeds the representable amount range");
+        }
+        total_out = *updated_total_out; // Don't count coinbase reward
 
         int64_t tx_size = 0;
         if (do_calculate_size) {
@@ -2172,21 +2181,30 @@ static RPCMethod getblockstats()
             for (const Coin& coin: txundo.vprevout) {
                 const CTxOut& prevoutput = coin.out;
 
-                tx_total_in += prevoutput.nValue;
+                const auto updated_tx_total_in{maza::MazaAmountAdd(tx_total_in, prevoutput.nValue)};
+                if (!updated_tx_total_in) {
+                    throw JSONRPCError(RPC_MISC_ERROR, "Block transaction input total exceeds the active network money range");
+                }
+                tx_total_in = *updated_tx_total_in;
                 uint64_t prevout_size{GetSerializeSize(prevoutput) + PER_UTXO_OVERHEAD};
                 utxo_size_inc -= prevout_size;
                 utxo_size_inc_actual -= prevout_size;
             }
 
             CAmount txfee = tx_total_in - tx_total_out;
-            const CAmount max_money{chainman.GetParams().GetConsensus().max_money};
-            CHECK_NONFATAL(txfee >= 0 && txfee <= max_money);
+            if (!maza::MazaMoneyRange(txfee)) {
+                throw JSONRPCError(RPC_MISC_ERROR, "Block transaction fee is outside the active network money range");
+            }
             if (do_medianfee) {
                 fee_array.push_back(txfee);
             }
             maxfee = std::max(maxfee, txfee);
             minfee = std::min(minfee, txfee);
-            totalfee += txfee;
+            const auto updated_total_fee{maza::MazaAmountAdd(totalfee, txfee)};
+            if (!updated_total_fee) {
+                throw JSONRPCError(RPC_MISC_ERROR, "Block total fees exceed the active network money range");
+            }
+            totalfee = *updated_total_fee;
 
             // New feerate uses satoshis per virtual byte instead of per serialized byte
             CAmount feerate = weight ? (txfee * WITNESS_SCALE_FACTOR) / weight : 0;

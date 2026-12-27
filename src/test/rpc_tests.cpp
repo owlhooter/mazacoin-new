@@ -503,6 +503,37 @@ BOOST_AUTO_TEST_CASE(rpc_tx_to_univ_accepts_maza_fee_range)
     BOOST_CHECK_EQUAL(result["vin"][0]["prevout"]["value"].write(), "50000000.00000000");
 }
 
+BOOST_AUTO_TEST_CASE(rpc_tx_to_univ_rejects_input_total_above_maza_range)
+{
+    CMutableTransaction mutable_tx;
+    mutable_tx.vin.emplace_back();
+    mutable_tx.vin.emplace_back();
+    mutable_tx.vout.emplace_back(COIN, CScript{});
+    const CTransaction tx{mutable_tx};
+
+    CTxUndo undo;
+    undo.vprevout.emplace_back(CTxOut{1'300'000'000 * COIN, CScript{}}, 1, false);
+    undo.vprevout.emplace_back(CTxOut{1'300'000'000 * COIN, CScript{}}, 1, false);
+    UniValue result(UniValue::VOBJ);
+    BOOST_CHECK_THROW(TxToUniv(tx, uint256{}, result, /*include_hex=*/false, &undo,
+                               TxVerbosity::SHOW_DETAILS_AND_PREVOUT), std::runtime_error);
+}
+
+BOOST_AUTO_TEST_CASE(rpc_tx_to_univ_rejects_output_total_above_maza_range)
+{
+    CMutableTransaction mutable_tx;
+    mutable_tx.vin.emplace_back();
+    mutable_tx.vout.emplace_back(1'300'000'000 * COIN, CScript{});
+    mutable_tx.vout.emplace_back(1'300'000'000 * COIN, CScript{});
+    const CTransaction tx{mutable_tx};
+
+    CTxUndo undo;
+    undo.vprevout.emplace_back(CTxOut{maza::MAX_OUTPUT_TOTAL, CScript{}}, 1, false);
+    UniValue result(UniValue::VOBJ);
+    BOOST_CHECK_THROW(TxToUniv(tx, uint256{}, result, /*include_hex=*/false, &undo,
+                               TxVerbosity::SHOW_DETAILS_AND_PREVOUT), std::runtime_error);
+}
+
 BOOST_AUTO_TEST_CASE(rpc_gettxout_preserves_exact_maza_max_amount)
 {
     Chainstate& chainstate{Assert(m_node.chainman)->ActiveChainstate()};

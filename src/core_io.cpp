@@ -476,7 +476,11 @@ void TxToUniv(const CTransaction& tx, const uint256& block_hash, UniValue& entry
             const Coin& prev_coin = txundo->vprevout[i];
             const CTxOut& prev_txout = prev_coin.out;
 
-            amt_total_in += prev_txout.nValue;
+            const auto updated_total_in{maza::MazaAmountAdd(amt_total_in, prev_txout.nValue)};
+            if (!updated_total_in) {
+                throw std::runtime_error("Transaction input total exceeds the active network money range");
+            }
+            amt_total_in = *updated_total_in;
 
             if (verbosity == TxVerbosity::SHOW_DETAILS_AND_PREVOUT) {
                 UniValue o_script_pub_key(UniValue::VOBJ);
@@ -516,7 +520,11 @@ void TxToUniv(const CTransaction& tx, const uint256& block_hash, UniValue& entry
         vout.push_back(std::move(out));
 
         if (have_undo) {
-            amt_total_out += txout.nValue;
+            const auto updated_total_out{maza::MazaAmountAdd(amt_total_out, txout.nValue)};
+            if (!updated_total_out) {
+                throw std::runtime_error("Transaction output total exceeds the active network money range");
+            }
+            amt_total_out = *updated_total_out;
         }
     }
     entry.pushKV("vout", std::move(vout));

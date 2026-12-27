@@ -476,6 +476,25 @@ void TestGUI(interfaces::Node& node, const std::shared_ptr<CWallet>& wallet)
     QVERIFY(affirmative_text.contains("with"));
     QVERIFY(!hive_status->text().isEmpty());
     QCOMPARE(walletModel.wallet().getWalletTxs().size(), wallet_tx_count);
+
+    // A funded affirmative submission must reach createHiveBct and commit one
+    // wallet-owned BCT transaction from the GUI action.
+    hive_bee_count->setValue(8);
+    QString funded_confirmation_text;
+    const auto wallet_tx_count_before_funded_create{walletModel.wallet().getWalletTxs().size()};
+    QTimer::singleShot(0, [&funded_confirmation_text] {
+        for (QWidget* widget : QApplication::topLevelWidgets()) {
+            auto* dialog = qobject_cast<QMessageBox*>(widget);
+            if (!dialog) continue;
+            funded_confirmation_text = dialog->text();
+            if (auto* yes_button = dialog->button(QMessageBox::Yes)) yes_button->click();
+        }
+    });
+    create_hive_bct->click();
+    QVERIFY(funded_confirmation_text.contains("8 bees"));
+    QVERIFY(funded_confirmation_text.contains("with"));
+    QCOMPARE(walletModel.wallet().getWalletTxs().size(), wallet_tx_count_before_funded_create + 1);
+    QVERIFY(hive_status->text().contains("Wallet Hive BCTs: 1 total, 1 immature"));
 }
 
 void TestGUIWatchOnly(interfaces::Node& node, TestChain100Setup& test)

@@ -6,8 +6,10 @@
 #include <chainparams.h>
 #include <consensus/consensus.h>
 #include <limits>
+#include <stdexcept>
 #include <util/check.h>
 #include <wallet/receive.h>
+#include <util/overflow.h>
 #include <wallet/transaction.h>
 #include <wallet/wallet.h>
 
@@ -53,9 +55,11 @@ CAmount TxGetCredit(const CWallet& wallet, const CTransaction& tx)
     CAmount nCredit = 0;
     for (const CTxOut& txout : tx.vout)
     {
-        nCredit += OutputGetCredit(wallet, txout);
-        if (!WalletMoneyRange(nCredit))
+        const CAmount output_credit{OutputGetCredit(wallet, txout)};
+        const auto updated_credit{CheckedAdd(nCredit, output_credit)};
+        if (!updated_credit || !WalletMoneyRange(*updated_credit))
             throw std::runtime_error(std::string(__func__) + ": value out of range");
+        nCredit = *updated_credit;
     }
     return nCredit;
 }
@@ -101,9 +105,11 @@ CAmount TxGetChange(const CWallet& wallet, const CTransaction& tx)
     CAmount nChange = 0;
     for (const CTxOut& txout : tx.vout)
     {
-        nChange += OutputGetChange(wallet, txout);
-        if (!WalletMoneyRange(nChange))
+        const CAmount output_change{OutputGetChange(wallet, txout)};
+        const auto updated_change{CheckedAdd(nChange, output_change)};
+        if (!updated_change || !WalletMoneyRange(*updated_change))
             throw std::runtime_error(std::string(__func__) + ": value out of range");
+        nChange = *updated_change;
     }
     return nChange;
 }
@@ -115,7 +121,11 @@ static CAmount GetCachableAmount(const CWallet& wallet, const CWalletTx& wtx, CW
         amount.Set(avoid_reuse, type == CWalletTx::DEBIT ? wallet.GetDebit(*wtx.GetTx()) : TxGetCredit(wallet, *wtx.GetTx()));
         wtx.m_is_cache_empty = false;
     }
-    return amount.Get(avoid_reuse);
+    const CAmount cached_amount{amount.Get(avoid_reuse)};
+    if (!WalletMoneyRange(cached_amount)) {
+        throw std::runtime_error(std::string(__func__) + ": cached value out of range");
+    }
+    return cached_amount;
 }
 
 CAmount CachedTxGetCredit(const CWallet& wallet, const CWalletTx& wtx, bool avoid_reuse)
@@ -140,8 +150,12 @@ CAmount CachedTxGetDebit(const CWallet& wallet, const CWalletTx& wtx, bool avoid
 
 CAmount CachedTxGetChange(const CWallet& wallet, const CWalletTx& wtx)
 {
-    if (wtx.fChangeCached)
+    if (wtx.fChangeCached) {
+        if (!WalletMoneyRange(wtx.nChangeCached)) {
+            throw std::runtime_error(std::string(__func__) + ": cached value out of range");
+        }
         return wtx.nChangeCached;
+    }
     wtx.nChangeCached = TxGetChange(wallet, *wtx.GetTx());
     wtx.fChangeCached = true;
     return wtx.nChangeCached;
@@ -161,7 +175,9 @@ void CachedTxGetAmounts(const CWallet& wallet, const CWalletTx& wtx,
     if (nDebit > 0) // debit>0 means we signed/sent this transaction
     {
         CAmount nValueOut = wtx.GetTx()->GetValueOut(Params().GetConsensus().max_money);
-        nFee = nDebit - nValueOut;
+        const auto fee{CheckedAdd(nDebit, -nValueOut)};
+        if (!fee) throw std::overflow_error("Wallet transaction fee exceeds the CAmount range");
+        nFee = *fee;
     }
 
     LOCK(wallet.cs_wallet);
@@ -180,6 +196,10 @@ void CachedTxGetAmounts(const CWallet& wallet, const CWalletTx& wtx,
         }
         else if (!ismine)
             continue;
+
+        if (!WalletMoneyRange(txout.nValue)) {
+            throw std::overflow_error("Wallet transaction output exceeds the active money range");
+        }
 
         // In either case, we need to get the destination address
         CTxDestination address;
@@ -290,24 +310,38 @@ Balance GetBalance(const CWallet& wallet, const int min_depth, bool avoid_reuse,
                 if (bucket) {
                     // Get the amounts for mine
                     CAmount credit_mine = txo.GetTxOut().nValue;
+                    if (!WalletMoneyRange(credit_mine)) {
+                        throw std::overflow_error("Wallet output exceeds the active money range");
+                    }
 
                     if (!allow_used_addresses && wallet.IsSpentKey(txo.GetTxOut().scriptPubKey)) {
                         bucket = &ret.m_mine_used;
                     }
                     const auto updated_bucket{CheckedAdd(*bucket, credit_mine)};
-                    if (!updated_bucket) throw std::overflow_error("Wallet balance exceeds the CAmount range");
+                    if (!updated_bucket || !WalletMoneyRange(*updated_bucket)) {
+                        throw std::overflow_error("Wallet balance exceeds the active money range");
+                    }
                     *bucket = *updated_bucket;
                     if (nonmempool_spent) {
-                        if (credit_mine > 0 && ret.m_mine_nonmempool < std::numeric_limits<CAmount>::min() + credit_mine) {
-                            throw std::overflow_error("Wallet non-mempool balance exceeds the CAmount range");
+                        if (!AddNonMempoolDebit(ret.m_mine_nonmempool, credit_mine)) {
+                            throw std::overflow_error("Wallet non-mempool balance exceeds the active money range");
                         }
-                        ret.m_mine_nonmempool -= credit_mine;
                     }
                 }
             }
         }
     }
     return ret;
+}
+
+bool AddNonMempoolDebit(CAmount& total, CAmount credit)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    if (total > 0 || total < -max_money || credit < 0 || credit > max_money) return false;
+    const auto updated{CheckedAdd(total, -credit)};
+    if (!updated || *updated < -max_money) return false;
+    total = *updated;
+    return true;
 }
 
 std::map<CTxDestination, CAmount> GetAddressBalances(const CWallet& wallet)
@@ -331,8 +365,13 @@ std::map<CTxDestination, CAmount> GetAddressBalances(const CWallet& wallet)
             if(!ExtractDestination(txo.GetTxOut().scriptPubKey, addr)) continue;
 
             const CAmount n{wallet.IsSpent(outpoint) ? 0 : txo.GetTxOut().nValue};
+            if (!WalletMoneyRange(n)) {
+                throw std::overflow_error("Wallet output exceeds the active money range");
+            }
             const auto updated_balance{CheckedAdd(balances[addr], n)};
-            if (!updated_balance) throw std::overflow_error("Wallet address balance exceeds the CAmount range");
+            if (!updated_balance || !WalletMoneyRange(*updated_balance)) {
+                throw std::overflow_error("Wallet address balance exceeds the active money range");
+            }
             balances[addr] = *updated_balance;
         }
     }

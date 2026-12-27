@@ -45,12 +45,12 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx)
         // Check for a UTXO
         CTxOut utxo;
         if (input.GetUTXO(utxo)) {
-            if (!maza::MazaMoneyRange(utxo.nValue) ||
-                !maza::MazaMoneyRange(in_amt + utxo.nValue)) {
+            const auto new_in_amt{maza::MazaAmountAdd(in_amt, utxo.nValue)};
+            if (!new_in_amt) {
                 result.SetInvalid(strprintf("PSBT is not valid. Input %u has invalid value", i));
                 return result;
             }
-            in_amt += utxo.nValue;
+            in_amt = *new_in_amt;
             input_analysis.has_utxo = true;
         } else {
             if (input.non_witness_utxo && input.prev_out >= input.non_witness_utxo->vout.size()) {
@@ -110,11 +110,7 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx)
         // Get the output amount
         CAmount out_amt = std::accumulate(psbtx.outputs.begin(), psbtx.outputs.end(), CAmount(0),
             [](CAmount a, const PSBTOutput& b) {
-                if (!maza::MazaMoneyRange(a) || !maza::MazaMoneyRange(b.amount) ||
-                    !maza::MazaMoneyRange(a + b.amount)) {
-                    return CAmount(-1);
-                }
-                return a += b.amount;
+                return maza::MazaAmountAdd(a, b.amount).value_or(CAmount{-1});
             }
         );
         if (!maza::MazaMoneyRange(out_amt)) {

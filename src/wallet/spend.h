@@ -64,6 +64,12 @@ struct CoinsResult {
     std::optional<CAmount> GetAppropriateTotal(bool subtract_fee_outputs) const {
         return subtract_fee_outputs ? total_amount : total_effective_amount;
     }
+    std::optional<CAmount> GetAvailableAmountAfterDiscarding(const std::vector<OutputGroup>& discarded_groups,
+                                                              bool subtract_fee_outputs) const;
+    std::optional<CAmount> GetDiscardedLongChainAmount(const std::vector<OutputGroup>& discarded_groups,
+                                                        size_t max_ancestors, size_t max_cluster_count) const;
+    std::optional<bool> HasLongChainFundsForTarget(CAmount remaining_amount, CAmount long_chain_amount,
+                                                    CAmount target) const;
 
 private:
     /** Sum of all available coins raw value */
@@ -71,6 +77,11 @@ private:
     /** Sum of all available coins effective value (each output value minus fees required to spend it) */
     std::optional<CAmount> total_effective_amount;
 };
+
+std::optional<util::Error> CheckCoinSelectionFunds(const CoinsResult& available_coins,
+                                                   const std::vector<OutputGroup>& discarded_groups,
+                                                   CAmount target, size_t max_ancestors, size_t max_cluster_count,
+                                                   bool subtract_fee_outputs);
 
 struct CoinFilterParams {
     // Outputs below the minimum amount will not get selected

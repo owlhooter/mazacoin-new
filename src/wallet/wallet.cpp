@@ -73,6 +73,7 @@
 #include <util/result.h>
 #include <util/string.h>
 #include <util/strencodings.h>
+#include <util/overflow.h>
 #include <util/time.h>
 #include <util/translation.h>
 #include <validation.h>
@@ -674,6 +675,11 @@ bool CWallet::ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase,
 {
     bool fWasLocked = IsLocked();
 
+    // Do not leave wallet-owned Hive work enabled across a key-locking
+    // transition. Disable before taking cs_wallet: an in-flight BeeKeeper
+    // callback may need that lock while SetBeeKeeperEnabled drains it.
+    if (IsBeeKeeperEnabled()) SetBeeKeeperEnabled(false);
+
     {
         LOCK2(m_relock_mutex, cs_wallet);
         Lock();
@@ -880,6 +886,10 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
 
     if (HasEncryptionKeys())
         return false;
+
+    // Encryption locks the wallet before returning. Stop BeeKeeper before
+    // entering the wallet critical section so an active callback can drain.
+    if (IsBeeKeeperEnabled()) SetBeeKeeperEnabled(false);
 
     CKeyingMaterial plain_master_key;
 
@@ -1904,7 +1914,11 @@ CAmount CWallet::GetDebit(const CTxIn &txin) const
     LOCK(cs_wallet);
     auto txo = GetTXO(txin.prevout);
     if (txo) {
-        return txo->GetTxOut().nValue;
+        const CAmount debit{txo->GetTxOut().nValue};
+        if (!WalletMoneyRange(debit)) {
+            throw std::runtime_error(std::string(__func__) + ": value out of range");
+        }
+        return debit;
     }
     return 0;
 }
@@ -1995,9 +2009,11 @@ CAmount CWallet::GetDebit(const CTransaction& tx) const
     CAmount nDebit = 0;
     for (const CTxIn& txin : tx.vin)
     {
-        nDebit += GetDebit(txin);
-        if (!WalletMoneyRange(nDebit))
+        const CAmount input_debit{GetDebit(txin)};
+        const auto updated_debit{CheckedAdd(nDebit, input_debit)};
+        if (!WalletMoneyRange(input_debit) || !updated_debit || !WalletMoneyRange(*updated_debit))
             throw std::runtime_error(std::string(__func__) + ": value out of range");
+        nDebit = *updated_debit;
     }
     return nDebit;
 }
@@ -3771,6 +3787,11 @@ bool CWallet::Lock()
 {
     if (!HasEncryptionKeys())
         return false;
+
+    // A locked wallet cannot sign a Hive proof. Disable wallet-owned solving
+    // before acquiring cs_wallet so any active attempt can finish or cancel
+    // without deadlocking on the wallet lock.
+    if (IsBeeKeeperEnabled()) SetBeeKeeperEnabled(false);
 
     {
         LOCK2(m_relock_mutex, cs_wallet);

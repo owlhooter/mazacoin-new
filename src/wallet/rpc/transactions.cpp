@@ -15,6 +15,8 @@
 #include <wallet/rpc/util.h>
 #include <wallet/wallet.h>
 
+#include <stdexcept>
+
 using interfaces::FoundBlock;
 
 namespace wallet {
@@ -332,7 +334,11 @@ static void ListTransactions(const CWallet& wallet, const CWalletTx& wtx, int nM
     std::list<COutputEntry> listReceived;
     std::list<COutputEntry> listSent;
 
-    CachedTxGetAmounts(wallet, wtx, listReceived, listSent, nFee, include_change);
+    try {
+        CachedTxGetAmounts(wallet, wtx, listReceived, listSent, nFee, include_change);
+    } catch (const std::runtime_error& e) {
+        throw JSONRPCError(RPC_WALLET_ERROR, e.what());
+    }
 
     // Sent
     if (!filter_label.has_value())
@@ -772,15 +778,34 @@ RPCMethod gettransaction()
     }
     const CWalletTx& wtx = it->second;
 
-    CAmount nCredit = CachedTxGetCredit(*pwallet, wtx, /*avoid_reuse=*/false);
-    CAmount nDebit = CachedTxGetDebit(*pwallet, wtx, /*avoid_reuse=*/false);
-    CAmount nNet = nCredit - nDebit;
-    CAmount nFee = (CachedTxIsFromMe(*pwallet, wtx)
-                        ? wtx.GetTx()->GetValueOut(Params().GetConsensus().max_money) - nDebit
-                        : 0);
+    CAmount nCredit{0};
+    CAmount nDebit{0};
+    CAmount nFee{0};
+    bool from_me{false};
+    try {
+        nCredit = CachedTxGetCredit(*pwallet, wtx, /*avoid_reuse=*/false);
+        nDebit = CachedTxGetDebit(*pwallet, wtx, /*avoid_reuse=*/false);
+        from_me = CachedTxIsFromMe(*pwallet, wtx);
+        if (from_me) nFee = wtx.GetTx()->GetValueOut(Params().GetConsensus().max_money);
+    } catch (const std::runtime_error& e) {
+        throw JSONRPCError(RPC_WALLET_ERROR, e.what());
+    }
+    CAmount nNet{nCredit};
+    if (!AddBalanceChange(nNet, -nDebit)) {
+        throw JSONRPCError(RPC_INTERNAL_ERROR, "Wallet transaction net amount exceeds the CAmount range");
+    }
+    if (from_me) {
+        if (!AddBalanceChange(nFee, -nDebit)) {
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "Wallet transaction fee exceeds the CAmount range");
+        }
+    }
 
-    entry.pushKV("amount", ValueFromAmount(nNet - nFee));
-    if (CachedTxIsFromMe(*pwallet, wtx))
+    CAmount amount{nNet};
+    if (!AddBalanceChange(amount, -nFee)) {
+        throw JSONRPCError(RPC_INTERNAL_ERROR, "Wallet transaction amount exceeds the CAmount range");
+    }
+    entry.pushKV("amount", ValueFromAmount(amount));
+    if (from_me)
         entry.pushKV("fee", ValueFromAmount(nFee));
 
     WalletTxToJSON(*pwallet, wtx, entry);

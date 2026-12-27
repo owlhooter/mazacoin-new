@@ -55,11 +55,10 @@ static CAmount CreateCoins(FuzzedDataProvider& fuzzed_data_provider, std::vector
         const int n_input{fuzzed_data_provider.ConsumeIntegralInRange<int>(0, 10)};
         const int n_input_bytes{fuzzed_data_provider.ConsumeIntegralInRange<int>(41, 10000)};
         const CAmount amount{fuzzed_data_provider.ConsumeIntegralInRange<CAmount>(1, maza::MAX_OUTPUT_TOTAL)};
-        if (total_balance + amount >= maza::MAX_OUTPUT_TOTAL) {
-            break;
-        }
+        const auto updated_balance{maza::MazaAmountAdd(total_balance, amount)};
+        if (!updated_balance || *updated_balance == maza::MAX_OUTPUT_TOTAL) break;
         AddCoin(amount, n_input, n_input_bytes, ++next_locktime, utxo_pool, coin_params.m_effective_feerate);
-        total_balance += amount;
+        total_balance = *updated_balance;
     }
 
     return total_balance;
@@ -106,11 +105,10 @@ FUZZ_TARGET(coin_grinder)
         const int n_input{fuzzed_data_provider.ConsumeIntegralInRange<int>(0, 10)};
         const int n_input_bytes{fuzzed_data_provider.ConsumeIntegralInRange<int>(41, 10000)};
         const CAmount amount{fuzzed_data_provider.ConsumeIntegralInRange<CAmount>(1, maza::MAX_OUTPUT_TOTAL)};
-        if (total_balance + amount >= maza::MAX_OUTPUT_TOTAL) {
-            break;
-        }
+        const auto updated_balance{maza::MazaAmountAdd(total_balance, amount)};
+        if (!updated_balance || *updated_balance == maza::MAX_OUTPUT_TOTAL) break;
         AddCoin(amount, n_input, n_input_bytes, ++next_locktime, utxo_pool, coin_params.m_effective_feerate);
-        total_balance += amount;
+        total_balance = *updated_balance;
         CAmount eff_value = amount - coin_params.m_effective_feerate.GetFee(n_input_bytes);
         max_spendable += eff_value;
     }
@@ -421,21 +419,23 @@ void FuzzCoinSelectionAlgorithm(std::span<const uint8_t> buffer) {
             (void)group.EligibleForSpending(filter);
         }
 
-        CAmount change_target{GenerateChangeTarget(target, coin_params.m_change_fee, fast_random_context)};
-        auto result_knapsack = KnapsackSolver(group_all, target, change_target, fast_random_context, max_selection_weight);
-        // If the total balance is sufficient for the target and we are not using
-        // effective values, Knapsack should always find a solution (unless the selection exceeded the max tx weight).
-        if (total_balance >= target && subtract_fee_outputs && !HasErrorMsg(result_knapsack)) {
-            assert(result_knapsack);
-        }
-        if (result_knapsack) {
-            result = *result_knapsack;
-            assert(result_knapsack->GetSelectedValue() >= target);
-            assert(result_knapsack->GetWeight() <= max_selection_weight);
-            result_knapsack->SetBumpFeeDiscount(ConsumeMoney(fuzzed_data_provider));
-            result_knapsack->RecalculateWaste(coin_params.min_viable_change, coin_params.m_cost_of_change, coin_params.m_change_fee);
-            (void)result_knapsack->GetShuffledInputVector();
-            (void)result_knapsack->GetInputSet();
+        const auto change_target{GenerateChangeTarget(target, coin_params.m_change_fee, fast_random_context)};
+        if (change_target) {
+            auto result_knapsack = KnapsackSolver(group_all, target, *change_target, fast_random_context, max_selection_weight);
+            // If the total balance is sufficient for the target and we are not using
+            // effective values, Knapsack should always find a solution (unless the selection exceeded the max tx weight).
+            if (total_balance >= target && subtract_fee_outputs && !HasErrorMsg(result_knapsack)) {
+                assert(result_knapsack);
+            }
+            if (result_knapsack) {
+                result = *result_knapsack;
+                assert(result_knapsack->GetSelectedValue() >= target);
+                assert(result_knapsack->GetWeight() <= max_selection_weight);
+                result_knapsack->SetBumpFeeDiscount(ConsumeMoney(fuzzed_data_provider));
+                result_knapsack->RecalculateWaste(coin_params.min_viable_change, coin_params.m_cost_of_change, coin_params.m_change_fee);
+                (void)result_knapsack->GetShuffledInputVector();
+                (void)result_knapsack->GetInputSet();
+            }
         }
     }
 

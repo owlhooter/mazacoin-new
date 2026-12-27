@@ -15,6 +15,7 @@
 #include <wallet/rpc/util.h>
 #include <wallet/wallet.h>
 
+#include <stdexcept>
 #include <univalue.h>
 
 namespace wallet {
@@ -192,7 +193,12 @@ RPCMethod listaddressgroupings()
     LOCK(pwallet->cs_wallet);
 
     UniValue jsonGroupings(UniValue::VARR);
-    std::map<CTxDestination, CAmount> balances = GetAddressBalances(*pwallet);
+    std::map<CTxDestination, CAmount> balances;
+    try {
+        balances = GetAddressBalances(*pwallet);
+    } catch (const std::overflow_error& e) {
+        throw JSONRPCError(RPC_WALLET_ERROR, e.what());
+    }
     for (const std::set<CTxDestination>& grouping : GetAddressGroupings(*pwallet)) {
         UniValue jsonGrouping(UniValue::VARR);
         for (const CTxDestination& address : grouping)

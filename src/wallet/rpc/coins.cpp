@@ -16,8 +16,19 @@
 
 #include <univalue.h>
 
+#include <stdexcept>
+
 
 namespace wallet {
+static Balance GetBalanceForRPC(const CWallet& wallet, int min_depth, bool avoid_reuse, bool include_nonmempool)
+{
+    try {
+        return GetBalance(wallet, min_depth, avoid_reuse, include_nonmempool);
+    } catch (const std::overflow_error& e) {
+        throw JSONRPCError(RPC_WALLET_ERROR, e.what());
+    }
+}
+
 static CAmount GetReceived(const CWallet& wallet, const UniValue& params, bool by_label) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
 {
     std::vector<CTxDestination> addresses;
@@ -207,7 +218,7 @@ RPCMethod getbalance()
 
     bool avoid_reuse = GetAvoidReuseFlag(*pwallet, request.params[3]);
 
-    const auto bal = GetBalance(*pwallet, min_depth, avoid_reuse);
+    const auto bal = GetBalanceForRPC(*pwallet, min_depth, avoid_reuse, /*include_nonmempool=*/false);
 
     return ValueFromAmount(bal.m_mine_trusted);
 },
@@ -436,7 +447,7 @@ RPCMethod getbalances()
 
     LOCK(wallet.cs_wallet);
 
-    const auto bal = GetBalance(wallet, /*min_depth=*/0, /*avoid_reuse=*/true, /*include_nonmempool=*/true);
+    const auto bal = GetBalanceForRPC(wallet, /*min_depth=*/0, /*avoid_reuse=*/true, /*include_nonmempool=*/true);
 
     UniValue balances{UniValue::VOBJ};
     {

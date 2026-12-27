@@ -98,7 +98,7 @@ CAmount CTransaction::GetValueOut(CAmount max_money) const
 {
     CAmount nValueOut = 0;
     for (const auto& tx_out : vout) {
-        if (tx_out.nValue < 0 || tx_out.nValue > max_money || nValueOut + tx_out.nValue < 0 || nValueOut + tx_out.nValue > max_money)
+        if (tx_out.nValue < 0 || tx_out.nValue > max_money || tx_out.nValue > max_money - nValueOut)
             throw std::runtime_error(std::string(__func__) + ": value out of range");
         nValueOut += tx_out.nValue;
     }

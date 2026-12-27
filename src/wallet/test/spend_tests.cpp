@@ -7,6 +7,7 @@
 #include <script/solver.h>
 #include <validation.h>
 #include <wallet/coincontrol.h>
+#include <wallet/receive.h>
 #include <wallet/spend.h>
 #include <wallet/test/util.h>
 #include <wallet/test/wallet_test_fixture.h>
@@ -44,7 +45,7 @@ BOOST_FIXTURE_TEST_CASE(SubtractFee, TestChain100Setup)
     // instead of the miner.
     const CAmount input_amount{m_coinbase_txns.front()->vout.at(0).nValue};
     auto check_tx = [&wallet, input_amount](CAmount leftover_input_amount) {
-        CRecipient recipient{PubKeyDestination({}), input_amount - leftover_input_amount, /*subtract_fee=*/true};
+        CRecipient recipient{PubKeyDestination({}), input_amount - leftover_input_amount, /*subtract_fee=*/true, std::nullopt};
         CCoinControl coin_control;
         coin_control.m_feerate.emplace(10000);
         coin_control.fOverrideFeeRate = true;
@@ -78,6 +79,86 @@ BOOST_FIXTURE_TEST_CASE(SubtractFee, TestChain100Setup)
     BOOST_CHECK_EQUAL(fee, check_tx(fee + 123));
 }
 
+BOOST_FIXTURE_TEST_CASE(GetDebitRejectsOutOfRangeWalletInputsWithoutOverflow, TestChain100Setup)
+{
+    CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
+    auto wallet = CreateSyncedWallet(*m_node.chain, WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain()), coinbaseKey);
+    const CAmount max_money{Params().GetConsensus().max_money};
+    const CScript owned_script{GetScriptForRawPubKey(coinbaseKey.GetPubKey())};
+    CMutableTransaction funding;
+    funding.nLockTime = 9471;
+    funding.vout.emplace_back(max_money / 2, owned_script);
+    funding.vout.emplace_back(max_money - max_money / 2, owned_script);
+    funding.vout.emplace_back(max_money + 1, owned_script);
+    const auto funding_ref{MakeTransactionRef(funding)};
+    wallet->AddToWallet(funding_ref, TxStateInactive{});
+
+    BOOST_CHECK_EQUAL(wallet->GetDebit(CTxIn{COutPoint(funding_ref->GetHash(), 0)}), max_money / 2);
+    BOOST_CHECK_THROW(wallet->GetDebit(CTxIn{COutPoint(funding_ref->GetHash(), 2)}), std::runtime_error);
+
+    CMutableTransaction spend;
+    spend.vin.emplace_back(COutPoint(funding_ref->GetHash(), 0));
+    spend.vin.emplace_back(COutPoint(funding_ref->GetHash(), 1));
+    BOOST_CHECK_EQUAL(wallet->GetDebit(*MakeTransactionRef(spend)), max_money);
+
+    spend.vin.emplace_back(COutPoint(funding_ref->GetHash(), 2));
+    const auto spend_ref{MakeTransactionRef(spend)};
+    BOOST_CHECK_THROW(wallet->GetDebit(*spend_ref), std::runtime_error);
+}
+
+BOOST_FIXTURE_TEST_CASE(TxGetCreditRejectsOutOfRangeOwnedOutputsWithoutOverflow, TestChain100Setup)
+{
+    CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
+    auto wallet = CreateSyncedWallet(*m_node.chain, WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain()), coinbaseKey);
+    const CAmount max_money{Params().GetConsensus().max_money};
+    const CScript owned_script{GetScriptForRawPubKey(coinbaseKey.GetPubKey())};
+    CMutableTransaction transaction;
+    transaction.nLockTime = 9472;
+    transaction.vout.emplace_back(max_money / 2, owned_script);
+    transaction.vout.emplace_back(max_money - max_money / 2, owned_script);
+
+    BOOST_CHECK_EQUAL(TxGetCredit(*wallet, CTransaction{transaction}), max_money);
+
+    transaction.vout.emplace_back(max_money / 2 + 1, owned_script);
+    BOOST_CHECK_THROW(TxGetCredit(*wallet, CTransaction{transaction}), std::runtime_error);
+}
+
+BOOST_FIXTURE_TEST_CASE(CachedWalletFeeUsesActiveMoneyRange, TestChain100Setup)
+{
+    CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
+    auto wallet = CreateSyncedWallet(*m_node.chain, WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain()), coinbaseKey);
+    const CAmount max_money{Params().GetConsensus().max_money};
+    const CScript owned_script{GetScriptForRawPubKey(coinbaseKey.GetPubKey())};
+    CMutableTransaction funding;
+    funding.nLockTime = 9474;
+    funding.vout.emplace_back(max_money, owned_script);
+    const auto funding_ref{MakeTransactionRef(funding)};
+    wallet->AddToWallet(funding_ref, TxStateInactive{});
+
+    CMutableTransaction spend;
+    spend.vin.emplace_back(COutPoint(funding_ref->GetHash(), 0));
+    const CWalletTx wallet_tx{MakeTransactionRef(spend), TxStateInactive{}};
+    std::list<COutputEntry> received;
+    std::list<COutputEntry> sent;
+    CAmount fee{0};
+    CachedTxGetAmounts(*wallet, wallet_tx, received, sent, fee, /*include_change=*/true);
+    BOOST_CHECK_EQUAL(fee, max_money);
+}
+
+BOOST_FIXTURE_TEST_CASE(CachedWalletAmountsRejectOutOfRangeOwnedOutputs, TestChain100Setup)
+{
+    CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
+    auto wallet = CreateSyncedWallet(*m_node.chain, WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain()), coinbaseKey);
+    CMutableTransaction transaction;
+    transaction.vout.emplace_back(Params().GetConsensus().max_money + 1, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
+    const CWalletTx wallet_tx{MakeTransactionRef(transaction), TxStateInactive{}};
+    std::list<COutputEntry> received;
+    std::list<COutputEntry> sent;
+    CAmount fee{0};
+
+    BOOST_CHECK_THROW(CachedTxGetAmounts(*wallet, wallet_tx, received, sent, fee, /*include_change=*/true), std::overflow_error);
+}
+
 BOOST_FIXTURE_TEST_CASE(fee_subtracted_amount_stays_in_active_money_range, TestChain100Setup)
 {
     const CAmount max_money{Params().GetConsensus().max_money};
@@ -90,12 +171,61 @@ BOOST_FIXTURE_TEST_CASE(fee_subtracted_amount_stays_in_active_money_range, TestC
     BOOST_CHECK_EQUAL(adjusted, 104);
     BOOST_CHECK(CalculateFeeSubtractedAmount(max_money, 0, 1, true, adjusted));
     BOOST_CHECK_EQUAL(adjusted, max_money);
+    BOOST_CHECK(CalculateFeeSubtractedAmount(max_money - 1, -1, 1, true, adjusted));
+    BOOST_CHECK_EQUAL(adjusted, max_money);
 
     adjusted = 17;
     BOOST_CHECK(!CalculateFeeSubtractedAmount(max_money, -1, 1, true, adjusted));
     BOOST_CHECK_EQUAL(adjusted, 17);
     BOOST_CHECK(!CalculateFeeSubtractedAmount(100, 1, 0, true, adjusted));
     BOOST_CHECK_EQUAL(adjusted, 17);
+}
+
+BOOST_FIXTURE_TEST_CASE(recipient_total_stays_in_active_money_range, TestChain100Setup)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    auto wallet = CreateSyncedWallet(*m_node.chain, WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain()), coinbaseKey);
+    const CTxDestination destination{PubKeyDestination({})};
+    const std::vector<CRecipient> recipients{
+        {destination, max_money, false, std::nullopt},
+        {destination, 1, false, std::nullopt},
+    };
+
+    const auto result{CreateTransaction(*wallet, recipients, /*change_pos=*/std::nullopt, CCoinControl{})};
+    BOOST_REQUIRE(!result);
+    BOOST_CHECK(util::ErrorString(result).original.find("Total transaction amount exceeds the active network money range") != std::string::npos);
+}
+
+BOOST_FIXTURE_TEST_CASE(transaction_target_stays_in_active_money_range, TestChain100Setup)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    auto wallet = CreateSyncedWallet(*m_node.chain, WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain()), coinbaseKey);
+    const std::vector<CRecipient> recipients{{PubKeyDestination({}), max_money, false, std::nullopt}};
+    CCoinControl coin_control;
+    coin_control.m_feerate.emplace(1000);
+    coin_control.fOverrideFeeRate = true;
+
+    const auto result{CreateTransaction(*wallet, recipients, /*change_pos=*/std::nullopt, coin_control)};
+    BOOST_REQUIRE(!result);
+    BOOST_CHECK(util::ErrorString(result).original.find("Transaction target exceeds the active network money range") != std::string::npos);
+}
+
+BOOST_FIXTURE_TEST_CASE(fee_insufficiency_diagnostic_uses_checked_balances, TestChain100Setup)
+{
+    CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
+    auto wallet = CreateSyncedWallet(*m_node.chain, WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain()), coinbaseKey);
+    const CoinsResult available_coins{WITH_LOCK(wallet->cs_wallet, return AvailableCoins(*wallet))};
+    BOOST_REQUIRE_GT(available_coins.GetTotalAmount(), 0);
+
+    const std::vector<CRecipient> recipients{{PubKeyDestination({}), available_coins.GetTotalAmount(), false, std::nullopt}};
+    CCoinControl coin_control;
+    coin_control.m_allow_other_inputs = true;
+    coin_control.m_feerate.emplace(1000);
+    coin_control.fOverrideFeeRate = true;
+
+    const auto result{CreateTransaction(*wallet, recipients, /*change_pos=*/std::nullopt, coin_control)};
+    BOOST_REQUIRE(!result);
+    BOOST_CHECK(util::ErrorString(result).original.find("The total exceeds your balance when the") != std::string::npos);
 }
 
 BOOST_FIXTURE_TEST_CASE(wallet_duplicated_preset_inputs_test, TestChain100Setup)
@@ -119,7 +249,7 @@ BOOST_FIXTURE_TEST_CASE(wallet_duplicated_preset_inputs_test, TestChain100Setup)
     constexpr CAmount shortfall{99 * COIN};
     BOOST_REQUIRE_GT(coins[0].txout.nValue + coins[1].txout.nValue + coins[2].txout.nValue, shortfall);
     std::vector<CRecipient> recipients{{*Assert(wallet->GetNewDestination(OutputType::BECH32, "dummy")),
-                                           /*nAmount=*/balance + shortfall, /*fSubtractFeeFromAmount=*/true}};
+                                           /*nAmount=*/balance + shortfall, /*fSubtractFeeFromAmount=*/true, std::nullopt}};
     CCoinControl coin_control;
     coin_control.m_allow_other_inputs = true;
     for (const auto& outpoint : preset_inputs) {

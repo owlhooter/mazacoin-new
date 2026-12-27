@@ -65,8 +65,9 @@ FUZZ_TARGET(wallet_create_transaction, .init = initialize_setup)
         tx.nLockTime = next_locktime++;
         tx.vout.resize(1);
         CAmount n_value{ConsumeMoney(fuzzed_data_provider)};
-        all_values += n_value;
-        if (all_values > maza::MAX_OUTPUT_TOTAL) return;
+        const auto updated_values{maza::MazaAmountAdd(all_values, n_value)};
+        if (!updated_values) return;
+        all_values = *updated_values;
         tx.vout[0].nValue = n_value;
         tx.vout[0].scriptPubKey = GetScriptForDestination(fuzzed_wallet.GetDestination(fuzzed_data_provider));
         LOCK(fuzzed_wallet.wallet->cs_wallet);

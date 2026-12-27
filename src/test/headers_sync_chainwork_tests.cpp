@@ -462,6 +462,45 @@ BOOST_AUTO_TEST_CASE(maza_indexed_hive_proof_uses_raw_fallback_without_parent_hi
     BOOST_CHECK_EQUAL(GetMazaBlockProof(candidate, consensus), GetBlockProof(header));
 }
 
+BOOST_AUTO_TEST_CASE(maza_streamed_and_indexed_chainwork_match_across_ancestry_fallbacks)
+{
+    auto consensus{Params().GetConsensus()};
+    BOOST_REQUIRE(consensus.maza.enabled);
+    consensus.fPowNoRetargeting = false;
+    consensus.maza.hive_activation_height = 0;
+    consensus.vDeployments[Consensus::DEPLOYMENT_MAZA_MINOTAURX].nStartTime =
+        Consensus::BIP9Deployment::ALWAYS_ACTIVE;
+
+    const auto& p{consensus.maza};
+    const maza::HiveChainworkParams work_params{
+        p.hive_nonce_marker, p.min_hive_weight, p.max_hive_weight,
+        p.max_pow_weight, p.max_hive_difficulty, p.pow_split1, p.pow_split2};
+    std::array<CBlockIndex, 25> index;
+    index[0].nHeight = 0;
+    index[0].nBits = 0x207fffff;
+    maza::HiveChainworkState streamed{index[0], work_params, /*activation_height=*/0};
+    std::vector<CBlockHeader> headers;
+    arith_uint256 indexed_total{0};
+    for (int height = 1; height <= 24; ++height) {
+        CBlockHeader header;
+        header.nBits = 0x207fffff;
+        header.nNonce = (height == 3 || height == 11 || height == 24)
+            ? p.hive_nonce_marker : static_cast<uint32_t>(height);
+
+        const auto streamed_work{streamed.AddHeader(header, height)};
+        index[height].pprev = &index[height - 1];
+        index[height].nHeight = height;
+        index[height].nBits = header.nBits;
+        index[height].nNonce = header.nNonce;
+        BOOST_REQUIRE(streamed_work);
+        const auto indexed_work{GetMazaBlockProof(index[height], consensus)};
+        BOOST_CHECK_EQUAL(*streamed_work, indexed_work);
+        indexed_total += indexed_work;
+        headers.push_back(header);
+    }
+    BOOST_CHECK_EQUAL(CalculateClaimedHeadersWork(headers, index[0], consensus), indexed_total);
+}
+
 BOOST_AUTO_TEST_CASE(maza_hive_weighted_headers_sync)
 {
     auto consensus{Params().GetConsensus()};

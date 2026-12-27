@@ -1224,6 +1224,25 @@ BOOST_AUTO_TEST_CASE(maza_check_tx_inputs_amount_boundary)
     BOOST_CHECK_EQUAL(over_limit_state.GetRejectReason(), "bad-txns-inputvalues-outofrange");
 }
 
+BOOST_AUTO_TEST_CASE(check_tx_inputs_rejects_wide_cap_input_overflow)
+{
+    CCoinsViewCache inputs{&CoinsViewEmpty::Get()};
+    const COutPoint first{Txid::FromUint256(uint256::ZERO), 0};
+    const COutPoint second{Txid::FromUint256(uint256::ONE), 0};
+    inputs.AddCoin(first, Coin{{std::numeric_limits<CAmount>::max(), CScript{}}, 1, false}, false);
+    inputs.AddCoin(second, Coin{{1, CScript{}}, 1, false}, false);
+
+    CMutableTransaction tx;
+    tx.vin.emplace_back(first);
+    tx.vin.emplace_back(second);
+    tx.vout.emplace_back(0, CScript{});
+    TxValidationState state;
+    CAmount fee{0};
+    BOOST_CHECK(!Consensus::CheckTxInputs(CTransaction{tx}, state, inputs, 2, fee,
+                                          std::numeric_limits<CAmount>::max()));
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-inputvalues-outofrange");
+}
+
 BOOST_AUTO_TEST_CASE(isfinaltx_sequences_test)
 {
     constexpr int height{100};
@@ -1278,6 +1297,17 @@ BOOST_AUTO_TEST_CASE(getvalueout_out_of_range_throws)
 
     const CTransaction tx{mtx};
     BOOST_CHECK_EXCEPTION(tx.GetValueOut(MAX_MONEY), std::runtime_error, HasReason("GetValueOut: value out of range"));
+}
+
+BOOST_AUTO_TEST_CASE(getvalueout_rejects_signed_overflow_at_wide_limit)
+{
+    CMutableTransaction mtx;
+    mtx.vout.emplace_back(std::numeric_limits<CAmount>::max(), CScript() << OP_TRUE);
+    mtx.vout.emplace_back(1, CScript() << OP_TRUE);
+
+    const CTransaction tx{mtx};
+    BOOST_CHECK_EXCEPTION(tx.GetValueOut(std::numeric_limits<CAmount>::max()), std::runtime_error,
+                          HasReason("GetValueOut: value out of range"));
 }
 
 BOOST_AUTO_TEST_CASE(maza_high_value_transaction_roundtrip)

@@ -188,11 +188,11 @@ bool Consensus::CheckTxInputs(const CTransaction& tx, TxValidationState& state, 
                 strprintf("tried to spend coinbase at depth %d", nSpendHeight - coin.nHeight));
         }
 
-        // Check for negative or overflow input values
-        nValueIn += coin.out.nValue;
-        if (coin.out.nValue < 0 || coin.out.nValue > max_money || nValueIn < 0 || nValueIn > max_money) {
+        // Check for negative or overflow input values before adding.
+        if (coin.out.nValue < 0 || coin.out.nValue > max_money || coin.out.nValue > max_money - nValueIn) {
             return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-inputvalues-outofrange");
         }
+        nValueIn += coin.out.nValue;
     }
 
     // `tx.GetValueOut(max_money)` won't throw in validation paths because output-range checks run first

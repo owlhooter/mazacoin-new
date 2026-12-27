@@ -35,6 +35,48 @@ BOOST_AUTO_TEST_CASE(MazaMoneyRangeTest)
     BOOST_CHECK(!maza::MazaMoneyRange(maza::MAX_OUTPUT_TOTAL + 1));
 }
 
+BOOST_AUTO_TEST_CASE(MazaAmountAddTest)
+{
+    BOOST_CHECK_EQUAL(*maza::MazaAmountAdd(0, maza::MAX_OUTPUT_TOTAL), maza::MAX_OUTPUT_TOTAL);
+    BOOST_CHECK_EQUAL(*maza::MazaAmountAdd(maza::MAX_OUTPUT_TOTAL - 1, 1), maza::MAX_OUTPUT_TOTAL);
+    BOOST_CHECK(!maza::MazaAmountAdd(maza::MAX_OUTPUT_TOTAL, 1));
+    BOOST_CHECK(!maza::MazaAmountAdd(-1, 1));
+    BOOST_CHECK(!maza::MazaAmountAdd(0, maza::MAX_OUTPUT_TOTAL + 1));
+    BOOST_CHECK(!maza::MazaAmountAdd(std::numeric_limits<CAmount>::max(), 0));
+    BOOST_CHECK(!maza::MazaAmountAdd(0, std::numeric_limits<CAmount>::max()));
+}
+
+BOOST_AUTO_TEST_CASE(CheckedCAmountAddTest)
+{
+    BOOST_CHECK_EQUAL(*maza::CheckedCAmountAdd(std::numeric_limits<CAmount>::max() - 1, 1),
+                      std::numeric_limits<CAmount>::max());
+    BOOST_CHECK(!maza::CheckedCAmountAdd(std::numeric_limits<CAmount>::max(), 1));
+    BOOST_CHECK_EQUAL(*maza::CheckedCAmountAdd(std::numeric_limits<CAmount>::min() + 1, -1),
+                      std::numeric_limits<CAmount>::min());
+    BOOST_CHECK(!maza::CheckedCAmountAdd(std::numeric_limits<CAmount>::min(), -1));
+    BOOST_CHECK_EQUAL(*maza::CheckedCAmountAdd(maza::MAX_OUTPUT_TOTAL, maza::MAX_OUTPUT_TOTAL),
+                      maza::MAX_OUTPUT_TOTAL * 2);
+}
+
+BOOST_AUTO_TEST_CASE(CheckedArithAddTest)
+{
+    BOOST_CHECK(maza::CheckedArithAdd(arith_uint256{10}, arith_uint256{4}) == arith_uint256{14});
+    const arith_uint256 max_value{~arith_uint256{0}};
+    BOOST_CHECK(maza::CheckedArithAdd(max_value - arith_uint256{1}, arith_uint256{1}) == max_value);
+    BOOST_CHECK(!maza::CheckedArithAdd(max_value, arith_uint256{1}));
+}
+
+BOOST_AUTO_TEST_CASE(CheckedArithSubtractToCAmountTest)
+{
+    BOOST_CHECK_EQUAL(*maza::CheckedArithSubtractToCAmount(arith_uint256{10}, arith_uint256{4}), 6);
+    BOOST_CHECK(!maza::CheckedArithSubtractToCAmount(arith_uint256{4}, arith_uint256{5}));
+
+    const arith_uint256 max_camount{static_cast<uint64_t>(std::numeric_limits<CAmount>::max())};
+    BOOST_CHECK_EQUAL(*maza::CheckedArithSubtractToCAmount(max_camount, arith_uint256{0}),
+                      std::numeric_limits<CAmount>::max());
+    BOOST_CHECK(!maza::CheckedArithSubtractToCAmount(max_camount + 1, arith_uint256{0}));
+}
+
 BOOST_AUTO_TEST_CASE(MazaCheckTransactionOutputBoundary)
 {
     const auto check_transaction = [](CAmount value, CAmount max_money) {
@@ -53,6 +95,17 @@ BOOST_AUTO_TEST_CASE(MazaCheckTransactionOutputBoundary)
     const auto [over_limit, over_limit_reason] = check_transaction(maza::MAX_OUTPUT_TOTAL + 1, maza::MAX_OUTPUT_TOTAL);
     BOOST_CHECK(!over_limit);
     BOOST_CHECK_EQUAL(over_limit_reason, "bad-txns-vout-toolarge");
+}
+
+BOOST_AUTO_TEST_CASE(CheckTransactionRejectsWideCapOutputOverflow)
+{
+    CMutableTransaction tx;
+    tx.vin.emplace_back();
+    tx.vout.emplace_back(std::numeric_limits<CAmount>::max(), CScript{});
+    tx.vout.emplace_back(1, CScript{});
+    TxValidationState state;
+    BOOST_CHECK(!CheckTransaction(CTransaction{tx}, state, std::numeric_limits<CAmount>::max()));
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-txouttotal-toolarge");
 }
 
 BOOST_AUTO_TEST_CASE(MazaFeeRateSupportsFullMoneyRange)

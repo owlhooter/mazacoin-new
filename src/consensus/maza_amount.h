@@ -2,11 +2,13 @@
 #ifndef BITCOIN_CONSENSUS_MAZA_AMOUNT_H
 #define BITCOIN_CONSENSUS_MAZA_AMOUNT_H
 
+#include <arith_uint256.h>
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
 #include <primitives/transaction.h>
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <variant>
@@ -18,6 +20,43 @@ inline constexpr CAmount MAX_OUTPUT_TOTAL{2'400'000'000 * COIN};
 inline constexpr bool MazaMoneyRange(CAmount amount)
 {
     return amount >= 0 && amount <= MAX_OUTPUT_TOTAL;
+}
+
+inline std::optional<CAmount> MazaAmountAdd(CAmount total, CAmount amount)
+{
+    if (!MazaMoneyRange(total) || !MazaMoneyRange(amount) || amount > MAX_OUTPUT_TOTAL - total) {
+        return std::nullopt;
+    }
+    return total + amount;
+}
+
+// Checked signed addition for aggregates whose semantic range is wider than
+// the Maza money supply (for example, total block output volume).
+inline std::optional<CAmount> CheckedCAmountAdd(CAmount total, CAmount amount)
+{
+    if ((amount > 0 && total > std::numeric_limits<CAmount>::max() - amount) ||
+        (amount < 0 && total < std::numeric_limits<CAmount>::min() - amount)) {
+        return std::nullopt;
+    }
+    return total + amount;
+}
+
+// Checked unsigned addition for lifetime aggregates; arith_uint256 operators wrap.
+inline std::optional<arith_uint256> CheckedArithAdd(const arith_uint256& total, const arith_uint256& amount)
+{
+    const arith_uint256 max_value{~arith_uint256{0}};
+    if (amount > max_value - total) return std::nullopt;
+    return total + amount;
+}
+
+// Convert a wide cumulative remainder only when subtraction is nonnegative
+// and the result fits the signed amount type.
+inline std::optional<CAmount> CheckedArithSubtractToCAmount(const arith_uint256& total, const arith_uint256& amount)
+{
+    if (amount > total) return std::nullopt;
+    const arith_uint256 difference{total - amount};
+    if (difference > arith_uint256{static_cast<uint64_t>(std::numeric_limits<CAmount>::max())}) return std::nullopt;
+    return static_cast<CAmount>(difference.GetLow64());
 }
 
 // Checked product for Maza amount-bearing paths. Divide before multiplying so

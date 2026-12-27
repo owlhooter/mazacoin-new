@@ -201,6 +201,9 @@ struct OutputGroup
      * least a certain number of confirmations on UTXOs received from outside wallets while trusting
      * our own UTXOs more. */
     bool m_from_me{true};
+    /** Cached aggregate safety/solvability state; member COutputs are publicly mutable. */
+    bool m_all_safe{true};
+    bool m_all_solvable{true};
     /** The total value of the UTXOs in sum. */
     CAmount m_value{0};
     /** The minimum number of confirmations the UTXOs in the group have. Unconfirmed is 0. */
@@ -275,7 +278,7 @@ typedef std::map<CoinEligibilityFilter, OutputGroupTypeMap> FilteredOutputGroups
  * @param[in]   payment_value   Average payment value of the transaction output(s).
  * @param[in]   change_fee      Fee for creating a change output.
  */
-[[nodiscard]] CAmount GenerateChangeTarget(CAmount payment_value, CAmount change_fee, FastRandomContext& rng);
+[[nodiscard]] std::optional<CAmount> GenerateChangeTarget(CAmount payment_value, CAmount change_fee, FastRandomContext& rng);
 
 enum class SelectionAlgorithm : uint8_t
 {
@@ -424,7 +427,7 @@ public:
      */
     CAmount GetChange(CAmount min_viable_change, CAmount change_fee) const;
 
-    CAmount GetTarget() const { return m_target; }
+    CAmount GetTarget() const;
 
     SelectionAlgorithm GetAlgo() const { return m_algo; }
 

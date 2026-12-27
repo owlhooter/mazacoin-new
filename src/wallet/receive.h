@@ -55,6 +55,8 @@ struct Balance {
 Balance GetBalance(const CWallet& wallet, int min_depth = 0, bool avoid_reuse = true, bool include_nonmempool = false);
 
 std::map<CTxDestination, CAmount> GetAddressBalances(const CWallet& wallet);
+//! Subtract a wallet UTXO from the non-mempool balance, bounded by active Maza max_money.
+bool AddNonMempoolDebit(CAmount& total, CAmount credit);
 std::set<std::set<CTxDestination>> GetAddressGroupings(const CWallet& wallet) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
 } // namespace wallet
 
