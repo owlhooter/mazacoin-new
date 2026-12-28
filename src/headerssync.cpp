@@ -14,14 +14,23 @@
 // CompressedHeader (we should re-calculate parameters if we compress further).
 static_assert(sizeof(CompressedHeader) == 48);
 
+namespace {
+size_t RandomCommitmentOffset(const HeadersSyncParams& params)
+{
+    if (params.commitment_period == 0) {
+        throw std::invalid_argument{"Headers sync commitment period must be non-zero"};
+    }
+    return FastRandomContext().randrange(params.commitment_period);
+}
+} // namespace
+
 HeadersSyncState::HeadersSyncState(NodeId id,
                                    const Consensus::Params& consensus_params,
                                    const HeadersSyncParams& params,
                                    const CBlockIndex& chain_start,
                                    const arith_uint256& minimum_required_work)
     : HeadersSyncState{id, consensus_params, params, chain_start, minimum_required_work,
-                       (assert(params.commitment_period > 0),
-                        FastRandomContext().randrange(params.commitment_period))}
+                       RandomCommitmentOffset(params)}
 {
 }
 
@@ -41,8 +50,12 @@ HeadersSyncState::HeadersSyncState(NodeId id,
       m_last_header_received(m_chain_start.GetBlockHeader()),
       m_current_height(chain_start.nHeight)
 {
-    assert(params.commitment_period > 0); // HeadersSyncParams field must be initialized to non-zero.
-    assert(commitment_offset < params.commitment_period);
+    if (params.commitment_period == 0) {
+        throw std::invalid_argument{"Headers sync commitment period must be non-zero"};
+    }
+    if (commitment_offset >= params.commitment_period) {
+        throw std::invalid_argument{"Headers sync commitment offset must be below the period"};
+    }
     if (m_consensus_params.maza.enabled) {
         const auto& p{m_consensus_params.maza};
         m_presync_weighted_work.emplace(m_chain_start,

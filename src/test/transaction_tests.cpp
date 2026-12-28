@@ -779,15 +779,33 @@ BOOST_AUTO_TEST_CASE(test_IsStandard)
 
     CheckIsStandard(t);
 
-    // The legacy Maza BCT envelope is intentionally nonstandard script, but
-    // the exact 52-byte P2PKH/OP_RETURN/OP_BEE/P2PKH shape is relayable.
-    const CScript bct_creation = GetScriptForDestination(PKHash(GenerateRandomKey().GetPubKey()));
+    // The legacy Maza BCT envelope is matched against this network's exact
+    // creation script, not merely any P2PKH prefix of the same length.
+    const auto& hive{Params().GetConsensus().maza.hive_gate};
+    const CScript bct_creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
     const CScript bct_honey = GetScriptForDestination(PKHash(GenerateRandomKey().GetPubKey()));
     t.vout.resize(1);
     t.vout[0].nValue = 90 * CENT;
     t.vout[0].scriptPubKey = *maza::BuildBctHoneyScript(bct_creation, bct_honey);
     CheckIsStandard(t);
+
+    // Pinned legacy CScript::IsBCTScript requires the configured creation
+    // prefix; a different but otherwise standard P2PKH prefix is not a BCT.
+    const CScript wrong_creation{GetScriptForDestination(PKHash(GenerateRandomKey().GetPubKey()))};
+    BOOST_REQUIRE(wrong_creation != bct_creation);
+    const auto wrong_prefix_bct{maza::BuildBctHoneyScript(wrong_creation, bct_honey)};
+    BOOST_REQUIRE(wrong_prefix_bct);
+    BOOST_CHECK(!maza::BctHoneyScript(*wrong_prefix_bct, bct_creation));
+    t.vout[0].scriptPubKey = *wrong_prefix_bct;
+    CheckIsNotStandard(t, "scriptpubkey");
+
+    t.vout[0].scriptPubKey = *maza::BuildBctHoneyScript(bct_creation, bct_honey);
     t.vout[0].scriptPubKey[51] ^= 1;
+    // Legacy IsBCTScript treats the honey suffix as opaque; changing its last
+    // byte does not change the fixed-width BCT classification.
+    CheckIsStandard(t);
+    t.vout[0].scriptPubKey = *maza::BuildBctHoneyScript(bct_creation, bct_honey);
+    t.vout[0].scriptPubKey[26] ^= 1;
     CheckIsNotStandard(t, "scriptpubkey");
     t.vout[0].scriptPubKey = GetScriptForDestination(PKHash(key.GetPubKey()));
 

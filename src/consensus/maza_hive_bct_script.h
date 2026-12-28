@@ -37,13 +37,11 @@ inline std::optional<std::span<const unsigned char>> BctHoneyScript(const CScrip
     return std::span<const unsigned char>{script.data(), script.size()}.subspan(27);
 }
 
-/** Recognize only the exact historical envelope accepted by Maza policy. */
-inline bool IsBctHoneyEnvelope(const CScript& script)
+/** Recognize the exact legacy envelope for the configured creation script.
+ * The 25-byte honey suffix is opaque to CScript::IsBCTScript. */
+inline bool IsBctHoneyEnvelope(const CScript& script, const CScript& creation)
 {
-    if (script.size() != 52 || script[25] != OP_RETURN || script[26] != 0xbe) return false;
-    CScript creation{script.begin(), script.begin() + 25};
-    CScript honey{script.begin() + 27, script.end()};
-    return BuildBctHoneyScript(creation, honey).has_value();
+    return BctHoneyScript(script, creation).has_value();
 }
 } // namespace maza
 

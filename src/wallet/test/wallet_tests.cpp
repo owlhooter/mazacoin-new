@@ -5,6 +5,7 @@
 #include <wallet/wallet.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -20,16 +21,20 @@
 #include <arith_uint256.h>
 #include <consensus/merkle.h>
 #include <consensus/maza_amount.h>
+#include <chain.h>
+#include <consensus/maza_hive_busybees.h>
 #include <consensus/maza_hive_bct_lookup.h>
 #include <consensus/maza_hive_bct_collector.h>
 #include <consensus/maza_hive_bct_script.h>
 #include <consensus/maza_hive_bee_count.h>
 #include <core_io.h>
+#include <wallet/crypter.h>
 #include <consensus/maza_hive_bee_selection.h>
 #include <consensus/maza_hive_binding.h>
 #include <consensus/maza_hive_challenge.h>
 #include <consensus/maza_hive_proof_decode.h>
 #include <consensus/maza_hive_sma.h>
+#include <chainparams.h>
 #include <deploymentstatus.h>
 #include <interfaces/chain.h>
 #include <interfaces/wallet.h>
@@ -60,6 +65,7 @@
 #include <wallet/spend.h>
 #include <wallet/test/util.h>
 #include <wallet/test/wallet_test_fixture.h>
+#include <wallet/walletdb.h>
 
 #include <boost/test/unit_test.hpp>
 #include <univalue.h>
@@ -106,8 +112,215 @@ BOOST_AUTO_TEST_CASE(MazaBeeKeeperCallbackClearsOnReplacement)
     BOOST_CHECK_EQUAL(current_calls, 2U);
 }
 
+BOOST_AUTO_TEST_CASE(MazaBeeKeeperCallbackInstallIfUnsetPreservesExistingCallback)
+{
+    std::atomic<unsigned int> existing_calls{0};
+    std::atomic<unsigned int> rejected_calls{0};
+    m_wallet.SetBeeKeeperWakeCallback({});
+    BOOST_CHECK(m_wallet.SetBeeKeeperWakeCallbackIfUnset(
+        [&](const CWallet::BeeKeeperAttempt&) { ++existing_calls; }));
+    BOOST_CHECK(!m_wallet.SetBeeKeeperWakeCallbackIfUnset(
+        [&](const CWallet::BeeKeeperAttempt&) { ++rejected_calls; }));
+
+    std::function<void(const CWallet::BeeKeeperAttempt&)> callback;
+    {
+        LOCK(m_wallet.cs_wallet);
+        callback = m_wallet.m_beekeeper_wake_callback;
+    }
+    BOOST_REQUIRE(callback);
+    const unsigned int calls_before{existing_calls.load()};
+    callback(CWallet::BeeKeeperAttempt{});
+    BOOST_CHECK_EQUAL(existing_calls.load(), calls_before + 1);
+    BOOST_CHECK_EQUAL(rejected_calls.load(), 0U);
+    m_wallet.SetBeeKeeperWakeCallback({});
+}
+
+BOOST_AUTO_TEST_CASE(MazaBeeKeeperInstallAttachesToWalletAlreadyLoaded)
+{
+    auto* const context{m_wallet_loader->context()};
+    BOOST_REQUIRE(context);
+    context->beekeeper_wallet_added_handler.reset();
+
+    const std::string wallet_name{"maza-beekeeper-loaded-before-hook"};
+    std::vector<bilingual_str> warnings;
+    auto created{m_wallet_loader->createWallet(wallet_name, SecureString{}, WALLET_FLAG_DESCRIPTORS, warnings)};
+    BOOST_REQUIRE_MESSAGE(created, util::ErrorString(created).original);
+    auto wallet_interface{std::move(created.value())};
+    CWallet* const wallet{wallet_interface->wallet()};
+    BOOST_REQUIRE(wallet);
+    wallet->SetBeeKeeperWakeCallback({});
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK(!wallet->m_beekeeper_wake_callback);
+    }
+
+    node::InstallBeeKeeperWakeCallbacks(*context);
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK(wallet->m_beekeeper_wake_callback);
+    }
+
+    wallet_interface.reset();
+    auto loaded{GetWallet(*context, wallet_name)};
+    BOOST_REQUIRE(loaded);
+    BOOST_CHECK(RemoveWallet(*context, loaded, std::nullopt, warnings));
+    context->beekeeper_wallet_added_handler.reset();
+}
+
+BOOST_AUTO_TEST_CASE(MazaBeeKeeperCallbackReinstallsAfterWalletReload)
+{
+    auto* const context{m_wallet_loader->context()};
+    BOOST_REQUIRE(context);
+    node::InstallBeeKeeperWakeCallbacks(*context);
+
+    const std::string wallet_name{"maza-beekeeper-runtime-reload"};
+    SecureString passphrase{"maza-beekeeper-reload-passphrase"};
+    std::vector<bilingual_str> warnings;
+    auto created{m_wallet_loader->createWallet(wallet_name, SecureString{}, WALLET_FLAG_DESCRIPTORS, warnings)};
+    BOOST_REQUIRE_MESSAGE(created, util::ErrorString(created).original);
+    auto wallet_interface{std::move(created.value())};
+    CWallet* const created_wallet{wallet_interface->wallet()};
+    BOOST_REQUIRE(created_wallet);
+    BOOST_REQUIRE(created_wallet->EncryptWallet(passphrase));
+    BOOST_CHECK(created_wallet->IsLocked());
+    wallet_interface.reset();
+    auto loaded{GetWallet(*context, wallet_name)};
+    BOOST_REQUIRE(loaded);
+    BOOST_CHECK(RemoveWallet(*context, loaded, std::nullopt, warnings));
+    loaded.reset();
+
+    auto reloaded{m_wallet_loader->loadWallet(wallet_name, warnings)};
+    BOOST_REQUIRE_MESSAGE(reloaded, util::ErrorString(reloaded).original);
+    auto reloaded_interface{std::move(reloaded.value())};
+    CWallet* const wallet{reloaded_interface->wallet()};
+    BOOST_REQUIRE(wallet);
+    BOOST_CHECK(wallet->IsLocked());
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK(wallet->m_beekeeper_wake_callback);
+    }
+    BOOST_REQUIRE(wallet->Unlock(passphrase));
+    BOOST_CHECK(!wallet->IsLocked());
+
+    reloaded_interface.reset();
+    auto reloaded_wallet{GetWallet(*context, wallet_name)};
+    BOOST_REQUIRE(reloaded_wallet);
+    BOOST_CHECK(RemoveWallet(*context, reloaded_wallet, std::nullopt, warnings));
+    reloaded_wallet.reset();
+    context->beekeeper_wallet_added_handler.reset();
+}
+
+BOOST_AUTO_TEST_CASE(MazaWalletUnloadReleasesPendingScheduledRelock)
+{
+    auto* const context{m_wallet_loader->context()};
+    BOOST_REQUIRE(context);
+    context->scheduler = m_node.scheduler.get();
+    BOOST_REQUIRE(context->scheduler);
+    const std::string wallet_name{"maza-pending-relock-unload"};
+    std::vector<bilingual_str> warnings;
+    auto created{m_wallet_loader->createWallet(wallet_name, SecureString{}, WALLET_FLAG_DESCRIPTORS, warnings)};
+    BOOST_REQUIRE_MESSAGE(created, util::ErrorString(created).original);
+    auto wallet_interface{std::move(created.value())};
+    CWallet* const wallet_ptr{wallet_interface->wallet()};
+    BOOST_REQUIRE(wallet_ptr);
+    SecureString passphrase{"maza-pending-relock-unload-passphrase"};
+    BOOST_REQUIRE(wallet_ptr->EncryptWallet(passphrase));
+    wallet_interface.reset();
+
+    auto wallet{GetWallet(*context, wallet_name)};
+    BOOST_REQUIRE(wallet);
+    std::weak_ptr<CWallet> weak_wallet{wallet};
+    const auto commands{GetWalletRPCCommands()};
+    const auto passphrase_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletpassphrase";
+    })};
+    BOOST_REQUIRE(passphrase_command != commands.end());
+    JSONRPCRequest request;
+    request.context = context;
+    request.URI = "/wallet/" + wallet_name;
+    request.strMethod = "walletpassphrase";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-pending-relock-unload-passphrase");
+    request.params.push_back(5);
+    UniValue result;
+    BOOST_REQUIRE(passphrase_command->actor(request, result, true));
+    BOOST_CHECK(!wallet->IsLocked());
+    int64_t old_relock_time;
+    {
+        LOCK(wallet->cs_wallet);
+        old_relock_time = wallet->nRelockTime;
+    }
+
+    BOOST_REQUIRE(RemoveWallet(*context, wallet, std::nullopt, warnings));
+    wallet.reset();
+    const auto release_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    while (!weak_wallet.expired() && std::chrono::steady_clock::now() < release_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    BOOST_CHECK(weak_wallet.expired());
+
+    // Reload the same wallet name while the old wallet's scheduled relock is
+    // still pending. Its callback must remain tied to the destroyed instance.
+    BOOST_REQUIRE_LT(GetTime(), old_relock_time);
+    auto reloaded{m_wallet_loader->loadWallet(wallet_name, warnings)};
+    BOOST_REQUIRE_MESSAGE(reloaded, util::ErrorString(reloaded).original);
+    auto reloaded_interface{std::move(reloaded.value())};
+    BOOST_REQUIRE(reloaded_interface->wallet());
+    reloaded_interface.reset();
+    auto reloaded_wallet{GetWallet(*context, wallet_name)};
+    BOOST_REQUIRE(reloaded_wallet);
+    std::weak_ptr<CWallet> weak_reloaded_wallet{reloaded_wallet};
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-pending-relock-unload-passphrase");
+    request.params.push_back(20);
+    BOOST_REQUIRE(passphrase_command->actor(request, result, true));
+    BOOST_CHECK(!reloaded_wallet->IsLocked());
+
+    const auto seconds_until_old_relock{old_relock_time + 1 - GetTime()};
+    BOOST_REQUIRE_GT(seconds_until_old_relock, 0);
+    std::this_thread::sleep_for(std::chrono::seconds{seconds_until_old_relock});
+    // The old scheduled event has now reached its due time. It must not relock
+    // the new wallet instance, which has its own later timeout.
+    BOOST_CHECK(!reloaded_wallet->IsLocked());
+
+    const auto lock_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletlock";
+    })};
+    BOOST_REQUIRE(lock_command != commands.end());
+    request.strMethod = "walletlock";
+    request.params = UniValue(UniValue::VARR);
+    BOOST_REQUIRE(lock_command->actor(request, result, true));
+    BOOST_CHECK(reloaded_wallet->IsLocked());
+    BOOST_REQUIRE(RemoveWallet(*context, reloaded_wallet, std::nullopt, warnings));
+    reloaded_wallet.reset();
+    const auto reloaded_release_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    while (!weak_reloaded_wallet.expired() && std::chrono::steady_clock::now() < reloaded_release_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    BOOST_CHECK(weak_reloaded_wallet.expired());
+}
+
 BOOST_AUTO_TEST_CASE(MazaBeeKeeperCallbackInstallationRechecksTip)
 {
+    const uint256 stale_tip{GetRandHash()};
+    {
+        std::lock_guard lock{m_wallet.m_beekeeper_state_mutex};
+        BOOST_REQUIRE(m_wallet.m_beekeeper_wake_state.ShouldAttempt(stale_tip, 100));
+    }
+
+    m_wallet.SetBeeKeeperWakeCallback([](const CWallet::BeeKeeperAttempt&) {});
+
+    {
+        std::lock_guard lock{m_wallet.m_beekeeper_state_mutex};
+        BOOST_CHECK(m_wallet.m_beekeeper_wake_state.LastTip() != stale_tip);
+    }
+    m_wallet.SetBeeKeeperWakeCallback({});
+}
+
+BOOST_AUTO_TEST_CASE(MazaBeeKeeperCallbackReplacementRechecksTip)
+{
+    m_wallet.SetBeeKeeperWakeCallback([](const CWallet::BeeKeeperAttempt&) {});
+
     const uint256 stale_tip{GetRandHash()};
     {
         std::lock_guard lock{m_wallet.m_beekeeper_state_mutex};
@@ -141,6 +354,33 @@ BOOST_AUTO_TEST_CASE(MazaBeeKeeperCallbackClearReleasesCapturedOwner)
     m_wallet.SetBeeKeeperWakeCallback([](const CWallet::BeeKeeperAttempt&) {});
     BOOST_CHECK(weak_owner.expired());
     m_wallet.SetBeeKeeperWakeCallback({});
+    {
+        LOCK(m_wallet.cs_wallet);
+        BOOST_CHECK(!m_wallet.m_beekeeper_wake_callback);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(MazaBeeKeeperCallbackClearCancelsPendingQueueRetry)
+{
+    std::atomic<bool> retry_ran{false};
+    auto queue{std::make_shared<node::LatestTipWakeQueue<int>>(
+        [&](const int&, const auto&, bool) { retry_ran.store(true, std::memory_order_release); })};
+    m_wallet.SetBeeKeeperWakeCallback([queue](const CWallet::BeeKeeperAttempt&) {
+        queue->Enqueue(1, std::chrono::seconds{1}, true);
+    });
+    queue.reset();
+
+    std::function<void(const CWallet::BeeKeeperAttempt&)> callback;
+    {
+        LOCK(m_wallet.cs_wallet);
+        callback = m_wallet.m_beekeeper_wake_callback;
+    }
+    BOOST_REQUIRE(callback);
+    callback(CWallet::BeeKeeperAttempt{});
+    callback = {};
+    m_wallet.SetBeeKeeperWakeCallback({});
+
+    BOOST_CHECK(!retry_ran.load(std::memory_order_acquire));
     {
         LOCK(m_wallet.cs_wallet);
         BOOST_CHECK(!m_wallet.m_beekeeper_wake_callback);
@@ -243,6 +483,115 @@ BOOST_AUTO_TEST_CASE(MazaBeeKeeperRpcUnloadWalletDrainsRunningCallback)
     BOOST_CHECK(result.isObject());
     BOOST_CHECK(cancellation_seen);
     BOOST_CHECK(!GetWallet(*m_wallet_loader->context(), wallet_name));
+}
+
+BOOST_AUTO_TEST_CASE(MazaBeeKeeperInstallsCallbackForWalletLoadedAfterStartup)
+{
+    auto* const context{m_wallet_loader->context()};
+    BOOST_REQUIRE(context);
+
+    const std::string wallet_already_loaded{"maza-beekeeper-preloaded"};
+    std::vector<bilingual_str> warnings;
+    auto preloaded_created{m_wallet_loader->createWallet(wallet_already_loaded, SecureString{}, WALLET_FLAG_DESCRIPTORS, warnings)};
+    BOOST_REQUIRE_MESSAGE(preloaded_created, util::ErrorString(preloaded_created).original);
+    auto preloaded_interface{std::move(preloaded_created.value())};
+    preloaded_interface.reset();
+    auto preloaded{GetWallet(*context, wallet_already_loaded)};
+    BOOST_REQUIRE(preloaded);
+
+    node::InstallBeeKeeperWakeCallbacks(*context);
+    node::InstallBeeKeeperWakeCallbacks(*context);
+    {
+        LOCK(preloaded->cs_wallet);
+        BOOST_CHECK(preloaded->m_beekeeper_wake_callback);
+    }
+
+    const std::string wallet_name{"maza-beekeeper-dynamic-load"};
+    auto created{m_wallet_loader->createWallet(wallet_name, SecureString{}, WALLET_FLAG_DESCRIPTORS, warnings)};
+    BOOST_REQUIRE_MESSAGE(created, util::ErrorString(created).original);
+    auto wallet_interface{std::move(created.value())};
+    CWallet* const wallet{wallet_interface->wallet()};
+    BOOST_REQUIRE(wallet);
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK(wallet->m_beekeeper_wake_callback);
+    }
+
+    wallet_interface.reset();
+    auto loaded{GetWallet(*context, wallet_name)};
+    BOOST_REQUIRE(loaded);
+    context->beekeeper_wallet_added_handler.reset();
+    {
+        LOCK(loaded->cs_wallet);
+        BOOST_CHECK(!loaded->m_beekeeper_wake_callback);
+    }
+    {
+        LOCK(preloaded->cs_wallet);
+        BOOST_CHECK(!preloaded->m_beekeeper_wake_callback);
+    }
+    BOOST_CHECK(RemoveWallet(*context, loaded, std::nullopt, warnings));
+    BOOST_CHECK(RemoveWallet(*context, preloaded, std::nullopt, warnings));
+
+    const std::string wallet_after_disconnect{"maza-beekeeper-after-disconnect"};
+    auto created_after_disconnect{m_wallet_loader->createWallet(wallet_after_disconnect, SecureString{}, WALLET_FLAG_DESCRIPTORS, warnings)};
+    BOOST_REQUIRE_MESSAGE(created_after_disconnect, util::ErrorString(created_after_disconnect).original);
+    auto disconnected_wallet_interface{std::move(created_after_disconnect.value())};
+    CWallet* const disconnected_wallet_ptr{disconnected_wallet_interface->wallet()};
+    BOOST_REQUIRE(disconnected_wallet_ptr);
+    {
+        LOCK(disconnected_wallet_ptr->cs_wallet);
+        BOOST_CHECK(!disconnected_wallet_ptr->m_beekeeper_wake_callback);
+    }
+    disconnected_wallet_interface.reset();
+    auto disconnected_wallet{GetWallet(*context, wallet_after_disconnect)};
+    BOOST_REQUIRE(disconnected_wallet);
+    BOOST_CHECK(RemoveWallet(*context, disconnected_wallet, std::nullopt, warnings));
+}
+
+BOOST_AUTO_TEST_CASE(MazaBeeKeeperWalletAddedHandlerWaitsForInFlightCallback)
+{
+    auto* const context{m_wallet_loader->context()};
+    BOOST_REQUIRE(context);
+    const std::string wallet_name{"maza-beekeeper-inflight-add"};
+    std::promise<void> callback_started_promise;
+    auto callback_started_future{callback_started_promise.get_future()};
+    std::promise<void> callback_release_promise;
+    auto callback_release{callback_release_promise.get_future().share()};
+    auto handler{HandleWalletAdded(*context, [&](const std::shared_ptr<CWallet>& wallet) {
+        if (wallet->GetName() != wallet_name) return;
+        callback_started_promise.set_value();
+        callback_release.wait();
+    })};
+
+    auto create_future{std::async(std::launch::async, [this, wallet_name] {
+        std::vector<bilingual_str> warnings;
+        return m_wallet_loader->createWallet(wallet_name, SecureString{}, WALLET_FLAG_DESCRIPTORS, warnings);
+    })};
+    // Wallet database creation can take several seconds on slow CI/storage;
+    // keep the teardown race deterministic without mistaking startup latency
+    // for a callback-registration failure.
+    const bool callback_started{callback_started_future.wait_for(std::chrono::seconds{30}) == std::future_status::ready};
+    auto disconnect_future{std::async(std::launch::async, [&handler] { handler.reset(); })};
+    const bool disconnected_before_callback_release{
+        disconnect_future.wait_for(std::chrono::milliseconds{100}) == std::future_status::ready};
+    callback_release_promise.set_value();
+    const bool creation_completed{create_future.wait_for(std::chrono::seconds{30}) == std::future_status::ready};
+    const bool disconnect_completed{disconnect_future.wait_for(std::chrono::seconds{30}) == std::future_status::ready};
+
+    BOOST_CHECK(callback_started);
+    BOOST_CHECK(!disconnected_before_callback_release);
+    BOOST_CHECK(creation_completed);
+    BOOST_CHECK(disconnect_completed);
+    if (!creation_completed || !disconnect_completed) return;
+
+    auto created{create_future.get()};
+    BOOST_REQUIRE_MESSAGE(created, util::ErrorString(created).original);
+    auto wallet_interface{std::move(created.value())};
+    wallet_interface.reset();
+    auto loaded{GetWallet(*context, wallet_name)};
+    BOOST_REQUIRE(loaded);
+    std::vector<bilingual_str> warnings;
+    BOOST_CHECK(RemoveWallet(*context, loaded, std::nullopt, warnings));
 }
 
 BOOST_AUTO_TEST_CASE(MazaBeeKeeperWakeLeavesUnencryptedWalletUnlocked)
@@ -868,6 +1217,287 @@ BOOST_FIXTURE_TEST_CASE(MazaCreateBeesCostSupportsMazaMoneyRange, ListCoinsTesti
     }
 }
 
+BOOST_FIXTURE_TEST_CASE(MazaCreateBeesUsesParentCostAtSubsidyBoundary, ListCoinsTestingSetup)
+{
+    auto& chainman{*Assert(m_node.chainman)};
+    auto& hive{const_cast<Consensus::Params&>(chainman.GetConsensus()).maza.hive_gate};
+    const int original_interval{hive.bee_halving_interval};
+    const CAmount original_minimum_cost{hive.bee_min_cost};
+    struct RestoreCostParams {
+        Consensus::Params::Maza::HiveGate& hive;
+        int interval;
+        CAmount minimum_cost;
+        ~RestoreCostParams()
+        {
+            hive.bee_halving_interval = interval;
+            hive.bee_min_cost = minimum_cost;
+        }
+    } restore{hive, original_interval, original_minimum_cost};
+
+    const int tip_height{chainman.ActiveChain().Height()};
+    const int drop_height{hive.bee_min_difficulty ? 10 : 100000};
+    BOOST_REQUIRE_GT(tip_height, drop_height);
+    hive.bee_halving_interval = tip_height + 1 - drop_height;
+    hive.bee_min_cost = 1;
+    const auto parent_cost{CalculateHiveBctCost(hive, tip_height, 1, false)};
+    const auto inclusion_cost{CalculateHiveBctCost(hive, tip_height + 1, 1, false)};
+    BOOST_REQUIRE(parent_cost);
+    BOOST_REQUIRE(inclusion_cost);
+    BOOST_REQUIRE_NE(*parent_cost, *inclusion_cost);
+
+    WalletContext context;
+    context.chain = m_node.chain.get();
+    context.args = Assert(m_node.args);
+    const std::shared_ptr<CWallet> wallet_ref{wallet.get(), [](CWallet*) {}};
+    auto wallet_interface{interfaces::MakeWallet(context, wallet_ref)};
+    const auto created{wallet_interface->createHiveBct(
+        1, /*community_contribution=*/false, std::nullopt, std::nullopt)};
+    BOOST_REQUIRE_MESSAGE(created, util::ErrorString(created).original);
+    BOOST_REQUIRE(!(*created)->vout.empty());
+    BOOST_CHECK_EQUAL((*created)->vout[0].nValue, *parent_cost);
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit, ListCoinsTestingSetup)
+{
+    auto& chainman{*Assert(m_node.chainman)};
+    auto& consensus{const_cast<Consensus::Params&>(chainman.GetConsensus())};
+    BOOST_REQUIRE_EQUAL(consensus.max_money, maza::MAX_OUTPUT_TOTAL);
+    const auto destination{*Assert(wallet->GetNewDestination(OutputType::LEGACY, "maza-balance"))};
+    const CAmount baseline{GetBalance(*wallet).m_mine_trusted};
+    COutPoint spendable_outpoint;
+    for (const auto nonce : {uint8_t{3}, uint8_t{4}}) {
+        CMutableTransaction tx;
+        tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256{nonce}), 0});
+        tx.vout.emplace_back(30'000'000 * COIN, GetScriptForDestination(destination));
+        const auto tx_ref{MakeTransactionRef(std::move(tx))};
+        if (nonce == 3) spendable_outpoint = COutPoint{tx_ref->GetHash(), 0};
+        {
+            LOCK(cs_main);
+            chainman.ActiveChainstate().CoinsTip().AddCoin(
+                COutPoint{tx_ref->GetHash(), 0},
+                Coin{tx_ref->vout[0], chainman.ActiveChain().Height(), /*coinbase=*/false}, false);
+        }
+        wallet->AddToWallet(tx_ref, TxStateConfirmed{chainman.ActiveChain().Tip()->GetBlockHash(),
+                                                      chainman.ActiveChain().Height(), 1});
+    }
+    const auto total{GetBalance(*wallet).m_mine_trusted};
+    BOOST_CHECK_EQUAL(total - baseline, 60'000'000 * COIN);
+    BOOST_CHECK_GT(total, MAX_MONEY);
+    BOOST_CHECK_LE(total, consensus.max_money);
+    const auto address_balances{GetAddressBalances(*wallet)};
+    BOOST_REQUIRE(address_balances.contains(destination));
+    BOOST_CHECK_EQUAL(address_balances.at(destination), 60'000'000 * COIN);
+
+    const CKey watch_only_key{GenerateRandomKey()};
+    const CScript watch_only_script{GetScriptForDestination(PKHash{watch_only_key.GetPubKey().GetID()})};
+    FlatSigningProvider watch_only_provider;
+    std::string watch_only_error;
+    auto watch_only_descriptors{Parse("raw(" + HexStr(watch_only_script) + ")",
+                                      watch_only_provider, watch_only_error,
+                                      /*require_checksum=*/false)};
+    BOOST_REQUIRE_EQUAL(watch_only_descriptors.size(), 1U);
+    {
+        LOCK(wallet->cs_wallet);
+        wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        WalletDescriptor watch_only_descriptor{std::move(watch_only_descriptors.front()), 0, 0, 0, 0};
+        BOOST_REQUIRE(wallet->AddWalletDescriptor(watch_only_descriptor, watch_only_provider, "", false));
+    }
+    CMutableTransaction watch_only_tx;
+    watch_only_tx.nLockTime = 9469;
+    watch_only_tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256{7}), 0});
+    watch_only_tx.vout.emplace_back(11'000'000 * COIN, watch_only_script);
+    const auto watch_only_ref{MakeTransactionRef(std::move(watch_only_tx))};
+    const COutPoint watch_only_outpoint{watch_only_ref->GetHash(), 0};
+    {
+        LOCK(cs_main);
+        chainman.ActiveChainstate().CoinsTip().AddCoin(
+            watch_only_outpoint,
+            Coin{watch_only_ref->vout[0], chainman.ActiveChain().Height(), /*coinbase=*/false}, false);
+    }
+    wallet->AddToWallet(watch_only_ref, TxStateConfirmed{
+        chainman.ActiveChain().Tip()->GetBlockHash(), chainman.ActiveChain().Height(), 1});
+    const auto with_watch_only{GetBalance(*wallet)};
+    BOOST_CHECK_EQUAL(with_watch_only.m_mine_trusted, baseline + 60'000'000 * COIN);
+    const auto watch_only_address_balances{GetAddressBalances(*wallet)};
+    CTxDestination watch_only_destination;
+    BOOST_REQUIRE(ExtractDestination(watch_only_script, watch_only_destination));
+    BOOST_REQUIRE(watch_only_address_balances.contains(watch_only_destination));
+    BOOST_CHECK_EQUAL(watch_only_address_balances.at(watch_only_destination), 11'000'000 * COIN);
+
+    const CKey watch_only_external_key{GenerateRandomKey()};
+    CMutableTransaction watch_only_external_parent;
+    watch_only_external_parent.nLockTime = 9468;
+    watch_only_external_parent.vin.emplace_back(COutPoint{Txid::FromUint256(uint256{8}), 0});
+    watch_only_external_parent.vout.emplace_back(
+        8'000'000 * COIN, GetScriptForRawPubKey(watch_only_external_key.GetPubKey()));
+    const CTransactionRef watch_only_external_parent_ref{
+        MakeTransactionRef(std::move(watch_only_external_parent))};
+    const auto watch_parent_height{chainman.ActiveChain().Height()};
+    {
+        LOCK(cs_main);
+        chainman.ActiveChainstate().CoinsTip().AddCoin(
+            COutPoint{watch_only_external_parent_ref->GetHash(), 0},
+            Coin{watch_only_external_parent_ref->vout[0], watch_parent_height, /*coinbase=*/false}, false);
+    }
+    const auto watch_only_pending_tx{CreateValidMempoolTransaction(
+        watch_only_external_parent_ref, 0, watch_parent_height, watch_only_external_key,
+        watch_only_script, 4'000'000 * COIN)};
+    const CTransactionRef watch_only_pending_ref{MakeTransactionRef(watch_only_pending_tx)};
+    BOOST_REQUIRE(WITH_LOCK(m_node.mempool->cs,
+        return m_node.mempool->GetIter(watch_only_pending_ref->GetHash()).has_value()));
+    wallet->AddToWallet(watch_only_pending_ref, TxStateInMempool{});
+    const auto with_watch_only_pending{GetBalance(*wallet)};
+    BOOST_CHECK_EQUAL(with_watch_only_pending.m_mine_trusted, baseline + 60'000'000 * COIN);
+    BOOST_CHECK_EQUAL(with_watch_only_pending.m_mine_untrusted_pending, 0);
+    const auto watch_only_pending_addresses{GetAddressBalances(*wallet)};
+    BOOST_REQUIRE(watch_only_pending_addresses.contains(watch_only_destination));
+    BOOST_CHECK_EQUAL(watch_only_pending_addresses.at(watch_only_destination), 11'000'000 * COIN);
+
+    CMutableTransaction nonmempool_watch_spend;
+    nonmempool_watch_spend.nLockTime = 9467;
+    nonmempool_watch_spend.vin.emplace_back(watch_only_outpoint);
+    wallet->AddToWallet(MakeTransactionRef(std::move(nonmempool_watch_spend)), TxStateInactive{});
+    const auto with_nonmempool_watch_spend{GetBalance(
+        *wallet, /*min_depth=*/0, /*avoid_reuse=*/true, /*include_nonmempool=*/true)};
+    BOOST_CHECK_EQUAL(with_nonmempool_watch_spend.m_mine_nonmempool, 0);
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.args = Assert(m_node.args);
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet.get(), [](CWallet*) {});
+    }
+    const auto rpc_commands{GetWalletRPCCommands()};
+    const auto getbalances_command{std::find_if(rpc_commands.begin(), rpc_commands.end(),
+        [](const CRPCCommand& command) { return command.name == "getbalances"; })};
+    BOOST_REQUIRE(getbalances_command != rpc_commands.end());
+    JSONRPCRequest getbalances_request;
+    getbalances_request.context = &rpc_context;
+    getbalances_request.strMethod = "getbalances";
+    getbalances_request.params = UniValue(UniValue::VARR);
+    UniValue getbalances_result;
+    BOOST_REQUIRE(getbalances_command->actor(getbalances_request, getbalances_result, true));
+    const auto mine_balances{getbalances_result.find_value("mine")};
+    BOOST_CHECK_EQUAL(AmountFromValue(mine_balances.find_value("trusted")),
+                      baseline + 60'000'000 * COIN);
+    BOOST_CHECK_EQUAL(AmountFromValue(mine_balances.find_value("untrusted_pending")), 0);
+    BOOST_CHECK_EQUAL(AmountFromValue(mine_balances.find_value("nonmempool")), 0);
+    const auto getbalance_command{std::find_if(rpc_commands.begin(), rpc_commands.end(),
+        [](const CRPCCommand& command) { return command.name == "getbalance"; })};
+    BOOST_REQUIRE(getbalance_command != rpc_commands.end());
+    JSONRPCRequest getbalance_request;
+    getbalance_request.context = &rpc_context;
+    getbalance_request.strMethod = "getbalance";
+    getbalance_request.params = UniValue(UniValue::VARR);
+    UniValue getbalance_result;
+    BOOST_REQUIRE(getbalance_command->actor(getbalance_request, getbalance_result, true));
+    BOOST_CHECK_EQUAL(AmountFromValue(getbalance_result), baseline + 60'000'000 * COIN);
+
+    CMutableTransaction untrusted_tx;
+    untrusted_tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256{5}), 0});
+    untrusted_tx.vout.emplace_back(7'000'000 * COIN, GetScriptForDestination(destination));
+    wallet->AddToWallet(MakeTransactionRef(std::move(untrusted_tx)), TxStateInactive{});
+    const auto with_untrusted{GetBalance(*wallet)};
+    BOOST_CHECK_EQUAL(with_untrusted.m_mine_trusted, total);
+    BOOST_CHECK_EQUAL(with_untrusted.m_mine_untrusted_pending, 0);
+    const auto address_balances_with_untrusted{GetAddressBalances(*wallet)};
+    BOOST_REQUIRE(address_balances_with_untrusted.contains(destination));
+    BOOST_CHECK_EQUAL(address_balances_with_untrusted.at(destination), 60'000'000 * COIN);
+
+    CMutableTransaction pending_tx;
+    pending_tx.nLockTime = 9472;
+    pending_tx.vin.emplace_back(spendable_outpoint);
+    pending_tx.vout.emplace_back(7'000'000 * COIN, GetScriptForDestination(destination));
+    const auto pending_ref{MakeTransactionRef(std::move(pending_tx))};
+    wallet->AddToWallet(pending_ref, TxStateInMempool{});
+    {
+        LOCK(wallet->cs_wallet);
+        wallet->mapWallet.at(pending_ref->GetHash()).m_cached_from_me = true;
+    }
+    wallet->m_spend_zero_conf_change = true;
+    const auto with_pending{GetBalance(*wallet)};
+    BOOST_CHECK_EQUAL(with_pending.m_mine_trusted, total - 23'000'000 * COIN);
+    BOOST_CHECK_EQUAL(with_pending.m_mine_untrusted_pending, 0);
+    const auto pending_address_balances{GetAddressBalances(*wallet)};
+    BOOST_REQUIRE(pending_address_balances.contains(destination));
+    BOOST_CHECK_EQUAL(pending_address_balances.at(destination), 37'000'000 * COIN);
+
+    const CKey external_key{GenerateRandomKey()};
+    CMutableTransaction external_parent;
+    external_parent.nLockTime = 9470;
+    external_parent.vin.emplace_back(COutPoint{Txid::FromUint256(uint256{6}), 0});
+    external_parent.vout.emplace_back(10'000'000 * COIN,
+                                      GetScriptForRawPubKey(external_key.GetPubKey()));
+    const CTransactionRef external_parent_ref{MakeTransactionRef(std::move(external_parent))};
+    const auto tip_height{chainman.ActiveChain().Height()};
+    {
+        LOCK(cs_main);
+        chainman.ActiveChainstate().CoinsTip().AddCoin(
+            COutPoint{external_parent_ref->GetHash(), 0},
+            Coin{external_parent_ref->vout[0], tip_height, /*coinbase=*/false}, false);
+    }
+    const CMutableTransaction external_pending_tx{CreateValidMempoolTransaction(
+        external_parent_ref, 0, tip_height, external_key, GetScriptForDestination(destination),
+        5'000'000 * COIN)};
+    const CTransactionRef external_pending_ref{MakeTransactionRef(external_pending_tx)};
+    BOOST_REQUIRE(WITH_LOCK(m_node.mempool->cs, return m_node.mempool->GetIter(external_pending_ref->GetHash()).has_value()));
+    wallet->AddToWallet(external_pending_ref, TxStateInMempool{});
+    const auto with_external_pending{GetBalance(*wallet)};
+    BOOST_CHECK_EQUAL(with_external_pending.m_mine_trusted, with_pending.m_mine_trusted);
+    BOOST_CHECK_EQUAL(with_external_pending.m_mine_untrusted_pending, 5'000'000 * COIN);
+    const auto external_pending_addresses{GetAddressBalances(*wallet)};
+    BOOST_REQUIRE(external_pending_addresses.contains(destination));
+    BOOST_CHECK_EQUAL(external_pending_addresses.at(destination), 37'000'000 * COIN);
+    const auto getunconfirmedbalance_command{std::find_if(rpc_commands.begin(), rpc_commands.end(),
+        [](const CRPCCommand& command) { return command.name == "getunconfirmedbalance"; })};
+    BOOST_REQUIRE(getunconfirmedbalance_command != rpc_commands.end());
+    JSONRPCRequest getunconfirmedbalance_request;
+    getunconfirmedbalance_request.context = &rpc_context;
+    getunconfirmedbalance_request.strMethod = "getunconfirmedbalance";
+    getunconfirmedbalance_request.params = UniValue(UniValue::VARR);
+    UniValue getunconfirmedbalance_result;
+    BOOST_REQUIRE(getunconfirmedbalance_command->actor(
+        getunconfirmedbalance_request, getunconfirmedbalance_result, true));
+    BOOST_CHECK_EQUAL(AmountFromValue(getunconfirmedbalance_result), 5'000'000 * COIN);
+    const auto getwalletinfo_command{std::find_if(rpc_commands.begin(), rpc_commands.end(),
+        [](const CRPCCommand& command) { return command.name == "getwalletinfo"; })};
+    BOOST_REQUIRE(getwalletinfo_command != rpc_commands.end());
+    JSONRPCRequest getwalletinfo_request;
+    getwalletinfo_request.context = &rpc_context;
+    getwalletinfo_request.strMethod = "getwalletinfo";
+    getwalletinfo_request.params = UniValue(UniValue::VARR);
+    UniValue getwalletinfo_result;
+    BOOST_REQUIRE(getwalletinfo_command->actor(getwalletinfo_request, getwalletinfo_result, true));
+    const auto expected_walletinfo_balances{GetBalance(*wallet, /*min_depth=*/0,
+                                                         /*avoid_reuse=*/false,
+                                                         /*include_nonmempool=*/false)};
+    BOOST_CHECK_EQUAL(AmountFromValue(getwalletinfo_result.find_value("balance")),
+                      expected_walletinfo_balances.m_mine_trusted);
+    BOOST_CHECK_EQUAL(AmountFromValue(getwalletinfo_result.find_value("unconfirmed_balance")),
+                      expected_walletinfo_balances.m_mine_untrusted_pending);
+    BOOST_CHECK_EQUAL(AmountFromValue(getwalletinfo_result.find_value("immature_balance")),
+                      expected_walletinfo_balances.m_mine_immature);
+
+    const CAmount immature_baseline{GetBalance(*wallet).m_mine_immature};
+    const CBlock immature_block{CreateAndProcessBlock(
+        {}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()))};
+    const CTransactionRef immature_reward{immature_block.vtx.front()};
+    wallet->AddToWallet(immature_reward, TxStateConfirmed{
+        immature_block.GetHash(), chainman.ActiveChain().Height(), 0});
+    const auto with_immature{GetBalance(*wallet)};
+    BOOST_CHECK_EQUAL(with_immature.m_mine_immature - immature_baseline,
+                      immature_reward->vout[0].nValue);
+    BOOST_CHECK_EQUAL(with_immature.m_mine_trusted, with_external_pending.m_mine_trusted);
+    UniValue getwalletinfo_after_immature;
+    BOOST_REQUIRE(getwalletinfo_command->actor(
+        getwalletinfo_request, getwalletinfo_after_immature, true));
+    BOOST_CHECK_EQUAL(AmountFromValue(getwalletinfo_after_immature.find_value("immature_balance")),
+                      with_immature.m_mine_immature);
+    BOOST_CHECK_EQUAL(AmountFromValue(getwalletinfo_after_immature.find_value("unconfirmed_balance")),
+                      with_immature.m_mine_untrusted_pending);
+}
+
 BOOST_FIXTURE_TEST_CASE(MazaWalletCreatesFundedHighValueBctOutputs, ListCoinsTestingSetup)
 {
     auto& chainman{*Assert(m_node.chainman)};
@@ -999,7 +1629,10 @@ BOOST_FIXTURE_TEST_CASE(MazaWalletHighValueBctMaturesAndBuildsHiveProof, ListCoi
     auto& hive{consensus.maza.hive_gate};
     constexpr CAmount GROSS_BCT_COST{2'000'000'000LL * COIN};
     constexpr CAmount FUNDING_VALUE{2'100'000'000LL * COIN};
-    hive.bee_min_cost = 30'000'000 * COIN;
+    // This test targets high-value admission and internal acceptance, not
+    // solve-probability. Keep enough funded candidates that the regtest Hive
+    // target cannot make the fixture intermittently run out of passing bees.
+    hive.bee_min_cost = 1'000'000 * COIN;
 
     const auto honey{*Assert(wallet->GetNewDestination(OutputType::LEGACY, "mature-high-bct-honey"))};
     const auto change{*Assert(wallet->GetNewDestination(OutputType::LEGACY, "mature-high-bct-change"))};
@@ -1016,6 +1649,10 @@ BOOST_FIXTURE_TEST_CASE(MazaWalletHighValueBctMaturesAndBuildsHiveProof, ListCoi
     }
     wallet->AddToWallet(funding, TxStateConfirmed{chainman.ActiveChain().Tip()->GetBlockHash(),
                                                   chainman.ActiveChain().Height(), 1});
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK(wallet->IsSpendable(funding_outpoint));
+    }
     const CAmount near_cap_trusted_balance{GetBalance(*wallet).m_mine_trusted};
     BOOST_CHECK_GE(near_cap_trusted_balance, FUNDING_VALUE);
     BOOST_CHECK(WalletMoneyRange(near_cap_trusted_balance));
@@ -1075,6 +1712,20 @@ BOOST_FIXTURE_TEST_CASE(MazaWalletHighValueBctMaturesAndBuildsHiveProof, ListCoi
     const auto bct_block{CreateAndProcessBlock(
         {CMutableTransaction(*created->tx)}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()))};
     BOOST_REQUIRE_EQUAL(bct_block.vtx.at(1)->GetHash(), created->tx->GetHash());
+    const auto* accepted_bct_index{chainman.m_blockman.LookupBlockIndex(bct_block.GetHash())};
+    BOOST_REQUIRE(accepted_bct_index);
+    CBlock accepted_bct_block;
+    BOOST_REQUIRE(chainman.m_blockman.ReadBlock(accepted_bct_block, *accepted_bct_index));
+    BOOST_REQUIRE_EQUAL(accepted_bct_block.vtx.at(1)->GetHash(), created->tx->GetHash());
+    BOOST_CHECK_GT(accepted_bct_block.vtx.at(1)->vout.at(0).nValue, MAX_MONEY);
+    CAmount accepted_bct_output_total{0};
+    for (const CTxOut& output : accepted_bct_block.vtx.at(1)->vout) {
+        BOOST_REQUIRE(maza::MazaMoneyRange(output.nValue));
+        BOOST_REQUIRE_LE(accepted_bct_output_total,
+                         consensus.max_money - output.nValue);
+        accepted_bct_output_total += output.nValue;
+    }
+    BOOST_CHECK(maza::MazaMoneyRange(accepted_bct_output_total));
     const int bct_height{chainman.ActiveChain().Height()};
     {
         LOCK(wallet->cs_wallet);
@@ -1088,6 +1739,37 @@ BOOST_FIXTURE_TEST_CASE(MazaWalletHighValueBctMaturesAndBuildsHiveProof, ListCoi
         wallet->SetLastBlockProcessed(chainman.ActiveChain().Height(),
                                       chainman.ActiveChain().Tip()->GetBlockHash());
     }
+    WalletContext high_value_rpc_context;
+    high_value_rpc_context.chain = m_node.chain.get();
+    high_value_rpc_context.args = Assert(m_node.args);
+    {
+        LOCK(high_value_rpc_context.wallets_mutex);
+        high_value_rpc_context.wallets.emplace_back(wallet.get(), [](CWallet*) {});
+    }
+    const auto high_value_rpc_commands{GetWalletRPCCommands()};
+    const auto high_value_hive_info_command{
+        std::find_if(high_value_rpc_commands.begin(), high_value_rpc_commands.end(),
+                     [](const CRPCCommand& command) {
+                         return command.name == "gethiveinfo";
+                     })};
+    BOOST_REQUIRE(high_value_hive_info_command != high_value_rpc_commands.end());
+    JSONRPCRequest high_value_hive_info_request;
+    high_value_hive_info_request.context = &high_value_rpc_context;
+    high_value_hive_info_request.strMethod = "gethiveinfo";
+    high_value_hive_info_request.params = UniValue(UniValue::VARR);
+    high_value_hive_info_request.params.push_back(false);
+    high_value_hive_info_request.params.push_back(1);
+    UniValue high_value_hive_info;
+    BOOST_REQUIRE(high_value_hive_info_command->actor(
+        high_value_hive_info_request, high_value_hive_info, true));
+    BOOST_CHECK_EQUAL(high_value_hive_info.find_value("bct_count").getInt<int>(), 1);
+    const UniValue& high_value_hive_summary{high_value_hive_info.find_value("summary")};
+    const UniValue& high_value_hive_bees{high_value_hive_info.find_value("bees")};
+    BOOST_REQUIRE_EQUAL(high_value_hive_bees.size(), 1U);
+    BOOST_CHECK_EQUAL(high_value_hive_summary.find_value("bee_fee_paid").getValStr(),
+                      ValueFromAmount(GROSS_BCT_COST).getValStr());
+    BOOST_CHECK_EQUAL(high_value_hive_bees[0].find_value("bee_fee_paid").getValStr(),
+                      ValueFromAmount(GROSS_BCT_COST).getValStr());
     const CScript donation_script{hive.donation_script.begin(), hive.donation_script.end()};
     const auto candidate{maza::CandidateFromWalletTx(*created->tx, bct_height, creation,
                                                       donation_script, hive.contribution_factor)};
@@ -1103,6 +1785,24 @@ BOOST_FIXTURE_TEST_CASE(MazaWalletHighValueBctMaturesAndBuildsHiveProof, ListCoi
         {bct_height, GROSS_BCT_COST}, 0,
         maza::BeeCostParams{hive.bee_min_difficulty, hive.bee_halving_interval,
                             hive.bee_cost_factor, hive.bee_min_cost}).count);
+    const auto network_hive_info_command{
+        std::find_if(high_value_rpc_commands.begin(), high_value_rpc_commands.end(),
+                     [](const CRPCCommand& command) {
+                         return command.name == "getnetworkhiveinfo";
+                     })};
+    BOOST_REQUIRE(network_hive_info_command != high_value_rpc_commands.end());
+    JSONRPCRequest high_value_network_hive_info_request;
+    high_value_network_hive_info_request.context = &high_value_rpc_context;
+    high_value_network_hive_info_request.strMethod = "getnetworkhiveinfo";
+    high_value_network_hive_info_request.params = UniValue(UniValue::VARR);
+    high_value_network_hive_info_request.params.push_back(false);
+    UniValue high_value_network_hive_info;
+    BOOST_REQUIRE(network_hive_info_command->actor(
+        high_value_network_hive_info_request, high_value_network_hive_info, true));
+    BOOST_CHECK_EQUAL(high_value_network_hive_info.find_value("mature_bct_count").getInt<int>(), 1);
+    BOOST_CHECK_EQUAL(high_value_network_hive_info.find_value("mature_bee_count").getInt<int>(),
+                      mature.front().window.count);
+    BOOST_CHECK_EQUAL(high_value_network_hive_info.find_value("immature_bct_count").getInt<int>(), 0);
 
     const auto challenge{maza::HiveChallenge(*chainman.ActiveChain().Tip())};
     BOOST_REQUIRE(challenge);
@@ -1186,6 +1886,111 @@ BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperNodeContinuationRejectsStaleTipAttempt, Lis
     wallet->SetBeeKeeperWakeCallback({});
 }
 
+BOOST_FIXTURE_TEST_CASE(MazaListUnspentPreservesAboveBitcoinLimitMazaOutput, ListCoinsTestingSetup)
+{
+    auto& chainman{*Assert(m_node.chainman)};
+    constexpr CAmount output_value{30'000'000 * COIN};
+    BOOST_REQUIRE_GT(output_value, MAX_MONEY);
+    const auto destination{*Assert(wallet->GetNewDestination(OutputType::LEGACY, "maza-listunspent"))};
+    CMutableTransaction funding_tx;
+    funding_tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256{17}), 0});
+    funding_tx.vout.emplace_back(output_value, GetScriptForDestination(destination));
+    const CTransactionRef funding{MakeTransactionRef(std::move(funding_tx))};
+    {
+        LOCK(cs_main);
+        chainman.ActiveChainstate().CoinsTip().AddCoin(
+            COutPoint{funding->GetHash(), 0},
+            Coin{funding->vout.front(), chainman.ActiveChain().Height(), false}, false);
+    }
+    wallet->AddToWallet(funding, TxStateConfirmed{chainman.ActiveChain().Tip()->GetBlockHash(),
+                                                  chainman.ActiveChain().Height(), 1});
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.args = Assert(m_node.args);
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet.get(), [](CWallet*) {});
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "listunspent";
+    })};
+    BOOST_REQUIRE(command != commands.end());
+    JSONRPCRequest request;
+    request.context = &rpc_context;
+    request.strMethod = "listunspent";
+    request.params = UniValue::VARR;
+    request.params.push_back(0);
+    request.params.push_back(9999999);
+    request.params.push_back(UniValue::VARR);
+    request.params.push_back(true);
+    request.params.push_back(UniValue::VOBJ);
+    UniValue result;
+    BOOST_REQUIRE(command->actor(request, result, true));
+    const auto found{std::find_if(result.getValues().begin(), result.getValues().end(),
+        [&](const UniValue& entry) { return entry["txid"].get_str() == funding->GetHash().GetHex(); })};
+    BOOST_REQUIRE(found != result.getValues().end());
+    BOOST_CHECK_EQUAL(AmountFromValue((*found)["amount"]), output_value);
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaListUnspentAmountFiltersUseActiveMoneyRange, ListCoinsTestingSetup)
+{
+    auto& chainman{*Assert(m_node.chainman)};
+    constexpr CAmount output_value{30'000'000 * COIN};
+    const auto destination{*Assert(wallet->GetNewDestination(OutputType::LEGACY, "maza-listunspent-filter"))};
+    CMutableTransaction funding_tx;
+    funding_tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256{18}), 0});
+    funding_tx.vout.emplace_back(output_value, GetScriptForDestination(destination));
+    const CTransactionRef funding{MakeTransactionRef(std::move(funding_tx))};
+    {
+        LOCK(cs_main);
+        chainman.ActiveChainstate().CoinsTip().AddCoin(
+            COutPoint{funding->GetHash(), 0},
+            Coin{funding->vout.front(), chainman.ActiveChain().Height(), false}, false);
+    }
+    wallet->AddToWallet(funding, TxStateConfirmed{chainman.ActiveChain().Tip()->GetBlockHash(),
+                                                  chainman.ActiveChain().Height(), 1});
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.args = Assert(m_node.args);
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet.get(), [](CWallet*) {});
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "listunspent";
+    })};
+    BOOST_REQUIRE(command != commands.end());
+    auto invoke = [&](CAmount min_amount, CAmount max_amount, CAmount min_sum) {
+        JSONRPCRequest request;
+        request.context = &rpc_context;
+        request.strMethod = "listunspent";
+        request.params = UniValue::VARR;
+        request.params.push_back(0);
+        request.params.push_back(9999999);
+        request.params.push_back(UniValue::VARR);
+        request.params.push_back(true);
+        UniValue options{UniValue::VOBJ};
+        options.pushKV("minimumAmount", ValueFromAmount(min_amount));
+        options.pushKV("maximumAmount", ValueFromAmount(max_amount));
+        options.pushKV("minimumSumAmount", ValueFromAmount(min_sum));
+        request.params.push_back(options);
+        UniValue result;
+        BOOST_REQUIRE(command->actor(request, result, true));
+        return result;
+    };
+
+    const auto exact{invoke(output_value, output_value, output_value)};
+    BOOST_REQUIRE_EQUAL(exact.size(), 1U);
+    BOOST_CHECK_EQUAL(exact[0]["txid"].get_str(), funding->GetHash().GetHex());
+    BOOST_CHECK_EQUAL(AmountFromValue(exact[0]["amount"]), output_value);
+    const auto too_high{invoke(output_value + 1, output_value + 1, output_value + 1)};
+    BOOST_CHECK(too_high.empty());
+}
+
 BOOST_FIXTURE_TEST_CASE(MazaWalletHighValueBctCollectorUsesGrossPopulation, ListCoinsTestingSetup)
 {
     auto& chainman{*Assert(m_node.chainman)};
@@ -1193,7 +1998,10 @@ BOOST_FIXTURE_TEST_CASE(MazaWalletHighValueBctCollectorUsesGrossPopulation, List
     auto& hive{consensus.maza.hive_gate};
     constexpr CAmount GROSS_BCT_COST{2'000'000'000LL * COIN};
     constexpr CAmount FUNDING_VALUE{2'100'000'000LL * COIN};
-    hive.bee_min_cost = 30'000'000 * COIN;
+    // This test exercises high-value accounting and template wiring, not solve
+    // probability. Keep a large funded population so the active Hive target
+    // cannot make the fixture intermittently run out of passing bees.
+    hive.bee_min_cost = 1'000'000 * COIN;
 
     const auto honey{*Assert(wallet->GetNewDestination(OutputType::LEGACY, "high-bct-collector-honey"))};
     const auto change{*Assert(wallet->GetNewDestination(OutputType::LEGACY, "high-bct-collector-change"))};
@@ -1590,6 +2398,124 @@ BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperUnlockConsumesOneLockedTipRetry, ListCoinsT
     BOOST_REQUIRE(wallet->Lock());
 }
 
+BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperUnlockDispatchesMatureOwnedBct, ListCoinsTestingSetup)
+{
+    auto& chainman{*m_node.chainman};
+    auto& consensus{const_cast<Consensus::Params&>(chainman.GetConsensus())};
+    consensus.maza.hive_activation_height = 0;
+    consensus.vDeployments[Consensus::DEPLOYMENT_MAZA_MINOTAURX].nStartTime =
+        Consensus::BIP9Deployment::ALWAYS_ACTIVE;
+    chainman.m_versionbitscache.Clear();
+    BOOST_REQUIRE(MazaMinotaurXStateAfter(
+        chainman.ActiveChain().Tip(), consensus, chainman.m_versionbitscache).active_for_child);
+
+    wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+    wallet->SetupDescriptorScriptPubKeyMans();
+    FlatSigningProvider provider;
+    const auto key{GenerateRandomKey()};
+    std::string error;
+    auto descriptors{Parse("combo(" + EncodeSecret(key) + ")", provider, error,
+                           /*require_checksum=*/false)};
+    BOOST_REQUIRE_EQUAL(descriptors.size(), 1U);
+    WalletDescriptor descriptor{std::move(descriptors.front()), 0, 0, 1, 1};
+    BOOST_REQUIRE(wallet->AddWalletDescriptor(descriptor, provider, "", false));
+
+    const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY,
+                                                             "hive-unlock-mature-bct"))};
+    const auto& hive{consensus.maza.hive_gate};
+    const CScript creation_script{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+    const auto payout_script{wallet->GetHivePayoutScript(*destination)};
+    BOOST_REQUIRE(payout_script);
+    const auto bct_script{maza::BuildBctHoneyScript(creation_script, *payout_script)};
+    BOOST_REQUIRE(bct_script);
+    CWalletTx& bct{AddTxWithRecipients({
+        CRecipient{CNoDestination{}, 1000 * COIN, /*subtract_fee=*/false, *bct_script},
+    }, /*change_pos=*/1)};
+    const auto* confirmed{std::get_if<TxStateConfirmed>(&bct.m_state)};
+    BOOST_REQUIRE(confirmed);
+    const uint32_t bct_height{static_cast<uint32_t>(confirmed->confirmed_block_height)};
+    for (int i{0}; i < hive.bee_gestation_blocks + 1; ++i) {
+        CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
+    }
+    {
+        LOCK(wallet->cs_wallet);
+        LOCK(chainman.GetMutex());
+        wallet->SetLastBlockProcessed(chainman.ActiveChain().Height(),
+                                      chainman.ActiveChain().Tip()->GetBlockHash());
+    }
+    BOOST_REQUIRE_GT(wallet->GetTxDepthInMainChain(bct), hive.bee_gestation_blocks);
+
+    SecureString passphrase{"maza-beekeeper-unlock-dispatch"};
+    BOOST_REQUIRE(wallet->EncryptWallet(passphrase));
+    BOOST_REQUIRE(wallet->IsLocked());
+    std::mutex dispatch_mutex;
+    std::condition_variable dispatch_changed;
+    std::optional<CWallet::BeeKeeperAttempt> dispatched;
+    unsigned int worker_calls{0};
+    unsigned int callback_count{0};
+    using WakeQueue = node::LatestTipWakeQueue<CWallet::BeeKeeperAttempt>;
+    auto queue{std::make_shared<WakeQueue>([&](const CWallet::BeeKeeperAttempt& attempt,
+                                               const WakeQueue::CancelFlag&, bool) {
+        {
+            std::lock_guard lock{dispatch_mutex};
+            ++worker_calls;
+            if (wallet->IsBeeKeeperEnabled()) {
+                dispatched = attempt;
+                ++callback_count;
+            }
+        }
+        dispatch_changed.notify_all();
+    })};
+    wallet->SetBeeKeeperWakeCallback([queue](const CWallet::BeeKeeperAttempt& attempt) {
+        queue->Enqueue(attempt, std::chrono::milliseconds{500}, true);
+    });
+    BOOST_REQUIRE(wallet->Unlock(passphrase));
+    {
+        std::unique_lock lock{dispatch_mutex};
+        BOOST_REQUIRE(dispatch_changed.wait_for(lock, std::chrono::seconds{3},
+                                                [&] { return worker_calls >= 1; }));
+        BOOST_CHECK_EQUAL(callback_count, 1U);
+        BOOST_REQUIRE(dispatched);
+        BOOST_CHECK_EQUAL(dispatched->eligible_bcts.size(), 1U);
+        BOOST_CHECK_EQUAL(dispatched->eligible_bcts.front().bct_txid, bct.GetHash().ToString());
+        BOOST_CHECK_EQUAL(dispatched->eligible_bcts.front().bct_height, bct_height);
+        BOOST_CHECK_EQUAL(dispatched->tip_hash,
+                          chainman.ActiveChain().Tip()->GetBlockHash().ToString());
+    }
+    // The successful unlock consumed the single same-tip WAIT_WALLET retry.
+    // An immediate repeat must not enqueue another mature-BCT attempt.
+    BOOST_CHECK_EQUAL(static_cast<int>(wallet->WakeBeeKeeperForTip()),
+                      static_cast<int>(maza::BeeKeeperWakeState::GateResult::WAIT_CHAIN));
+    wallet->SetBeeKeeperEnabled(false);
+    BOOST_CHECK(!wallet->IsBeeKeeperEnabled());
+    wallet->SetBeeKeeperEnabled(true);
+    BOOST_CHECK(wallet->IsBeeKeeperEnabled());
+    // Disable again while the delayed current-tip job is pending. It may wake
+    // once, but must not dispatch while disabled; re-enable must enqueue one
+    // fresh current-tip attempt without requiring another block.
+    wallet->SetBeeKeeperEnabled(false);
+    {
+        std::unique_lock lock{dispatch_mutex};
+        BOOST_REQUIRE(dispatch_changed.wait_for(lock, std::chrono::seconds{3},
+                                                [&] { return worker_calls >= 2; }));
+        BOOST_CHECK_EQUAL(callback_count, 1U);
+    }
+    wallet->SetBeeKeeperEnabled(true);
+    {
+        std::unique_lock lock{dispatch_mutex};
+        BOOST_REQUIRE(dispatch_changed.wait_for(lock, std::chrono::seconds{3},
+                                                [&] { return worker_calls >= 3; }));
+        BOOST_CHECK_EQUAL(callback_count, 2U);
+        BOOST_REQUIRE(dispatched);
+        BOOST_CHECK_EQUAL(dispatched->eligible_bcts.front().bct_txid, bct.GetHash().ToString());
+        BOOST_CHECK_EQUAL(dispatched->tip_hash,
+                          chainman.ActiveChain().Tip()->GetBlockHash().ToString());
+    }
+    wallet->SetBeeKeeperWakeCallback({});
+    queue.reset();
+    BOOST_REQUIRE(wallet->Lock());
+}
+
 BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperDisableAndReenableCurrentTip, ListCoinsTestingSetup)
 {
     BOOST_REQUIRE(wallet->IsBeeKeeperEnabled());
@@ -1630,21 +2556,31 @@ BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperDisableStopsRunningWake, ListCoinsTestingSe
     std::mutex mutex;
     std::condition_variable changed;
     bool worker_started{false};
+    bool release_solver{false};
     bool worker_stopped{false};
     bool callback_processed{false};
+    bool abort_observed{false};
     CWallet* const wallet_ptr{wallet.get()};
+    const std::vector<std::vector<maza::HiveBeeRange>> bins{{
+        {std::string(64, '0'), 0, 1000000},
+    }};
     auto queue{std::make_shared<node::LatestTipWakeQueue<CWallet::BeeKeeperAttempt>>(
-        [wallet_ptr, &mutex, &changed, &worker_started, &worker_stopped, &callback_processed](
+        [wallet_ptr, bins, &mutex, &changed, &worker_started, &release_solver, &abort_observed,
+         &worker_stopped, &callback_processed](
             const CWallet::BeeKeeperAttempt&,
             const node::LatestTipWakeQueue<CWallet::BeeKeeperAttempt>::CancelFlag& cancellation, bool) {
-            std::unique_lock lock{mutex};
-            worker_started = true;
-            changed.notify_all();
-            while (!cancellation->load(std::memory_order_relaxed) &&
-                   wallet_ptr->IsBeeKeeperEnabled()) {
-                changed.wait_for(lock, std::chrono::milliseconds{10});
-            }
-            callback_processed = wallet_ptr->IsBeeKeeperEnabled();
+            const auto solution{maza::SolveHiveBeesThreaded(
+                "active-disable-cancel", bins, 0, 1, [&] {
+                    std::unique_lock lock{mutex};
+                    worker_started = true;
+                    changed.notify_all();
+                    changed.wait(lock, [&] { return release_solver; });
+                    abort_observed = cancellation->load(std::memory_order_relaxed) ||
+                                     !wallet_ptr->IsBeeKeeperEnabled();
+                    return abort_observed;
+                })};
+            std::lock_guard lock{mutex};
+            callback_processed = solution.has_value();
             worker_stopped = true;
             changed.notify_all();
         })};
@@ -1667,10 +2603,16 @@ BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperDisableStopsRunningWake, ListCoinsTestingSe
 
     wallet->SetBeeKeeperEnabled(false);
     {
+        std::lock_guard lock{mutex};
+        release_solver = true;
+    }
+    changed.notify_all();
+    {
         std::unique_lock lock{mutex};
         BOOST_REQUIRE(changed.wait_for(lock, std::chrono::seconds{5}, [&] { return worker_stopped; }));
     }
     BOOST_CHECK(!callback_processed);
+    BOOST_CHECK(abort_observed);
     wallet->SetBeeKeeperWakeCallback({});
 }
 
@@ -1690,6 +2632,1586 @@ BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperDisableWaitsForProcessingGuard, ListCoinsTe
     BOOST_REQUIRE(disabling.wait_for(std::chrono::seconds{5}) == std::future_status::ready);
     disabling.get();
     BOOST_CHECK(wallet->IsWalletFlagSet(WALLET_FLAG_BEEKEEPER_DISABLED));
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperLockWaitsBeforeClearingActiveProcessingKey, ListCoinsTestingSetup)
+{
+    SecureString passphrase{"maza-beekeeper-lock-processing-guard"};
+    BOOST_REQUIRE(wallet->EncryptWallet(passphrase));
+    BOOST_REQUIRE(wallet->IsLocked());
+    BOOST_REQUIRE(wallet->Unlock(passphrase));
+    BOOST_CHECK(!wallet->IsLocked());
+
+    bool notification_received{false};
+    bool notification_can_acquire_processing_guard{false};
+    const btcsignals::connection notification{wallet->NotifyStatusChanged.connect([&](CWallet*) {
+        notification_received = true;
+        std::unique_lock lock{wallet->m_beekeeper_state_mutex, std::try_to_lock};
+        notification_can_acquire_processing_guard = lock.owns_lock();
+    })};
+    std::unique_lock processing_guard{wallet->m_beekeeper_state_mutex};
+    auto locking{std::async(std::launch::async, [&] { return wallet->Lock(); })};
+    const auto lock_waiting{locking.wait_for(std::chrono::milliseconds{50}) == std::future_status::timeout};
+    const bool key_still_available{!wallet->IsLocked()};
+    processing_guard.unlock();
+
+    BOOST_CHECK(lock_waiting);
+    BOOST_REQUIRE(locking.wait_for(std::chrono::seconds{5}) == std::future_status::ready);
+    BOOST_CHECK(locking.get());
+    BOOST_CHECK(key_still_available);
+    BOOST_CHECK(wallet->IsLocked());
+    BOOST_CHECK(notification_received);
+    BOOST_CHECK(notification_can_acquire_processing_guard);
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperPassphraseChangeReleasesWalletLockWhileDraining, ListCoinsTestingSetup)
+{
+    SecureString old_passphrase{"maza-beekeeper-passphrase-old"};
+    SecureString new_passphrase{"maza-beekeeper-passphrase-new"};
+    BOOST_REQUIRE(wallet->EncryptWallet(old_passphrase));
+    BOOST_REQUIRE(wallet->IsLocked());
+
+    std::unique_lock processing_guard{wallet->m_beekeeper_state_mutex};
+    auto changing{std::async(std::launch::async, [&] {
+        return wallet->ChangeWalletPassphrase(old_passphrase, new_passphrase) ==
+               CWallet::PassphraseChangeResult::SUCCESS;
+    })};
+
+    const auto deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    bool waiting_for_processing{false};
+    while (std::chrono::steady_clock::now() < deadline) {
+        std::unique_lock relock_probe{wallet->m_relock_mutex, std::try_to_lock};
+        if (!relock_probe.owns_lock()) {
+            waiting_for_processing = true;
+            break;
+        }
+        if (changing.wait_for(std::chrono::milliseconds{1}) == std::future_status::ready) break;
+    }
+    BOOST_REQUIRE(waiting_for_processing);
+
+    std::unique_lock wallet_probe{wallet->cs_wallet, std::try_to_lock};
+    const bool wallet_lock_available_while_draining{wallet_probe.owns_lock()};
+    if (wallet_probe.owns_lock()) wallet_probe.unlock();
+    processing_guard.unlock();
+
+    BOOST_REQUIRE(changing.wait_for(std::chrono::seconds{5}) == std::future_status::ready);
+    BOOST_CHECK(wallet_lock_available_while_draining);
+    BOOST_CHECK(changing.get());
+    BOOST_CHECK(wallet->IsLocked());
+    BOOST_CHECK(!wallet->Unlock(old_passphrase));
+    BOOST_CHECK(wallet->Unlock(new_passphrase));
+    BOOST_CHECK(wallet->Lock());
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperUnlockSerializesBehindProcessingDrain, ListCoinsTestingSetup)
+{
+    SecureString passphrase{"maza-beekeeper-unlock-processing-drain"};
+    BOOST_REQUIRE(wallet->EncryptWallet(passphrase));
+    BOOST_REQUIRE(wallet->Unlock(passphrase));
+
+    std::unique_lock processing_guard{wallet->m_beekeeper_state_mutex};
+    auto locking{std::async(std::launch::async, [&] { return wallet->Lock(); })};
+    const auto deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    bool lock_waiting_for_processing{false};
+    while (std::chrono::steady_clock::now() < deadline) {
+        std::unique_lock relock_probe{wallet->m_relock_mutex, std::try_to_lock};
+        if (!relock_probe.owns_lock()) {
+            lock_waiting_for_processing = true;
+            break;
+        }
+        if (locking.wait_for(std::chrono::milliseconds{1}) == std::future_status::ready) break;
+    }
+    BOOST_REQUIRE(lock_waiting_for_processing);
+
+    auto unlocking{std::async(std::launch::async, [&] { return wallet->Unlock(passphrase); })};
+    const bool unlock_waited_for_lock{unlocking.wait_for(std::chrono::milliseconds{50}) == std::future_status::timeout};
+    processing_guard.unlock();
+
+    BOOST_REQUIRE(locking.wait_for(std::chrono::seconds{5}) == std::future_status::ready);
+    BOOST_CHECK(locking.get());
+    BOOST_REQUIRE(unlocking.wait_for(std::chrono::seconds{10}) == std::future_status::ready);
+    BOOST_CHECK(unlock_waited_for_lock);
+    BOOST_CHECK(unlocking.get());
+    BOOST_CHECK(!wallet->IsLocked());
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperLockWaitsForActiveProcessHiveBlock, ListCoinsTestingSetup)
+{
+    SecureString passphrase{"maza-beekeeper-active-process-lock"};
+    BOOST_REQUIRE(wallet->EncryptWallet(passphrase));
+    BOOST_REQUIRE(wallet->Unlock(passphrase));
+
+    std::unique_lock chain_guard{Assert(m_node.chainman)->GetMutex()};
+    bool new_block{true};
+    BlockValidationState validation_state;
+    auto processing{std::async(std::launch::async, [&] {
+        return wallet->ProcessHiveBlock(*m_node.chainman, m_node.mempool.get(), CNoDestination(),
+                                        0, 0, false, "", "", &new_block, &validation_state);
+    })};
+    const auto processing_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    bool processing_guard_held{false};
+    while (!processing_guard_held && std::chrono::steady_clock::now() < processing_deadline) {
+        std::unique_lock probe{wallet->m_beekeeper_state_mutex, std::try_to_lock};
+        processing_guard_held = !probe.owns_lock();
+        if (!processing_guard_held) std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+
+    auto locking{std::async(std::launch::async, [&] { return wallet->Lock(); })};
+    const bool lock_waiting{locking.wait_for(std::chrono::milliseconds{50}) == std::future_status::timeout};
+    const bool key_still_available{!wallet->IsLocked()};
+    chain_guard.unlock();
+
+    const bool process_completed{processing.wait_for(std::chrono::seconds{5}) == std::future_status::ready};
+    if (process_completed) (void)processing.get();
+    const bool lock_completed{locking.wait_for(std::chrono::seconds{5}) == std::future_status::ready};
+    const bool lock_succeeded{lock_completed && locking.get()};
+    BOOST_CHECK(processing_guard_held);
+    BOOST_CHECK(lock_waiting);
+    BOOST_CHECK(key_still_available);
+    BOOST_CHECK(process_completed);
+    BOOST_CHECK(lock_completed);
+    BOOST_CHECK(lock_succeeded);
+    BOOST_CHECK(wallet->IsLocked());
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperEncryptWaitsForActiveProcessHiveBlock, ListCoinsTestingSetup)
+{
+    std::unique_lock chain_guard{Assert(m_node.chainman)->GetMutex()};
+    bool new_block{true};
+    BlockValidationState validation_state;
+    auto processing{std::async(std::launch::async, [&] {
+        return wallet->ProcessHiveBlock(*m_node.chainman, m_node.mempool.get(), CNoDestination(),
+                                        0, 0, false, "", "", &new_block, &validation_state);
+    })};
+    const auto processing_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    bool processing_guard_held{false};
+    while (!processing_guard_held && std::chrono::steady_clock::now() < processing_deadline) {
+        std::unique_lock probe{wallet->m_beekeeper_state_mutex, std::try_to_lock};
+        processing_guard_held = !probe.owns_lock();
+        if (!processing_guard_held) std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+
+    SecureString passphrase{"maza-beekeeper-encrypt-processing-drain"};
+    auto encrypting{std::async(std::launch::async, [&] { return wallet->EncryptWallet(passphrase); })};
+    const auto encrypt_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    bool encrypt_waiting_for_processing{false};
+    while (!encrypt_waiting_for_processing && std::chrono::steady_clock::now() < encrypt_deadline) {
+        std::unique_lock probe{wallet->m_relock_mutex, std::try_to_lock};
+        if (!probe.owns_lock()) {
+            encrypt_waiting_for_processing = true;
+            break;
+        }
+        if (encrypting.wait_for(std::chrono::milliseconds{1}) == std::future_status::ready) break;
+    }
+    std::unique_lock wallet_probe{wallet->cs_wallet, std::try_to_lock};
+    const bool wallet_lock_available_while_draining{wallet_probe.owns_lock()};
+    if (wallet_probe.owns_lock()) wallet_probe.unlock();
+    chain_guard.unlock();
+
+    const bool process_completed{processing.wait_for(std::chrono::seconds{5}) == std::future_status::ready};
+    if (process_completed) (void)processing.get();
+    const bool encrypt_completed{encrypting.wait_for(std::chrono::seconds{10}) == std::future_status::ready};
+    const bool encrypt_succeeded{encrypt_completed && encrypting.get()};
+    BOOST_CHECK(processing_guard_held);
+    BOOST_CHECK(encrypt_waiting_for_processing);
+    BOOST_CHECK(wallet_lock_available_while_draining);
+    BOOST_CHECK(process_completed);
+    BOOST_CHECK(encrypt_completed);
+    BOOST_CHECK(encrypt_succeeded);
+    BOOST_CHECK(wallet->IsLocked());
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperScheduledRelockWaitsForActiveProcessHiveBlock, ListCoinsTestingSetup)
+{
+    SecureString passphrase{"maza-beekeeper-scheduled-relock-drain"};
+    BOOST_REQUIRE(wallet->EncryptWallet(passphrase));
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.scheduler = m_node.scheduler.get();
+    rpc_context.args = Assert(m_node.args);
+    BOOST_REQUIRE(rpc_context.scheduler);
+    std::shared_ptr<CWallet> wallet_ref{wallet.get(), [](CWallet*) {}};
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet_ref);
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto passphrase_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletpassphrase";
+    })};
+    BOOST_REQUIRE(passphrase_command != commands.end());
+    JSONRPCRequest request;
+    request.context = &rpc_context;
+    request.strMethod = "walletpassphrase";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-beekeeper-scheduled-relock-drain");
+    request.params.push_back(2);
+    UniValue result;
+    BOOST_REQUIRE(passphrase_command->actor(request, result, true));
+    BOOST_CHECK(!wallet->IsLocked());
+
+    std::unique_lock chain_guard{Assert(m_node.chainman)->GetMutex()};
+    bool new_block{true};
+    BlockValidationState validation_state;
+    auto processing{std::async(std::launch::async, [&] {
+        return wallet->ProcessHiveBlock(*m_node.chainman, m_node.mempool.get(), CNoDestination(),
+                                        0, 0, false, "", "", &new_block, &validation_state);
+    })};
+    const auto processing_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    bool processing_guard_held{false};
+    while (!processing_guard_held && std::chrono::steady_clock::now() < processing_deadline) {
+        std::unique_lock probe{wallet->m_beekeeper_state_mutex, std::try_to_lock};
+        processing_guard_held = !probe.owns_lock();
+        if (!processing_guard_held) std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    const auto relock_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{6}};
+    bool relock_waiting_for_processing{false};
+    while (!relock_waiting_for_processing && std::chrono::steady_clock::now() < relock_deadline) {
+        std::unique_lock probe{wallet->m_relock_mutex, std::try_to_lock};
+        if (!probe.owns_lock()) {
+            relock_waiting_for_processing = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    const bool key_available_while_relock_waits{!wallet->IsLocked()};
+    chain_guard.unlock();
+
+    const bool process_completed{processing.wait_for(std::chrono::seconds{5}) == std::future_status::ready};
+    if (process_completed) (void)processing.get();
+    const auto completion_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    while (!wallet->IsLocked() && std::chrono::steady_clock::now() < completion_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    BOOST_CHECK(processing_guard_held);
+    BOOST_CHECK(relock_waiting_for_processing);
+    BOOST_CHECK(key_available_while_relock_waits);
+    BOOST_CHECK(process_completed);
+    BOOST_CHECK(wallet->IsLocked());
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK_EQUAL(wallet->nRelockTime, 0);
+    }
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaWalletPassphraseReplacementRejectsStaleRelock, ListCoinsTestingSetup)
+{
+    SecureString passphrase{"maza-stale-relock-passphrase"};
+    BOOST_REQUIRE(wallet->EncryptWallet(passphrase));
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.scheduler = m_node.scheduler.get();
+    rpc_context.args = Assert(m_node.args);
+    BOOST_REQUIRE(rpc_context.scheduler);
+    std::shared_ptr<CWallet> wallet_ref{wallet.get(), [](CWallet*) {}};
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet_ref);
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto find_command = [&](std::string_view name) {
+        return std::find_if(commands.begin(), commands.end(), [&](const CRPCCommand& candidate) {
+            return candidate.name == name;
+        });
+    };
+    const auto passphrase_command{find_command("walletpassphrase")};
+    const auto lock_command{find_command("walletlock")};
+    BOOST_REQUIRE(passphrase_command != commands.end());
+    BOOST_REQUIRE(lock_command != commands.end());
+
+    JSONRPCRequest request;
+    request.context = &rpc_context;
+    request.strMethod = "walletpassphrase";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-stale-relock-passphrase");
+    request.params.push_back(2);
+    UniValue result;
+    BOOST_REQUIRE(passphrase_command->actor(request, result, true));
+    int64_t old_relock_time;
+    {
+        LOCK(wallet->cs_wallet);
+        old_relock_time = wallet->nRelockTime;
+    }
+
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-stale-relock-passphrase");
+    request.params.push_back(20);
+    BOOST_REQUIRE(passphrase_command->actor(request, result, true));
+    {
+        // Reproduce a same-second deadline collision deterministically: the old
+        // scheduled callback sees its original timestamp again, but it must not
+        // relock after a newer walletpassphrase request replaced it.
+        LOCK2(wallet->m_relock_mutex, wallet->cs_wallet);
+        wallet->nRelockTime = old_relock_time;
+    }
+
+    std::this_thread::sleep_for(std::chrono::seconds{3});
+    const bool stale_callback_kept_wallet_unlocked{!wallet->IsLocked()};
+    request.strMethod = "walletlock";
+    request.params = UniValue(UniValue::VARR);
+    BOOST_REQUIRE(lock_command->actor(request, result, true));
+    BOOST_CHECK(stale_callback_kept_wallet_unlocked);
+    BOOST_CHECK(wallet->IsLocked());
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaWalletFailedPassphrasePreservesScheduledRelock, ListCoinsTestingSetup)
+{
+    SecureString passphrase{"maza-failed-passphrase-relock"};
+    BOOST_REQUIRE(wallet->EncryptWallet(passphrase));
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.scheduler = m_node.scheduler.get();
+    rpc_context.args = Assert(m_node.args);
+    BOOST_REQUIRE(rpc_context.scheduler);
+    std::shared_ptr<CWallet> wallet_ref{wallet.get(), [](CWallet*) {}};
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet_ref);
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto passphrase_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletpassphrase";
+    })};
+    const auto lock_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletlock";
+    })};
+    BOOST_REQUIRE(passphrase_command != commands.end());
+    BOOST_REQUIRE(lock_command != commands.end());
+
+    JSONRPCRequest request;
+    request.context = &rpc_context;
+    request.strMethod = "walletpassphrase";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-failed-passphrase-relock");
+    request.params.push_back(2);
+    UniValue result;
+    BOOST_REQUIRE(passphrase_command->actor(request, result, true));
+    BOOST_CHECK(!wallet->IsLocked());
+
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("incorrect-passphrase");
+    request.params.push_back(20);
+    BOOST_CHECK_THROW(passphrase_command->actor(request, result, true), UniValue);
+    BOOST_CHECK(!wallet->IsLocked());
+
+    std::this_thread::sleep_for(std::chrono::seconds{3});
+    BOOST_CHECK(wallet->IsLocked());
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK_EQUAL(wallet->nRelockTime, 0);
+    }
+
+    request.strMethod = "walletlock";
+    request.params = UniValue(UniValue::VARR);
+    BOOST_CHECK_NO_THROW(lock_command->actor(request, result, true));
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaWalletMasterKeyWriteFailurePreservesScheduledRelock, ListCoinsTestingSetup)
+{
+    SecureString passphrase{"maza-failed-passchange-relock"};
+    SecureString new_passphrase{"maza-failed-passchange-relock-new"};
+    BOOST_REQUIRE(wallet->EncryptWallet(passphrase));
+    CMasterKey original_master_key;
+    {
+        WalletBatch batch{wallet->GetDatabase()};
+        BOOST_REQUIRE(batch.ReadMasterKey(1, original_master_key));
+    }
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.scheduler = m_node.scheduler.get();
+    rpc_context.args = Assert(m_node.args);
+    BOOST_REQUIRE(rpc_context.scheduler);
+    std::shared_ptr<CWallet> wallet_ref{wallet.get(), [](CWallet*) {}};
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet_ref);
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto find_command = [&](std::string_view name) {
+        return std::find_if(commands.begin(), commands.end(), [&](const CRPCCommand& candidate) {
+            return candidate.name == name;
+        });
+    };
+    const auto unlock_command{find_command("walletpassphrase")};
+    const auto change_command{find_command("walletpassphrasechange")};
+    BOOST_REQUIRE(unlock_command != commands.end());
+    BOOST_REQUIRE(change_command != commands.end());
+
+    JSONRPCRequest unlock_request;
+    unlock_request.context = &rpc_context;
+    unlock_request.strMethod = "walletpassphrase";
+    unlock_request.params = UniValue(UniValue::VARR);
+    unlock_request.params.push_back("maza-failed-passchange-relock");
+    unlock_request.params.push_back(1);
+    UniValue result;
+    BOOST_REQUIRE(unlock_command->actor(unlock_request, result, true));
+    BOOST_CHECK(!wallet->IsLocked());
+
+    JSONRPCRequest change_request;
+    change_request.context = &rpc_context;
+    change_request.strMethod = "walletpassphrasechange";
+    change_request.params = UniValue(UniValue::VARR);
+    change_request.params.push_back("maza-failed-passchange-relock");
+    change_request.params.push_back("maza-failed-passchange-relock-new");
+    MockableSQLiteBatch::fail_next_write = true;
+    bool key_update_failure_reported{false};
+    try {
+        change_command->actor(change_request, result, true);
+    } catch (const UniValue& error) {
+        key_update_failure_reported = true;
+        BOOST_CHECK_EQUAL(error["code"].getInt<int>(), RPC_WALLET_ERROR);
+    }
+    BOOST_CHECK(key_update_failure_reported);
+    BOOST_CHECK(!MockableSQLiteBatch::fail_next_write.load());
+    BOOST_CHECK(wallet->IsLocked());
+
+    const auto relock_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    bool scheduled_relock_completed{false};
+    while (!scheduled_relock_completed && std::chrono::steady_clock::now() < relock_deadline) {
+        {
+            LOCK(wallet->cs_wallet);
+            scheduled_relock_completed = wallet->nRelockTime == 0;
+        }
+        if (!scheduled_relock_completed) std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    BOOST_CHECK(scheduled_relock_completed);
+    BOOST_CHECK(wallet->IsLocked());
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK_EQUAL(wallet->nRelockTime, 0);
+    }
+    CMasterKey persisted_master_key;
+    {
+        WalletBatch batch{wallet->GetDatabase()};
+        BOOST_REQUIRE(batch.ReadMasterKey(1, persisted_master_key));
+    }
+    BOOST_CHECK(persisted_master_key.vchCryptedKey == original_master_key.vchCryptedKey);
+    BOOST_CHECK_EQUAL(persisted_master_key.nDeriveIterations, original_master_key.nDeriveIterations);
+    BOOST_CHECK(persisted_master_key.vchSalt == original_master_key.vchSalt);
+    BOOST_CHECK(!wallet->Unlock(new_passphrase));
+    BOOST_CHECK(wallet->Unlock(passphrase));
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaWalletInvalidPassphraseChangePreservesScheduledRelock, ListCoinsTestingSetup)
+{
+    SecureString passphrase{"maza-invalid-passchange-relock"};
+    BOOST_REQUIRE(wallet->EncryptWallet(passphrase));
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.scheduler = m_node.scheduler.get();
+    rpc_context.args = Assert(m_node.args);
+    BOOST_REQUIRE(rpc_context.scheduler);
+    std::shared_ptr<CWallet> wallet_ref{wallet.get(), [](CWallet*) {}};
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet_ref);
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto unlock_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletpassphrase";
+    })};
+    const auto change_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletpassphrasechange";
+    })};
+    BOOST_REQUIRE(unlock_command != commands.end());
+    BOOST_REQUIRE(change_command != commands.end());
+
+    JSONRPCRequest unlock_request;
+    unlock_request.context = &rpc_context;
+    unlock_request.strMethod = "walletpassphrase";
+    unlock_request.params = UniValue(UniValue::VARR);
+    unlock_request.params.push_back("maza-invalid-passchange-relock");
+    unlock_request.params.push_back(3);
+    UniValue result;
+    BOOST_REQUIRE(unlock_command->actor(unlock_request, result, true));
+    int64_t relock_time;
+    {
+        LOCK(wallet->cs_wallet);
+        relock_time = wallet->nRelockTime;
+    }
+    BOOST_REQUIRE_GT(relock_time, GetTime());
+
+    JSONRPCRequest change_request;
+    change_request.context = &rpc_context;
+    change_request.strMethod = "walletpassphrasechange";
+    change_request.params = UniValue(UniValue::VARR);
+    change_request.params.push_back("maza-invalid-passchange-relock");
+    change_request.params.push_back("");
+    BOOST_CHECK_THROW(change_command->actor(change_request, result, true), UniValue);
+    change_request.params = UniValue(UniValue::VARR);
+    change_request.params.push_back("");
+    change_request.params.push_back("maza-invalid-passchange-relock-new");
+    BOOST_CHECK_THROW(change_command->actor(change_request, result, true), UniValue);
+    change_request.params = UniValue(UniValue::VARR);
+    change_request.params.push_back(7);
+    change_request.params.push_back("maza-invalid-passchange-relock-new");
+    BOOST_CHECK_THROW(change_command->actor(change_request, result, true), UniValue);
+    BOOST_CHECK(!wallet->IsLocked());
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK_EQUAL(wallet->nRelockTime, relock_time);
+    }
+
+    const auto relock_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    bool scheduled_relock_completed{false};
+    while (!scheduled_relock_completed && std::chrono::steady_clock::now() < relock_deadline) {
+        {
+            LOCK(wallet->cs_wallet);
+            scheduled_relock_completed = wallet->nRelockTime == 0;
+        }
+        if (!scheduled_relock_completed) std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    BOOST_CHECK(scheduled_relock_completed);
+    BOOST_CHECK(wallet->IsLocked());
+    SecureString new_passphrase{"maza-invalid-passchange-relock-new"};
+    BOOST_CHECK(!wallet->Unlock(new_passphrase));
+    BOOST_CHECK(wallet->Unlock(passphrase));
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaWalletNulPassphraseChangeFailurePreservesScheduledRelock, ListCoinsTestingSetup)
+{
+    SecureString passphrase{"maza-nul-passchange-relock"};
+    SecureString nul_old_passphrase{"maza-nul-passchange-relock"};
+    nul_old_passphrase.push_back('\0');
+    nul_old_passphrase += "suffix";
+    BOOST_REQUIRE(wallet->EncryptWallet(passphrase));
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.scheduler = m_node.scheduler.get();
+    rpc_context.args = Assert(m_node.args);
+    BOOST_REQUIRE(rpc_context.scheduler);
+    std::shared_ptr<CWallet> wallet_ref{wallet.get(), [](CWallet*) {}};
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet_ref);
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto unlock_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletpassphrase";
+    })};
+    const auto change_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletpassphrasechange";
+    })};
+    BOOST_REQUIRE(unlock_command != commands.end());
+    BOOST_REQUIRE(change_command != commands.end());
+
+    JSONRPCRequest unlock_request;
+    unlock_request.context = &rpc_context;
+    unlock_request.strMethod = "walletpassphrase";
+    unlock_request.params = UniValue(UniValue::VARR);
+    unlock_request.params.push_back("maza-nul-passchange-relock");
+    unlock_request.params.push_back(3);
+    UniValue result;
+    BOOST_REQUIRE(unlock_command->actor(unlock_request, result, true));
+    int64_t relock_time;
+    {
+        LOCK(wallet->cs_wallet);
+        relock_time = wallet->nRelockTime;
+    }
+    BOOST_REQUIRE_GT(relock_time, GetTime());
+
+    JSONRPCRequest change_request;
+    change_request.context = &rpc_context;
+    change_request.strMethod = "walletpassphrasechange";
+    change_request.params = UniValue(UniValue::VARR);
+    change_request.params.push_back(std::string_view{nul_old_passphrase.data(), nul_old_passphrase.size()});
+    change_request.params.push_back("maza-nul-passchange-relock-replacement");
+    bool nul_error_reported{false};
+    try {
+        change_command->actor(change_request, result, true);
+        BOOST_FAIL("walletpassphrasechange accepted an old passphrase containing an embedded NUL");
+    } catch (const UniValue& error) {
+        nul_error_reported = true;
+        BOOST_CHECK_EQUAL(error["code"].getInt<int>(), RPC_WALLET_PASSPHRASE_INCORRECT);
+        BOOST_CHECK(error["message"].get_str().find("It contains a null character") != std::string::npos);
+        BOOST_CHECK(error["message"].get_str().find("prior to 25.0") != std::string::npos);
+    }
+    BOOST_CHECK(nul_error_reported);
+    BOOST_CHECK(wallet->IsLocked());
+
+    const auto relock_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    bool scheduled_relock_completed{false};
+    while (!scheduled_relock_completed && std::chrono::steady_clock::now() < relock_deadline) {
+        {
+            LOCK(wallet->cs_wallet);
+            scheduled_relock_completed = wallet->nRelockTime == 0;
+        }
+        if (!scheduled_relock_completed) std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    BOOST_CHECK(scheduled_relock_completed);
+    BOOST_CHECK(wallet->IsLocked());
+    SecureString replacement{"maza-nul-passchange-relock-replacement"};
+    BOOST_CHECK(!wallet->Unlock(replacement));
+    BOOST_CHECK(wallet->Unlock(passphrase));
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaWalletInvalidTimeoutPreservesScheduledRelock, ListCoinsTestingSetup)
+{
+    SecureString passphrase{"maza-invalid-timeout-relock"};
+    BOOST_REQUIRE(wallet->EncryptWallet(passphrase));
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.scheduler = m_node.scheduler.get();
+    rpc_context.args = Assert(m_node.args);
+    BOOST_REQUIRE(rpc_context.scheduler);
+    std::shared_ptr<CWallet> wallet_ref{wallet.get(), [](CWallet*) {}};
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet_ref);
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto passphrase_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletpassphrase";
+    })};
+    BOOST_REQUIRE(passphrase_command != commands.end());
+
+    JSONRPCRequest request;
+    request.context = &rpc_context;
+    request.strMethod = "walletpassphrase";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-invalid-timeout-relock");
+    request.params.push_back(2);
+    UniValue result;
+    BOOST_REQUIRE(passphrase_command->actor(request, result, true));
+    BOOST_CHECK(!wallet->IsLocked());
+
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-invalid-timeout-relock");
+    request.params.push_back(-1);
+    BOOST_CHECK_THROW(passphrase_command->actor(request, result, true), UniValue);
+    BOOST_CHECK(!wallet->IsLocked());
+
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-invalid-timeout-relock");
+    request.params.push_back("two");
+    BOOST_CHECK_THROW(passphrase_command->actor(request, result, true), UniValue);
+    BOOST_CHECK(!wallet->IsLocked());
+
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("");
+    request.params.push_back(20);
+    BOOST_CHECK_THROW(passphrase_command->actor(request, result, true), UniValue);
+    BOOST_CHECK(!wallet->IsLocked());
+
+    std::this_thread::sleep_for(std::chrono::seconds{3});
+    BOOST_CHECK(wallet->IsLocked());
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK_EQUAL(wallet->nRelockTime, 0);
+    }
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaWalletZeroTimeoutRelocksImmediately, ListCoinsTestingSetup)
+{
+    SecureString passphrase{"maza-zero-timeout-relock"};
+    BOOST_REQUIRE(wallet->EncryptWallet(passphrase));
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.scheduler = m_node.scheduler.get();
+    rpc_context.args = Assert(m_node.args);
+    BOOST_REQUIRE(rpc_context.scheduler);
+    std::shared_ptr<CWallet> wallet_ref{wallet.get(), [](CWallet*) {}};
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet_ref);
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto passphrase_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletpassphrase";
+    })};
+    BOOST_REQUIRE(passphrase_command != commands.end());
+
+    JSONRPCRequest request;
+    request.context = &rpc_context;
+    request.strMethod = "walletpassphrase";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-zero-timeout-relock");
+    request.params.push_back(0);
+    UniValue result;
+    BOOST_REQUIRE(passphrase_command->actor(request, result, true));
+
+    const auto relock_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    while (!wallet->IsLocked() && std::chrono::steady_clock::now() < relock_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    BOOST_CHECK(wallet->IsLocked());
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK_EQUAL(wallet->nRelockTime, 0);
+    }
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaWalletPassphraseChangePreservesPendingRelock, ListCoinsTestingSetup)
+{
+    SecureString old_passphrase{"maza-pending-change-old"};
+    SecureString new_passphrase{"maza-pending-change-new"};
+    BOOST_REQUIRE(wallet->EncryptWallet(old_passphrase));
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.scheduler = m_node.scheduler.get();
+    rpc_context.args = Assert(m_node.args);
+    BOOST_REQUIRE(rpc_context.scheduler);
+    std::shared_ptr<CWallet> wallet_ref{wallet.get(), [](CWallet*) {}};
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet_ref);
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto passphrase_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletpassphrase";
+    })};
+    const auto change_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletpassphrasechange";
+    })};
+    BOOST_REQUIRE(passphrase_command != commands.end());
+    BOOST_REQUIRE(change_command != commands.end());
+
+    JSONRPCRequest request;
+    request.context = &rpc_context;
+    request.strMethod = "walletpassphrase";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-pending-change-old");
+    request.params.push_back(3);
+    UniValue result;
+    BOOST_REQUIRE(passphrase_command->actor(request, result, true));
+    BOOST_CHECK(!wallet->IsLocked());
+
+    request.strMethod = "walletpassphrasechange";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-pending-change-old");
+    request.params.push_back("maza-pending-change-new");
+    BOOST_REQUIRE_NO_THROW(change_command->actor(request, result, true));
+    BOOST_CHECK(!wallet->IsLocked());
+
+    CMasterKey persisted_master_key;
+    {
+        WalletBatch batch{wallet->GetDatabase()};
+        BOOST_REQUIRE(batch.ReadMasterKey(1, persisted_master_key));
+    }
+    CCrypter old_crypter;
+    BOOST_REQUIRE(old_crypter.SetKeyFromPassphrase(old_passphrase, persisted_master_key.vchSalt,
+                                                   persisted_master_key.nDeriveIterations,
+                                                   persisted_master_key.nDerivationMethod));
+    CKeyingMaterial decrypted_master_key;
+    BOOST_CHECK(!old_crypter.Decrypt(persisted_master_key.vchCryptedKey, decrypted_master_key));
+    CCrypter new_crypter;
+    BOOST_REQUIRE(new_crypter.SetKeyFromPassphrase(new_passphrase, persisted_master_key.vchSalt,
+                                                   persisted_master_key.nDeriveIterations,
+                                                   persisted_master_key.nDerivationMethod));
+    BOOST_CHECK(new_crypter.Decrypt(persisted_master_key.vchCryptedKey, decrypted_master_key));
+
+    std::this_thread::sleep_for(std::chrono::seconds{4});
+    BOOST_CHECK(wallet->IsLocked());
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK_EQUAL(wallet->nRelockTime, 0);
+    }
+    BOOST_CHECK(!wallet->Unlock(old_passphrase));
+    BOOST_CHECK(wallet->Unlock(new_passphrase));
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaWalletPassphraseChangeAcceptsNulReplacementDuringPendingRelock, ListCoinsTestingSetup)
+{
+    SecureString old_passphrase{"maza-nul-replacement-old"};
+    SecureString new_passphrase{"maza-nul-replacement"};
+    new_passphrase.push_back('\0');
+    new_passphrase += "suffix";
+    BOOST_REQUIRE(wallet->EncryptWallet(old_passphrase));
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.scheduler = m_node.scheduler.get();
+    rpc_context.args = Assert(m_node.args);
+    BOOST_REQUIRE(rpc_context.scheduler);
+    std::shared_ptr<CWallet> wallet_ref{wallet.get(), [](CWallet*) {}};
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet_ref);
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto unlock_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletpassphrase";
+    })};
+    const auto change_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletpassphrasechange";
+    })};
+    BOOST_REQUIRE(unlock_command != commands.end());
+    BOOST_REQUIRE(change_command != commands.end());
+
+    JSONRPCRequest request;
+    request.context = &rpc_context;
+    request.strMethod = "walletpassphrase";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-nul-replacement-old");
+    request.params.push_back(3);
+    UniValue result;
+    BOOST_REQUIRE(unlock_command->actor(request, result, true));
+
+    request.strMethod = "walletpassphrasechange";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-nul-replacement-old");
+    request.params.push_back(std::string_view{new_passphrase.data(), new_passphrase.size()});
+    BOOST_REQUIRE_NO_THROW(change_command->actor(request, result, true));
+    BOOST_CHECK(!wallet->IsLocked());
+
+    std::this_thread::sleep_for(std::chrono::seconds{4});
+    BOOST_CHECK(wallet->IsLocked());
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK_EQUAL(wallet->nRelockTime, 0);
+    }
+    BOOST_CHECK(!wallet->Unlock(old_passphrase));
+    request.strMethod = "walletpassphrasechange";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back(std::string_view{new_passphrase.data(), new_passphrase.size()});
+    request.params.push_back("maza-nul-replacement-final");
+    BOOST_REQUIRE_NO_THROW(change_command->actor(request, result, true));
+    BOOST_CHECK(wallet->IsLocked());
+    BOOST_CHECK(!wallet->Unlock(new_passphrase));
+    SecureString final_passphrase{"maza-nul-replacement-final"};
+    BOOST_CHECK(wallet->Unlock(final_passphrase));
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaWalletPassphraseChangeSkipsUnusableMasterKeyDuringPendingRelock, ListCoinsTestingSetup)
+{
+    SecureString old_passphrase{"maza-masterkey-skip-old"};
+    SecureString new_passphrase{"maza-masterkey-skip-new"};
+    BOOST_REQUIRE(wallet->EncryptWallet(old_passphrase));
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapMasterKeys.find(0) == wallet->mapMasterKeys.end());
+        wallet->mapMasterKeys.emplace(0, CMasterKey{});
+    }
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.scheduler = m_node.scheduler.get();
+    rpc_context.args = Assert(m_node.args);
+    BOOST_REQUIRE(rpc_context.scheduler);
+    std::shared_ptr<CWallet> wallet_ref{wallet.get(), [](CWallet*) {}};
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet_ref);
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto unlock_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletpassphrase";
+    })};
+    const auto change_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletpassphrasechange";
+    })};
+    BOOST_REQUIRE(unlock_command != commands.end());
+    BOOST_REQUIRE(change_command != commands.end());
+
+    JSONRPCRequest request;
+    request.context = &rpc_context;
+    request.strMethod = "walletpassphrase";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-masterkey-skip-old");
+    request.params.push_back(3);
+    UniValue result;
+    BOOST_REQUIRE(unlock_command->actor(request, result, true));
+
+    request.strMethod = "walletpassphrasechange";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-masterkey-skip-old");
+    request.params.push_back("maza-masterkey-skip-new");
+    BOOST_REQUIRE_NO_THROW(change_command->actor(request, result, true));
+
+    std::this_thread::sleep_for(std::chrono::seconds{4});
+    BOOST_CHECK(wallet->IsLocked());
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK_EQUAL(wallet->nRelockTime, 0);
+    }
+    BOOST_CHECK(!wallet->Unlock(old_passphrase));
+    request.strMethod = "walletpassphrasechange";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-masterkey-skip-wrong");
+    request.params.push_back("maza-masterkey-skip-rejected");
+    BOOST_CHECK_THROW(change_command->actor(request, result, true), UniValue);
+    BOOST_CHECK(wallet->IsLocked());
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK_EQUAL(wallet->nRelockTime, 0);
+    }
+    BOOST_CHECK(!wallet->Unlock(old_passphrase));
+    BOOST_CHECK(wallet->Unlock(new_passphrase));
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaWalletPassphraseChangeSkipsDecryptableWrongMasterKeyDuringPendingRelock, ListCoinsTestingSetup)
+{
+    SecureString old_passphrase{"maza-wrong-masterkey-old"};
+    SecureString new_passphrase{"maza-wrong-masterkey-new"};
+    BOOST_REQUIRE(wallet->EncryptWallet(old_passphrase));
+
+    CMasterKey wrong_master_key;
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE_EQUAL(wallet->mapMasterKeys.size(), 1U);
+        wrong_master_key = wallet->mapMasterKeys.begin()->second;
+    }
+    CKeyingMaterial wrong_master_key_data(32, 0x42);
+    CCrypter crypter;
+    BOOST_REQUIRE(crypter.SetKeyFromPassphrase(old_passphrase, wrong_master_key.vchSalt,
+                                                wrong_master_key.nDeriveIterations, wrong_master_key.nDerivationMethod));
+    BOOST_REQUIRE(crypter.Encrypt(wrong_master_key_data, wrong_master_key.vchCryptedKey));
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapMasterKeys.find(0) == wallet->mapMasterKeys.end());
+        wallet->mapMasterKeys.emplace(0, wrong_master_key);
+    }
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.scheduler = m_node.scheduler.get();
+    rpc_context.args = Assert(m_node.args);
+    BOOST_REQUIRE(rpc_context.scheduler);
+    std::shared_ptr<CWallet> wallet_ref{wallet.get(), [](CWallet*) {}};
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet_ref);
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto unlock_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletpassphrase";
+    })};
+    const auto change_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletpassphrasechange";
+    })};
+    BOOST_REQUIRE(unlock_command != commands.end());
+    BOOST_REQUIRE(change_command != commands.end());
+
+    JSONRPCRequest request;
+    request.context = &rpc_context;
+    request.strMethod = "walletpassphrase";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-wrong-masterkey-old");
+    request.params.push_back(3);
+    UniValue result;
+    BOOST_REQUIRE(unlock_command->actor(request, result, true));
+
+    request.strMethod = "walletpassphrasechange";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-wrong-masterkey-old");
+    request.params.push_back("maza-wrong-masterkey-new");
+    BOOST_REQUIRE_NO_THROW(change_command->actor(request, result, true));
+
+    std::this_thread::sleep_for(std::chrono::seconds{4});
+    BOOST_CHECK(wallet->IsLocked());
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK_EQUAL(wallet->nRelockTime, 0);
+    }
+    request.strMethod = "walletpassphrasechange";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-wrong-masterkey-old");
+    request.params.push_back("maza-wrong-masterkey-rejected");
+    BOOST_CHECK_THROW(change_command->actor(request, result, true), UniValue);
+    BOOST_CHECK(wallet->IsLocked());
+    BOOST_CHECK(!wallet->Unlock(old_passphrase));
+    BOOST_CHECK(wallet->Unlock(new_passphrase));
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaWalletPassphraseChangeDatabaseWriteFailureKeepsOriginalKey, ListCoinsTestingSetup)
+{
+    SecureString old_passphrase{"maza-persist-failure-old"};
+    SecureString new_passphrase{"maza-persist-failure-new"};
+    BOOST_REQUIRE(wallet->EncryptWallet(old_passphrase));
+
+    CMasterKey original_master_key;
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE_EQUAL(wallet->mapMasterKeys.size(), 1U);
+        original_master_key = wallet->mapMasterKeys.begin()->second;
+    }
+
+    BOOST_REQUIRE(wallet->Unlock(old_passphrase));
+    BOOST_CHECK(!wallet->IsLocked());
+    MockableSQLiteBatch::fail_next_write = true;
+    BOOST_CHECK(wallet->ChangeWalletPassphrase(old_passphrase, new_passphrase) ==
+                CWallet::PassphraseChangeResult::UPDATE_FAILED);
+    BOOST_CHECK(!MockableSQLiteBatch::fail_next_write.load());
+    BOOST_CHECK(wallet->IsLocked());
+    CMasterKey persisted_master_key;
+    {
+        WalletBatch batch{wallet->GetDatabase()};
+        BOOST_REQUIRE(batch.ReadMasterKey(1, persisted_master_key));
+    }
+    BOOST_CHECK(persisted_master_key.vchCryptedKey == original_master_key.vchCryptedKey);
+    BOOST_CHECK_EQUAL(persisted_master_key.nDeriveIterations, original_master_key.nDeriveIterations);
+    BOOST_CHECK(persisted_master_key.vchSalt == original_master_key.vchSalt);
+    {
+        LOCK(wallet->cs_wallet);
+        const CMasterKey& current_master_key{wallet->mapMasterKeys.begin()->second};
+        BOOST_CHECK(current_master_key.vchCryptedKey == original_master_key.vchCryptedKey);
+        BOOST_CHECK_EQUAL(current_master_key.nDeriveIterations, original_master_key.nDeriveIterations);
+        BOOST_CHECK(current_master_key.vchSalt == original_master_key.vchSalt);
+    }
+    BOOST_CHECK(!wallet->Unlock(new_passphrase));
+    BOOST_CHECK(wallet->Unlock(old_passphrase));
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaWalletPassphraseChangeRotatesFirstUsableMasterKeyOnly, ListCoinsTestingSetup)
+{
+    SecureString old_passphrase{"maza-multikey-old"};
+    SecureString new_passphrase{"maza-multikey-new"};
+    BOOST_REQUIRE(wallet->EncryptWallet(old_passphrase));
+
+    CMasterKey first_master_key;
+    {
+        WalletBatch batch{wallet->GetDatabase()};
+        BOOST_REQUIRE(batch.ReadMasterKey(1, first_master_key));
+        BOOST_REQUIRE(batch.WriteMasterKey(2, first_master_key));
+    }
+    {
+        LOCK(wallet->cs_wallet);
+        wallet->mapMasterKeys.emplace(2, first_master_key);
+    }
+
+    BOOST_REQUIRE(wallet->ChangeWalletPassphrase(old_passphrase, new_passphrase) ==
+                  CWallet::PassphraseChangeResult::SUCCESS);
+
+    CMasterKey persisted_first;
+    CMasterKey persisted_second;
+    {
+        WalletBatch batch{wallet->GetDatabase()};
+        BOOST_REQUIRE(batch.ReadMasterKey(1, persisted_first));
+        BOOST_REQUIRE(batch.ReadMasterKey(2, persisted_second));
+    }
+    const auto decrypts = [](const SecureString& passphrase, const CMasterKey& master_key) {
+        CCrypter crypter;
+        if (!crypter.SetKeyFromPassphrase(passphrase, master_key.vchSalt,
+                                          master_key.nDeriveIterations,
+                                          master_key.nDerivationMethod)) {
+            return false;
+        }
+        CKeyingMaterial plain_master_key;
+        return crypter.Decrypt(master_key.vchCryptedKey, plain_master_key);
+    };
+    BOOST_CHECK(decrypts(new_passphrase, persisted_first));
+    BOOST_CHECK(!decrypts(old_passphrase, persisted_first));
+    BOOST_CHECK(decrypts(old_passphrase, persisted_second));
+    BOOST_CHECK(!decrypts(new_passphrase, persisted_second));
+    BOOST_CHECK(wallet->Unlock(old_passphrase));
+    BOOST_CHECK(!wallet->IsLocked());
+    wallet->Lock();
+    BOOST_CHECK(wallet->Unlock(new_passphrase));
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaWalletConcurrentUnlockSupersedesDueRelock, ListCoinsTestingSetup)
+{
+    SecureString passphrase{"maza-concurrent-relock"};
+    BOOST_REQUIRE(wallet->EncryptWallet(passphrase));
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.scheduler = m_node.scheduler.get();
+    rpc_context.args = Assert(m_node.args);
+    std::shared_ptr<CWallet> wallet_ref{wallet.get(), [](CWallet*) {}};
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet_ref);
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto passphrase_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletpassphrase";
+    })};
+    BOOST_REQUIRE(passphrase_command != commands.end());
+
+    JSONRPCRequest request;
+    request.context = &rpc_context;
+    request.strMethod = "walletpassphrase";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-concurrent-relock");
+    request.params.push_back(1);
+    UniValue result;
+    BOOST_REQUIRE(passphrase_command->actor(request, result, true));
+
+    std::unique_lock relock_guard{wallet->m_relock_mutex};
+    auto replacement_unlock{std::async(std::launch::async, [&] {
+        JSONRPCRequest replacement{request};
+        replacement.params = UniValue(UniValue::VARR);
+        replacement.params.push_back("maza-concurrent-relock");
+        replacement.params.push_back(20);
+        UniValue replacement_result;
+        return passphrase_command->actor(replacement, replacement_result, true);
+    })};
+    std::this_thread::sleep_for(std::chrono::milliseconds{1300});
+    BOOST_CHECK(replacement_unlock.wait_for(std::chrono::milliseconds{0}) == std::future_status::timeout);
+    relock_guard.unlock();
+
+    BOOST_REQUIRE(replacement_unlock.wait_for(std::chrono::seconds{5}) == std::future_status::ready);
+    BOOST_CHECK(replacement_unlock.get());
+    BOOST_CHECK(!wallet->IsLocked());
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK_GT(wallet->nRelockTime, GetTime());
+    }
+    std::this_thread::sleep_for(std::chrono::seconds{1});
+    BOOST_CHECK(!wallet->IsLocked());
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaWalletConcurrentLockInvalidatesDueRelock, ListCoinsTestingSetup)
+{
+    SecureString passphrase{"maza-concurrent-lock-relock"};
+    BOOST_REQUIRE(wallet->EncryptWallet(passphrase));
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.scheduler = m_node.scheduler.get();
+    rpc_context.args = Assert(m_node.args);
+    std::shared_ptr<CWallet> wallet_ref{wallet.get(), [](CWallet*) {}};
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet_ref);
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto find_command = [&](std::string_view name) {
+        return std::find_if(commands.begin(), commands.end(), [&](const CRPCCommand& candidate) {
+            return candidate.name == name;
+        });
+    };
+    const auto passphrase_command{find_command("walletpassphrase")};
+    const auto lock_command{find_command("walletlock")};
+    BOOST_REQUIRE(passphrase_command != commands.end());
+    BOOST_REQUIRE(lock_command != commands.end());
+    JSONRPCRequest request;
+    request.context = &rpc_context;
+    request.strMethod = "walletpassphrase";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-concurrent-lock-relock");
+    request.params.push_back(1);
+    UniValue result;
+    BOOST_REQUIRE(passphrase_command->actor(request, result, true));
+
+    std::unique_lock relock_guard{wallet->m_relock_mutex};
+    auto manual_lock{std::async(std::launch::async, [&] {
+        JSONRPCRequest lock_request{request};
+        lock_request.strMethod = "walletlock";
+        lock_request.params = UniValue(UniValue::VARR);
+        UniValue lock_result;
+        return lock_command->actor(lock_request, lock_result, true);
+    })};
+    std::this_thread::sleep_for(std::chrono::milliseconds{1300});
+    BOOST_CHECK(manual_lock.wait_for(std::chrono::milliseconds{0}) == std::future_status::timeout);
+    relock_guard.unlock();
+
+    BOOST_REQUIRE(manual_lock.wait_for(std::chrono::seconds{5}) == std::future_status::ready);
+    BOOST_CHECK(manual_lock.get());
+    BOOST_CHECK(wallet->IsLocked());
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK_EQUAL(wallet->nRelockTime, 0);
+    }
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaWalletPassphraseChangeWaitsForActiveBeeKeeperProcessing, ListCoinsTestingSetup)
+{
+    SecureString old_passphrase{"maza-passchange-process-old"};
+    SecureString new_passphrase{"maza-passchange-process-new"};
+    BOOST_REQUIRE(wallet->EncryptWallet(old_passphrase));
+    BOOST_REQUIRE(wallet->Unlock(old_passphrase));
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.scheduler = m_node.scheduler.get();
+    rpc_context.args = Assert(m_node.args);
+    std::shared_ptr<CWallet> wallet_ref{wallet.get(), [](CWallet*) {}};
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet_ref);
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto change_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletpassphrasechange";
+    })};
+    BOOST_REQUIRE(change_command != commands.end());
+
+    std::unique_lock chain_guard{Assert(m_node.chainman)->GetMutex()};
+    bool new_block{true};
+    BlockValidationState validation_state;
+    auto processing{std::async(std::launch::async, [&] {
+        return wallet->ProcessHiveBlock(*m_node.chainman, m_node.mempool.get(), CNoDestination(),
+                                        0, 0, false, "", "", &new_block, &validation_state);
+    })};
+    const auto processing_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    bool processing_guard_held{false};
+    while (!processing_guard_held && std::chrono::steady_clock::now() < processing_deadline) {
+        std::unique_lock probe{wallet->m_beekeeper_state_mutex, std::try_to_lock};
+        processing_guard_held = !probe.owns_lock();
+        if (!processing_guard_held) std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+
+    JSONRPCRequest request;
+    request.context = &rpc_context;
+    request.strMethod = "walletpassphrasechange";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-passchange-process-old");
+    request.params.push_back("maza-passchange-process-new");
+    auto changing{std::async(std::launch::async, [&] {
+        UniValue result;
+        return change_command->actor(request, result, true);
+    })};
+    const bool change_waiting_for_processing{
+        changing.wait_for(std::chrono::milliseconds{50}) == std::future_status::timeout};
+    const bool wallet_lock_available_while_draining{[&] {
+        std::unique_lock probe{wallet->cs_wallet, std::try_to_lock};
+        return probe.owns_lock();
+    }()};
+    const bool key_available_while_draining{!wallet->IsLocked()};
+    chain_guard.unlock();
+
+    const bool process_completed{processing.wait_for(std::chrono::seconds{5}) == std::future_status::ready};
+    if (process_completed) (void)processing.get();
+    const bool change_completed{changing.wait_for(std::chrono::seconds{10}) == std::future_status::ready};
+    if (change_completed) BOOST_CHECK_NO_THROW(changing.get());
+    BOOST_CHECK(processing_guard_held);
+    BOOST_CHECK(change_waiting_for_processing);
+    BOOST_CHECK(wallet_lock_available_while_draining);
+    BOOST_CHECK(key_available_while_draining);
+    BOOST_CHECK(process_completed);
+    BOOST_CHECK(change_completed);
+    BOOST_CHECK(!wallet->IsLocked());
+    BOOST_CHECK(wallet->Lock());
+    BOOST_CHECK(!wallet->Unlock(old_passphrase));
+    BOOST_CHECK(wallet->Unlock(new_passphrase));
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaWalletPassphraseChangePreservesDueRelockDuringBeeKeeperDrain, ListCoinsTestingSetup)
+{
+    SecureString old_passphrase{"maza-passchange-due-relock-old"};
+    SecureString new_passphrase{"maza-passchange-due-relock-new"};
+    BOOST_REQUIRE(wallet->EncryptWallet(old_passphrase));
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.scheduler = m_node.scheduler.get();
+    rpc_context.args = Assert(m_node.args);
+    BOOST_REQUIRE(rpc_context.scheduler);
+    std::shared_ptr<CWallet> wallet_ref{wallet.get(), [](CWallet*) {}};
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet_ref);
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto find_command = [&](std::string_view name) {
+        return std::find_if(commands.begin(), commands.end(), [&](const CRPCCommand& candidate) {
+            return candidate.name == name;
+        });
+    };
+    const auto unlock_command{find_command("walletpassphrase")};
+    const auto change_command{find_command("walletpassphrasechange")};
+    BOOST_REQUIRE(unlock_command != commands.end());
+    BOOST_REQUIRE(change_command != commands.end());
+
+    JSONRPCRequest unlock_request;
+    unlock_request.context = &rpc_context;
+    unlock_request.strMethod = "walletpassphrase";
+    unlock_request.params = UniValue(UniValue::VARR);
+    unlock_request.params.push_back("maza-passchange-due-relock-old");
+    unlock_request.params.push_back(1);
+    UniValue result;
+    BOOST_REQUIRE(unlock_command->actor(unlock_request, result, true));
+
+    std::unique_lock chain_guard{Assert(m_node.chainman)->GetMutex()};
+    bool new_block{true};
+    BlockValidationState validation_state;
+    auto processing{std::async(std::launch::async, [&] {
+        return wallet->ProcessHiveBlock(*m_node.chainman, m_node.mempool.get(), CNoDestination(),
+                                        0, 0, false, "", "", &new_block, &validation_state);
+    })};
+    const auto processing_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    bool processing_guard_held{false};
+    while (!processing_guard_held && std::chrono::steady_clock::now() < processing_deadline) {
+        std::unique_lock probe{wallet->m_beekeeper_state_mutex, std::try_to_lock};
+        processing_guard_held = !probe.owns_lock();
+        if (!processing_guard_held) std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+
+    JSONRPCRequest change_request;
+    change_request.context = &rpc_context;
+    change_request.strMethod = "walletpassphrasechange";
+    change_request.params = UniValue(UniValue::VARR);
+    change_request.params.push_back("maza-passchange-due-relock-old");
+    change_request.params.push_back("maza-passchange-due-relock-new");
+    auto changing{std::async(std::launch::async, [&] {
+        UniValue change_result;
+        return change_command->actor(change_request, change_result, true);
+    })};
+    const auto relock_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    bool passphrase_change_holds_relock_mutex{false};
+    while (!passphrase_change_holds_relock_mutex && std::chrono::steady_clock::now() < relock_deadline) {
+        std::unique_lock probe{wallet->m_relock_mutex, std::try_to_lock};
+        passphrase_change_holds_relock_mutex = !probe.owns_lock();
+        if (!passphrase_change_holds_relock_mutex && changing.wait_for(std::chrono::milliseconds{1}) ==
+                                                     std::future_status::ready) break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{1200});
+    const bool wallet_stays_unlocked_until_processing_drains{!wallet->IsLocked()};
+    const bool relock_still_waits_for_passphrase_change{[&] {
+        std::unique_lock probe{wallet->m_relock_mutex, std::try_to_lock};
+        return !probe.owns_lock();
+    }()};
+    chain_guard.unlock();
+
+    const bool process_completed{processing.wait_for(std::chrono::seconds{5}) == std::future_status::ready};
+    if (process_completed) (void)processing.get();
+    const bool change_completed{changing.wait_for(std::chrono::seconds{10}) == std::future_status::ready};
+    if (change_completed) BOOST_CHECK_NO_THROW(changing.get());
+    const auto locked_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    while (!wallet->IsLocked() && std::chrono::steady_clock::now() < locked_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+
+    BOOST_CHECK(processing_guard_held);
+    BOOST_CHECK(passphrase_change_holds_relock_mutex);
+    BOOST_CHECK(wallet_stays_unlocked_until_processing_drains);
+    BOOST_CHECK(relock_still_waits_for_passphrase_change);
+    BOOST_CHECK(process_completed);
+    BOOST_CHECK(change_completed);
+    BOOST_CHECK(wallet->IsLocked());
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK_EQUAL(wallet->nRelockTime, 0);
+    }
+    BOOST_CHECK(!wallet->Unlock(old_passphrase));
+    BOOST_CHECK(wallet->Unlock(new_passphrase));
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaWalletMasterKeyWriteFailureWaitsForBeeKeeperDrain, ListCoinsTestingSetup)
+{
+    SecureString passphrase{"maza-failed-passchange-due-relock"};
+    SecureString new_passphrase{"maza-failed-passchange-replacement"};
+    BOOST_REQUIRE(wallet->EncryptWallet(passphrase));
+    CMasterKey original_master_key;
+    {
+        WalletBatch batch{wallet->GetDatabase()};
+        BOOST_REQUIRE(batch.ReadMasterKey(1, original_master_key));
+    }
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.scheduler = m_node.scheduler.get();
+    rpc_context.args = Assert(m_node.args);
+    BOOST_REQUIRE(rpc_context.scheduler);
+    std::shared_ptr<CWallet> wallet_ref{wallet.get(), [](CWallet*) {}};
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet_ref);
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto find_command = [&](std::string_view name) {
+        return std::find_if(commands.begin(), commands.end(), [&](const CRPCCommand& candidate) {
+            return candidate.name == name;
+        });
+    };
+    const auto unlock_command{find_command("walletpassphrase")};
+    const auto change_command{find_command("walletpassphrasechange")};
+    BOOST_REQUIRE(unlock_command != commands.end());
+    BOOST_REQUIRE(change_command != commands.end());
+
+    JSONRPCRequest unlock_request;
+    unlock_request.context = &rpc_context;
+    unlock_request.strMethod = "walletpassphrase";
+    unlock_request.params = UniValue(UniValue::VARR);
+    unlock_request.params.push_back("maza-failed-passchange-due-relock");
+    unlock_request.params.push_back(1);
+    UniValue result;
+    BOOST_REQUIRE(unlock_command->actor(unlock_request, result, true));
+
+    std::unique_lock chain_guard{Assert(m_node.chainman)->GetMutex()};
+    bool new_block{true};
+    BlockValidationState validation_state;
+    auto processing{std::async(std::launch::async, [&] {
+        return wallet->ProcessHiveBlock(*m_node.chainman, m_node.mempool.get(), CNoDestination(),
+                                        0, 0, false, "", "", &new_block, &validation_state);
+    })};
+    const auto processing_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    bool processing_guard_held{false};
+    while (!processing_guard_held && std::chrono::steady_clock::now() < processing_deadline) {
+        std::unique_lock probe{wallet->m_beekeeper_state_mutex, std::try_to_lock};
+        processing_guard_held = !probe.owns_lock();
+        if (!processing_guard_held) std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+
+    JSONRPCRequest change_request;
+    change_request.context = &rpc_context;
+    change_request.strMethod = "walletpassphrasechange";
+    change_request.params = UniValue(UniValue::VARR);
+    change_request.params.push_back("maza-failed-passchange-due-relock");
+    change_request.params.push_back("maza-failed-passchange-replacement");
+    MockableSQLiteBatch::fail_next_write = true;
+    auto changing{std::async(std::launch::async, [&] {
+        UniValue change_result;
+        return change_command->actor(change_request, change_result, true);
+    })};
+    const auto relock_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    bool failed_change_holds_relock_mutex{false};
+    while (!failed_change_holds_relock_mutex && std::chrono::steady_clock::now() < relock_deadline) {
+        std::unique_lock probe{wallet->m_relock_mutex, std::try_to_lock};
+        failed_change_holds_relock_mutex = !probe.owns_lock();
+        if (!failed_change_holds_relock_mutex && changing.wait_for(std::chrono::milliseconds{1}) ==
+                                                 std::future_status::ready) break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{1200});
+    const bool wallet_stays_unlocked_until_processing_drains{!wallet->IsLocked()};
+    const bool relock_still_waits_for_failed_change{[&] {
+        std::unique_lock probe{wallet->m_relock_mutex, std::try_to_lock};
+        return !probe.owns_lock();
+    }()};
+    chain_guard.unlock();
+
+    const bool process_completed{processing.wait_for(std::chrono::seconds{5}) == std::future_status::ready};
+    if (process_completed) (void)processing.get();
+    const bool change_completed{changing.wait_for(std::chrono::seconds{10}) == std::future_status::ready};
+    bool database_write_failure_rejected{false};
+    if (change_completed) {
+        try {
+            (void)changing.get();
+        } catch (const UniValue&) {
+            database_write_failure_rejected = true;
+        }
+    }
+    const auto locked_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    while (!wallet->IsLocked() && std::chrono::steady_clock::now() < locked_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+
+    BOOST_CHECK(processing_guard_held);
+    BOOST_CHECK(failed_change_holds_relock_mutex);
+    BOOST_CHECK(wallet_stays_unlocked_until_processing_drains);
+    BOOST_CHECK(relock_still_waits_for_failed_change);
+    BOOST_CHECK(process_completed);
+    BOOST_CHECK(change_completed);
+    BOOST_CHECK(database_write_failure_rejected);
+    BOOST_CHECK(!MockableSQLiteBatch::fail_next_write.load());
+    BOOST_CHECK(wallet->IsLocked());
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK_EQUAL(wallet->nRelockTime, 0);
+    }
+    CMasterKey persisted_master_key;
+    {
+        WalletBatch batch{wallet->GetDatabase()};
+        BOOST_REQUIRE(batch.ReadMasterKey(1, persisted_master_key));
+    }
+    BOOST_CHECK(persisted_master_key.vchCryptedKey == original_master_key.vchCryptedKey);
+    BOOST_CHECK_EQUAL(persisted_master_key.nDeriveIterations, original_master_key.nDeriveIterations);
+    BOOST_CHECK(persisted_master_key.vchSalt == original_master_key.vchSalt);
+    BOOST_CHECK(!wallet->Unlock(new_passphrase));
+    BOOST_CHECK(wallet->Unlock(passphrase));
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperDisableWaitsForActiveProcessHiveBlock, ListCoinsTestingSetup)
+{
+    wallet->SetBeeKeeperEnabled(true);
+    std::unique_lock chain_guard{Assert(m_node.chainman)->GetMutex()};
+    bool new_block{true};
+    BlockValidationState validation_state;
+    auto processing{std::async(std::launch::async, [&] {
+        return wallet->ProcessHiveBlock(*m_node.chainman, m_node.mempool.get(), CNoDestination(),
+                                        0, 0, false, "", "", &new_block, &validation_state);
+    })};
+    const auto processing_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    bool processing_guard_held{false};
+    while (!processing_guard_held && std::chrono::steady_clock::now() < processing_deadline) {
+        std::unique_lock probe{wallet->m_beekeeper_state_mutex, std::try_to_lock};
+        processing_guard_held = !probe.owns_lock();
+        if (!processing_guard_held) std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+
+    auto disabling{std::async(std::launch::async, [&] { wallet->SetBeeKeeperEnabled(false); })};
+    const auto disabled_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    while (wallet->IsBeeKeeperEnabled() && std::chrono::steady_clock::now() < disabled_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    const bool disable_waiting{disabling.wait_for(std::chrono::milliseconds{50}) == std::future_status::timeout};
+    chain_guard.unlock();
+
+    const bool process_completed{processing.wait_for(std::chrono::seconds{5}) == std::future_status::ready};
+    if (process_completed) (void)processing.get();
+    const bool disable_completed{disabling.wait_for(std::chrono::seconds{5}) == std::future_status::ready};
+    if (disable_completed) disabling.get();
+    BOOST_CHECK(processing_guard_held);
+    BOOST_CHECK(!wallet->IsBeeKeeperEnabled());
+    BOOST_CHECK(disable_waiting);
+    BOOST_CHECK(process_completed);
+    BOOST_CHECK(disable_completed);
+    BOOST_CHECK(wallet->IsWalletFlagSet(WALLET_FLAG_BEEKEEPER_DISABLED));
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperCallbackClearDrainsActiveProcessHiveBlock, ListCoinsTestingSetup)
+{
+    std::mutex callback_mutex;
+    std::condition_variable callback_changed;
+    bool worker_finished{false};
+    CWallet* const wallet_ptr{wallet.get()};
+    ChainstateManager* const chainman{m_node.chainman.get()};
+    const CTxMemPool* const mempool{m_node.mempool.get()};
+    using WakeQueue = node::LatestTipWakeQueue<CWallet::BeeKeeperAttempt>;
+    auto queue{std::make_shared<WakeQueue>([&](const CWallet::BeeKeeperAttempt&,
+                                               const WakeQueue::CancelFlag&, bool) {
+        bool new_block{true};
+        BlockValidationState state;
+        (void)wallet_ptr->ProcessHiveBlock(*chainman, mempool, CNoDestination(),
+                                           0, 0, false, "", "", &new_block, &state);
+        std::lock_guard lock{callback_mutex};
+        worker_finished = true;
+        callback_changed.notify_all();
+    })};
+    wallet->SetBeeKeeperWakeCallback([queue](const CWallet::BeeKeeperAttempt& attempt) {
+        queue->Enqueue(attempt, std::chrono::milliseconds{0}, false);
+    });
+
+    std::unique_lock chain_guard{Assert(m_node.chainman)->GetMutex()};
+    std::function<void(const CWallet::BeeKeeperAttempt&)> callback;
+    {
+        LOCK(wallet->cs_wallet);
+        callback = wallet->m_beekeeper_wake_callback;
+    }
+    BOOST_REQUIRE(callback);
+    callback(CWallet::BeeKeeperAttempt{});
+    callback = {};
+    queue.reset();
+
+    const auto processing_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    bool processing_guard_held{false};
+    while (!processing_guard_held && std::chrono::steady_clock::now() < processing_deadline) {
+        std::unique_lock probe{wallet->m_beekeeper_state_mutex, std::try_to_lock};
+        processing_guard_held = !probe.owns_lock();
+        if (!processing_guard_held) std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+
+    auto clearing{std::async(std::launch::async, [&] {
+        wallet->SetBeeKeeperWakeCallback({});
+    })};
+    const bool clear_waiting{clearing.wait_for(std::chrono::milliseconds{50}) == std::future_status::timeout};
+    bool callback_removed{false};
+    {
+        LOCK(wallet->cs_wallet);
+        callback_removed = !wallet->m_beekeeper_wake_callback;
+    }
+    chain_guard.unlock();
+    const bool worker_drained{clearing.wait_for(std::chrono::seconds{5}) == std::future_status::ready};
+    if (worker_drained) clearing.get();
+    bool process_finished{false};
+    {
+        std::unique_lock lock{callback_mutex};
+        process_finished = callback_changed.wait_for(lock, std::chrono::seconds{5},
+                                                      [&] { return worker_finished; });
+    }
+    BOOST_CHECK(processing_guard_held);
+    BOOST_CHECK(clear_waiting);
+    BOOST_CHECK(callback_removed);
+    BOOST_CHECK(worker_drained);
+    BOOST_CHECK(process_finished);
 }
 
 BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperConcurrentTogglePreservesPersistedState, ListCoinsTestingSetup)
@@ -1812,6 +4334,45 @@ BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperRemoveWalletDrainsRunningCallback, ListCoin
     BOOST_REQUIRE(unload.wait_for(std::chrono::seconds{5}) == std::future_status::ready);
     BOOST_CHECK(unload.get());
     BOOST_CHECK(cancellation_seen);
+    {
+        LOCK(context.wallets_mutex);
+        BOOST_CHECK(context.wallets.empty());
+    }
+    loaded_wallet.reset();
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperRemoveWalletCancelsPendingRetry, ListCoinsTestingSetup)
+{
+    WalletContext context;
+    context.chain = m_node.chain.get();
+    context.args = Assert(m_node.args);
+    auto loaded_wallet{std::make_shared<CWallet>(m_node.chain.get(), "unload-pending-retry-test",
+                                                  CreateMockableWalletDatabase())};
+    std::atomic<bool> retry_ran{false};
+    auto queue{std::make_shared<node::LatestTipWakeQueue<CWallet::BeeKeeperAttempt>>(
+        [&](const CWallet::BeeKeeperAttempt&, const auto&, bool) {
+            retry_ran.store(true, std::memory_order_release);
+        })};
+    loaded_wallet->SetBeeKeeperWakeCallback([queue](const CWallet::BeeKeeperAttempt& attempt) {
+        queue->Enqueue(attempt, std::chrono::seconds{1}, true);
+    });
+    {
+        LOCK(context.wallets_mutex);
+        context.wallets.emplace_back(loaded_wallet);
+    }
+    queue.reset();
+
+    std::function<void(const CWallet::BeeKeeperAttempt&)> callback;
+    {
+        LOCK(loaded_wallet->cs_wallet);
+        callback = loaded_wallet->m_beekeeper_wake_callback;
+    }
+    BOOST_REQUIRE(callback);
+    callback(CWallet::BeeKeeperAttempt{});
+    callback = {};
+
+    BOOST_REQUIRE(wallet::RemoveWallet(context, loaded_wallet, std::nullopt));
+    BOOST_CHECK(!retry_ran.load(std::memory_order_acquire));
     {
         LOCK(context.wallets_mutex);
         BOOST_CHECK(context.wallets.empty());
@@ -2006,6 +4567,71 @@ BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateGestationBoundary, ListCoinsTesting
         "wallet-owned-hive-challenge"), std::runtime_error);
 }
 
+BOOST_FIXTURE_TEST_CASE(MazaNetworkHiveInfoExcludesInvalidBctContribution, ListCoinsTestingSetup)
+{
+    const auto& hive{m_node.chainman->GetConsensus().maza.hive_gate};
+    const auto honey{Assert(wallet->GetNewDestination(OutputType::LEGACY, "network-hive-invalid-donation"))};
+    const CScript creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+    const auto payout{wallet->GetHivePayoutScript(*honey)};
+    BOOST_REQUIRE(payout);
+    const auto bct_script{maza::BuildBctHoneyScript(creation, *payout)};
+    BOOST_REQUIRE(bct_script);
+    const CScript donation_script{hive.donation_script.begin(), hive.donation_script.end()};
+    constexpr CAmount GROSS_BCT_COST{1000 * COIN};
+
+    CWalletTx& valid_bct{AddTxWithRecipients({
+        CRecipient{CNoDestination{}, GROSS_BCT_COST, false, *bct_script},
+    }, /*change_pos=*/1)};
+    const int valid_contribution_height{WITH_LOCK(
+        Assert(m_node.chainman)->GetMutex(),
+        return m_node.chainman->ActiveChain().Height() + 1)};
+    const auto minotaurx_active{m_node.chain->mazaMinotaurXEnabledAt(valid_contribution_height)};
+    BOOST_REQUIRE(minotaurx_active);
+    CAmount valid_donation{GROSS_BCT_COST / hive.contribution_factor};
+    if (*minotaurx_active) valid_donation += valid_donation >> 1;
+    CWalletTx& valid_contribution_bct{AddTxWithRecipients({
+        CRecipient{CNoDestination{}, GROSS_BCT_COST - valid_donation, false, *bct_script},
+        CRecipient{CNoDestination{}, valid_donation, false, donation_script},
+    }, /*change_pos=*/2)};
+    constexpr CAmount INVALID_DONATION{COIN};
+    CWalletTx& invalid_donation_bct{AddTxWithRecipients({
+        CRecipient{CNoDestination{}, GROSS_BCT_COST - INVALID_DONATION, false, *bct_script},
+        CRecipient{CNoDestination{}, INVALID_DONATION, false, donation_script},
+    }, /*change_pos=*/2)};
+    BOOST_REQUIRE_NE(valid_bct.GetHash(), valid_contribution_bct.GetHash());
+    BOOST_REQUIRE_NE(valid_contribution_bct.GetHash(), invalid_donation_bct.GetHash());
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.args = Assert(m_node.args);
+    JSONRPCRequest request;
+    request.context = &rpc_context;
+    request.strMethod = "getnetworkhiveinfo";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back(false);
+    const auto commands{GetWalletRPCCommands()};
+    const auto command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& rpc) {
+        return rpc.name == "getnetworkhiveinfo";
+    })};
+    BOOST_REQUIRE(command != commands.end());
+    UniValue result;
+    BOOST_REQUIRE(command->actor(request, result, true));
+    BOOST_CHECK_EQUAL(result.find_value("immature_bct_count").getInt<int>(), 2);
+
+    const auto expected_bee_count{[&](const CWalletTx& bct, bool contributes) {
+        const auto* confirmed{std::get_if<TxStateConfirmed>(&bct.m_state)};
+        BOOST_REQUIRE(confirmed);
+        const auto cost{CalculateHiveBctCost(hive, confirmed->confirmed_block_height, 1, contributes)};
+        BOOST_REQUIRE(cost);
+        int count{0};
+        BOOST_REQUIRE(InferHiveBeeCount(GROSS_BCT_COST, *cost, count));
+        return count;
+    }};
+    const int expected_bees{expected_bee_count(valid_bct, false) +
+                            expected_bee_count(valid_contribution_bct, true)};
+    BOOST_CHECK_EQUAL(result.find_value("immature_bee_count").getInt<int>(), expected_bees);
+}
+
 BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateMatureWalletBct, ListCoinsTestingSetup)
 {
     const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "hive-mature-bct"))};
@@ -2020,9 +4646,11 @@ BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateMatureWalletBct, ListCoinsTestingSe
     BOOST_REQUIRE(payout_script);
     const auto bct_script{maza::BuildBctHoneyScript(creation_script, *payout_script)};
     BOOST_REQUIRE(bct_script);
-    BOOST_CHECK(maza::IsBctHoneyEnvelope(*bct_script));
+    BOOST_CHECK(maza::IsBctHoneyEnvelope(*bct_script, creation_script));
     BOOST_CHECK(maza::MatchesBctHoney(*payout_script, *bct_script, creation_script));
-    constexpr CAmount BCT_AMOUNT{1000 * COIN};
+    // One base unit beyond the round amount forces the production RPC path to
+    // preserve legacy integer-quotient bee counting for non-divisible gross.
+    constexpr CAmount BCT_AMOUNT{1000 * COIN + 1};
     BOOST_REQUIRE_GT(hive.contribution_factor, 0);
     const CAmount contribution_amount{maza::LegacyHiveContribution(BCT_AMOUNT, hive.contribution_factor)};
     BOOST_REQUIRE_GT(contribution_amount, 0);
@@ -2066,6 +4694,26 @@ BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateMatureWalletBct, ListCoinsTestingSe
                                                    return command.name == "gethiveinfo";
                                                })};
     BOOST_REQUIRE(hive_info_command != wallet_rpc_commands.end());
+    const auto network_hive_info_command{
+        std::find_if(wallet_rpc_commands.begin(), wallet_rpc_commands.end(),
+                     [](const CRPCCommand& command) {
+                         return command.name == "getnetworkhiveinfo";
+                     })};
+    BOOST_REQUIRE(network_hive_info_command != wallet_rpc_commands.end());
+    JSONRPCRequest network_hive_info_request;
+    network_hive_info_request.context = &rpc_context;
+    network_hive_info_request.strMethod = "getnetworkhiveinfo";
+    network_hive_info_request.params = UniValue(UniValue::VARR);
+    network_hive_info_request.params.push_back(false);
+    UniValue network_hive_info;
+    BOOST_REQUIRE(network_hive_info_command->actor(
+        network_hive_info_request, network_hive_info, true));
+    const auto& hive_consensus{chainstate.m_chainman.GetParams().GetConsensus()};
+    const CAmount legacy_hive_reward{
+        GetMazaBlockReward(chainstate.m_chain.Height(), 0, hive_consensus, true)};
+    BOOST_CHECK_EQUAL(AmountFromValue(network_hive_info.find_value("honey_pot")),
+                      CalculateHiveHoneyPot(hive.bee_lifespan_blocks, legacy_hive_reward,
+                                            hive.hive_block_spacing_typical));
     const auto check_invalid_hive_info_args{[&](UniValue invalid_params) {
         JSONRPCRequest malformed_hive_info_request;
         malformed_hive_info_request.context = &rpc_context;
@@ -2167,11 +4815,47 @@ BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateMatureWalletBct, ListCoinsTestingSe
     BOOST_CHECK_EQUAL(owned_bct_info.find_value("blocks_found").getInt<int>(), 0);
     BOOST_CHECK_EQUAL(owned_bct_info.find_value("profit").get_real(),
                       -static_cast<double>(BCT_AMOUNT) / COIN);
-    const auto cost_per_bee{CalculateHiveBctCost(hive, static_cast<int>(bct_height), 1, true)};
+    const auto bct_cost_height{LegacyHiveBctCostHeight(static_cast<int>(bct_height))};
+    BOOST_REQUIRE(bct_cost_height);
+    const auto cost_per_bee{CalculateHiveBctCost(hive, *bct_cost_height, 1, true)};
     int expected_bee_count{0};
     BOOST_REQUIRE(cost_per_bee);
+    BOOST_CHECK_NE(BCT_AMOUNT % *cost_per_bee, 0);
     BOOST_REQUIRE(InferHiveBeeCount(BCT_AMOUNT, *cost_per_bee, expected_bee_count));
     BOOST_CHECK_EQUAL(owned_bct_info.find_value("bee_count").getInt<int>(), expected_bee_count);
+
+    // At a subsidy boundary, GetBCT historically prices a confirmed BCT at
+    // its parent height (`tip - confirmations`), not its inclusion height.
+    {
+        auto& mutable_hive{const_cast<Consensus::Params&>(Params().GetConsensus()).maza.hive_gate};
+        const int original_halving_interval{mutable_hive.bee_halving_interval};
+        const CAmount original_minimum_cost{mutable_hive.bee_min_cost};
+        struct RestoreBeeCostParams {
+            Consensus::Params::Maza::HiveGate& hive;
+            int halving_interval;
+            CAmount minimum_cost;
+            ~RestoreBeeCostParams()
+            {
+                hive.bee_halving_interval = halving_interval;
+                hive.bee_min_cost = minimum_cost;
+            }
+        } restore{mutable_hive, original_halving_interval, original_minimum_cost};
+        BOOST_REQUIRE_GT(bct_height, 10U);
+        mutable_hive.bee_halving_interval = static_cast<int>(bct_height) - 10;
+        mutable_hive.bee_min_cost = 1;
+        const auto parent_cost_height{LegacyHiveBctCostHeight(static_cast<int>(bct_height))};
+        BOOST_REQUIRE(parent_cost_height);
+        const auto parent_height_cost{CalculateHiveBctCost(hive, *parent_cost_height, 1, true)};
+        const auto inclusion_height_cost{CalculateHiveBctCost(hive, static_cast<int>(bct_height), 1, true)};
+        BOOST_REQUIRE(parent_height_cost);
+        BOOST_REQUIRE(inclusion_height_cost);
+        BOOST_REQUIRE_NE(*parent_height_cost, *inclusion_height_cost);
+        int parent_height_bee_count{0};
+        BOOST_REQUIRE(InferHiveBeeCount(BCT_AMOUNT, *parent_height_cost, parent_height_bee_count));
+        UniValue boundary_bct_info;
+        BOOST_REQUIRE(bct_info_command->actor(owned_bct_info_request, boundary_bct_info, true));
+        BOOST_CHECK_EQUAL(boundary_bct_info.find_value("bee_count").getInt<int>(), parent_height_bee_count);
+    }
 
     const auto second_destination{Assert(wallet->GetNewDestination(
         OutputType::LEGACY, "hive-mature-bct-second"))};
@@ -2199,6 +4883,7 @@ BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateMatureWalletBct, ListCoinsTestingSe
     BOOST_REQUIRE(external_bct_script);
     bool earlier_external_bct{false};
     int external_bct_count{0};
+    std::vector<std::pair<int, CAmount>> external_bcts;
     for (int attempt{0}; attempt < 128 && !earlier_external_bct; ++attempt) {
         const int external_height{chainstate.m_chain.Height() + 1};
         const auto external_cost{CalculateHiveBctCost(hive, external_height, 1, false)};
@@ -2212,7 +4897,9 @@ BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateMatureWalletBct, ListCoinsTestingSe
         const auto* external_confirmed{std::get_if<TxStateConfirmed>(&external_bct.m_state)};
         BOOST_REQUIRE(external_confirmed);
         ++external_bct_count;
-        earlier_external_bct = external_bct.GetHash().GetHex() < last_owned_bct_txid;
+        const std::string external_txid{external_bct.GetHash().GetHex()};
+        external_bcts.emplace_back(external_confirmed->confirmed_block_height, *external_cost);
+        earlier_external_bct = external_txid < last_owned_bct_txid;
     }
     BOOST_REQUIRE(earlier_external_bct);
 
@@ -2244,11 +4931,24 @@ BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateMatureWalletBct, ListCoinsTestingSe
     BOOST_CHECK_EQUAL(mature_bct_info.find_value("blocks_left").getInt<int>(),
                       std::max<int64_t>(0, static_cast<int64_t>(hive.bee_gestation_blocks) +
                                               hive.bee_lifespan_blocks - mature_confirmations + 1));
-    const auto second_bee_cost{CalculateHiveBctCost(
-        hive, second_owned_confirmed->confirmed_block_height, 1, false)};
+    const auto second_cost_height{LegacyHiveBctCostHeight(second_owned_confirmed->confirmed_block_height)};
+    BOOST_REQUIRE(second_cost_height);
+    const auto second_bee_cost{CalculateHiveBctCost(hive, *second_cost_height, 1, false)};
     BOOST_REQUIRE(second_bee_cost);
     int second_expected_bee_count{0};
     BOOST_REQUIRE(InferHiveBeeCount(BCT_AMOUNT, *second_bee_cost, second_expected_bee_count));
+    int external_expected_bee_count{0};
+    CAmount external_expected_fee{0};
+    for (const auto& [external_height, external_fee] : external_bcts) {
+        const auto external_cost_height{LegacyHiveBctCostHeight(external_height)};
+        BOOST_REQUIRE(external_cost_height);
+        const auto external_bee_cost{CalculateHiveBctCost(hive, *external_cost_height, 1, false)};
+        BOOST_REQUIRE(external_bee_cost);
+        int external_bees{0};
+        BOOST_REQUIRE(InferHiveBeeCount(external_fee, *external_bee_cost, external_bees));
+        external_expected_bee_count += external_bees;
+        external_expected_fee += external_fee;
+    }
 
     JSONRPCRequest mature_hive_info_request;
     mature_hive_info_request.context = &rpc_context;
@@ -2257,28 +4957,46 @@ BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateMatureWalletBct, ListCoinsTestingSe
     mature_hive_info_request.params.push_back(false);
     mature_hive_info_request.params.push_back(1);
     UniValue mature_hive_info;
-    BOOST_REQUIRE(hive_info_command->actor(mature_hive_info_request, mature_hive_info, true));
-    // The fixture also contains canonical BCTs whose honey destinations are
-    // external; gethiveinfo must report only the two wallet-owned BCTs.
-    BOOST_CHECK_EQUAL(mature_hive_info.find_value("bct_count").getInt<int>(), 2);
-    BOOST_CHECK_EQUAL(mature_hive_info.find_value("mature_bct_count").getInt<int>(), 2);
+    const CAmount aggregate_test_max_money{BCT_AMOUNT + BCT_AMOUNT / 2};
+    {
+        auto& rpc_consensus{const_cast<Consensus::Params&>(Params().GetConsensus())};
+        const CAmount original_max_money{rpc_consensus.max_money};
+        struct RestoreRpcMoneyRange {
+            Consensus::Params& consensus;
+            CAmount max_money;
+            ~RestoreRpcMoneyRange() { consensus.max_money = max_money; }
+        } restore_rpc_money_range{rpc_consensus, original_max_money};
+        rpc_consensus.max_money = aggregate_test_max_money;
+        BOOST_REQUIRE_LT(BCT_AMOUNT, rpc_consensus.max_money);
+        BOOST_REQUIRE_GT(2 * BCT_AMOUNT, rpc_consensus.max_money);
+        BOOST_REQUIRE(hive_info_command->actor(mature_hive_info_request, mature_hive_info, true));
+    }
+    // These additional BCTs are still funded by this wallet, so legacy
+    // GetBCTs reports them even though their honey destinations are external.
+    BOOST_CHECK_EQUAL(mature_hive_info.find_value("bct_count").getInt<int>(), 2 + external_bct_count);
+    BOOST_CHECK_EQUAL(mature_hive_info.find_value("mature_bct_count").getInt<int>(), 2 + external_bct_count);
     BOOST_CHECK_EQUAL(mature_hive_info.find_value("immature_bct_count").getInt<int>(), 0);
     BOOST_CHECK_EQUAL(mature_hive_info.find_value("dead_bct_count").getInt<int>(), 0);
     const UniValue& hive_summary{mature_hive_info.find_value("summary")};
     const UniValue& hive_bees{mature_hive_info.find_value("bees")};
     BOOST_REQUIRE(hive_summary.isObject());
     BOOST_REQUIRE(hive_bees.isArray());
-    BOOST_REQUIRE_EQUAL(hive_bees.size(), 2U);
+    BOOST_REQUIRE_EQUAL(hive_bees.size(), static_cast<size_t>(2 + external_bct_count));
     BOOST_CHECK_EQUAL(hive_summary.find_value("bee_count").getInt<int>(),
-                      expected_bee_count + second_expected_bee_count);
+                      expected_bee_count + second_expected_bee_count + external_expected_bee_count);
     BOOST_CHECK_EQUAL(hive_summary.find_value("mature_bees").getInt<int>(),
-                      expected_bee_count + second_expected_bee_count);
+                      expected_bee_count + second_expected_bee_count + external_expected_bee_count);
     BOOST_CHECK_EQUAL(hive_summary.find_value("immature_bees").getInt<int>(), 0);
     BOOST_CHECK_EQUAL(hive_summary.find_value("blocks_found").getInt<int>(), 0);
-    BOOST_CHECK_EQUAL(AmountFromValue(hive_summary.find_value("bee_fee_paid")), 2 * BCT_AMOUNT);
+    BOOST_CHECK_EQUAL(hive_summary.find_value("bee_fee_paid").get_real(),
+                      (2 * static_cast<double>(BCT_AMOUNT) + static_cast<double>(external_expected_fee)) / COIN);
+    BOOST_CHECK_GT(hive_summary.find_value("bee_fee_paid").get_real(),
+                   static_cast<double>(aggregate_test_max_money) / COIN);
     BOOST_CHECK_EQUAL(AmountFromValue(hive_summary.find_value("rewards_paid")), 0);
     BOOST_CHECK_EQUAL(hive_summary.find_value("profit").get_real(),
-                      -2 * static_cast<double>(BCT_AMOUNT) / COIN);
+                      -(2 * static_cast<double>(BCT_AMOUNT) + static_cast<double>(external_expected_fee)) / COIN);
+    BOOST_CHECK_LT(hive_summary.find_value("profit").get_real(),
+                   -static_cast<double>(aggregate_test_max_money) / COIN);
     BOOST_CHECK_EQUAL(hive_summary.find_value("warnings").get_str(), "");
     BOOST_CHECK(hive_bees[0].find_value("txid").isStr());
     BOOST_CHECK(hive_bees[0].find_value("time").isNum());
@@ -2320,9 +5038,11 @@ BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateMatureWalletBct, ListCoinsTestingSe
         UniValue gestation_boundary_hive_info;
         BOOST_REQUIRE(hive_info_command->actor(
             gestation_boundary_hive_info_request, gestation_boundary_hive_info, true));
-        BOOST_CHECK_EQUAL(gestation_boundary_hive_info.find_value("bct_count").getInt<int>(), 2);
+        BOOST_CHECK_EQUAL(gestation_boundary_hive_info.find_value("bct_count").getInt<int>(),
+                          2 + external_bct_count);
         BOOST_CHECK_EQUAL(gestation_boundary_hive_info.find_value("mature_bct_count").getInt<int>(), 0);
-        BOOST_CHECK_EQUAL(gestation_boundary_hive_info.find_value("immature_bct_count").getInt<int>(), 2);
+        BOOST_CHECK_EQUAL(gestation_boundary_hive_info.find_value("immature_bct_count").getInt<int>(),
+                          2 + external_bct_count);
         BOOST_CHECK_EQUAL(gestation_boundary_hive_info.find_value("dead_bct_count").getInt<int>(), 0);
 
         CMutableTransaction unconfirmed_bct_tx;
@@ -2342,8 +5062,10 @@ BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateMatureWalletBct, ListCoinsTestingSe
         UniValue confirmed_only_hive_info;
         BOOST_REQUIRE(hive_info_command->actor(
             confirmed_only_hive_info_request, confirmed_only_hive_info, true));
-        BOOST_CHECK_EQUAL(confirmed_only_hive_info.find_value("bct_count").getInt<int>(), 2);
-        BOOST_CHECK_EQUAL(confirmed_only_hive_info.find_value("mature_bct_count").getInt<int>(), 2);
+        BOOST_CHECK_EQUAL(confirmed_only_hive_info.find_value("bct_count").getInt<int>(),
+                          2 + external_bct_count);
+        BOOST_CHECK_EQUAL(confirmed_only_hive_info.find_value("mature_bct_count").getInt<int>(),
+                          2 + external_bct_count);
         BOOST_CHECK_EQUAL(confirmed_only_hive_info.find_value("immature_bct_count").getInt<int>(), 0);
 
         JSONRPCRequest negative_reward_confirms_request;
@@ -2355,7 +5077,8 @@ BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateMatureWalletBct, ListCoinsTestingSe
         UniValue negative_reward_confirms_info;
         BOOST_REQUIRE(hive_info_command->actor(
             negative_reward_confirms_request, negative_reward_confirms_info, true));
-        BOOST_CHECK_EQUAL(negative_reward_confirms_info.find_value("mature_bct_count").getInt<int>(), 2);
+        BOOST_CHECK_EQUAL(negative_reward_confirms_info.find_value("mature_bct_count").getInt<int>(),
+                          2 + external_bct_count);
         BOOST_CHECK_EQUAL(negative_reward_confirms_info.find_value("immature_bct_count").getInt<int>(), 0);
 
         rpc_consensus.maza.hive_gate.bee_gestation_blocks = 0;
@@ -2370,7 +5093,8 @@ BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateMatureWalletBct, ListCoinsTestingSe
         BOOST_REQUIRE(hive_info_command->actor(
             maturity_independent_of_reward_confirms_request,
             maturity_independent_of_reward_confirms, true));
-        BOOST_CHECK_EQUAL(maturity_independent_of_reward_confirms.find_value("mature_bct_count").getInt<int>(), 2);
+        BOOST_CHECK_EQUAL(maturity_independent_of_reward_confirms.find_value("mature_bct_count").getInt<int>(),
+                          2 + external_bct_count);
         BOOST_CHECK_EQUAL(maturity_independent_of_reward_confirms.find_value("immature_bct_count").getInt<int>(), 0);
 
         // At depth == gestation + lifespan, legacy GetBCT reports the final
@@ -2384,8 +5108,10 @@ BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateMatureWalletBct, ListCoinsTestingSe
         final_live_hive_info_request.params.push_back(1);
         UniValue final_live_hive_info;
         BOOST_REQUIRE(hive_info_command->actor(final_live_hive_info_request, final_live_hive_info, true));
-        BOOST_CHECK_EQUAL(final_live_hive_info.find_value("bct_count").getInt<int>(), 2);
-        BOOST_CHECK_EQUAL(final_live_hive_info.find_value("mature_bct_count").getInt<int>(), 2);
+        BOOST_CHECK_EQUAL(final_live_hive_info.find_value("bct_count").getInt<int>(),
+                          2 + external_bct_count);
+        BOOST_CHECK_EQUAL(final_live_hive_info.find_value("mature_bct_count").getInt<int>(),
+                          2 + external_bct_count);
         BOOST_CHECK_EQUAL(final_live_hive_info.find_value("immature_bct_count").getInt<int>(), 0);
         BOOST_CHECK_EQUAL(final_live_hive_info.find_value("dead_bct_count").getInt<int>(), 0);
 
@@ -2398,13 +5124,15 @@ BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateMatureWalletBct, ListCoinsTestingSe
         expired_hive_info_request.params.push_back(1);
         UniValue expired_hive_info;
         BOOST_REQUIRE(hive_info_command->actor(expired_hive_info_request, expired_hive_info, true));
-        BOOST_CHECK_EQUAL(expired_hive_info.find_value("bct_count").getInt<int>(), 2);
+        BOOST_CHECK_EQUAL(expired_hive_info.find_value("bct_count").getInt<int>(),
+                          2 + external_bct_count);
         BOOST_CHECK_EQUAL(expired_hive_info.find_value("mature_bct_count").getInt<int>(), 0);
         BOOST_CHECK_EQUAL(expired_hive_info.find_value("immature_bct_count").getInt<int>(), 0);
-        BOOST_CHECK_EQUAL(expired_hive_info.find_value("dead_bct_count").getInt<int>(), 2);
+        BOOST_CHECK_EQUAL(expired_hive_info.find_value("dead_bct_count").getInt<int>(),
+                          2 + external_bct_count);
         const UniValue& expired_bees{expired_hive_info.find_value("bees")};
         BOOST_REQUIRE(expired_bees.isArray());
-        BOOST_REQUIRE_EQUAL(expired_bees.size(), 2U);
+        BOOST_REQUIRE_EQUAL(expired_bees.size(), static_cast<size_t>(2 + external_bct_count));
         // Legacy GetBCT's wire value is "expired"; its RPC help calls these bees dead.
         for (size_t i{0}; i < expired_bees.size(); ++i) {
             BOOST_CHECK_EQUAL(expired_bees[i].find_value("bee_status").get_str(), "expired");
@@ -2433,7 +5161,8 @@ BOOST_FIXTURE_TEST_CASE(MazaHiveBlockTemplateMatureWalletBct, ListCoinsTestingSe
         BOOST_CHECK_EQUAL(hidden_expired_hive_info.find_value("bct_count").getInt<int>(), 0);
         BOOST_CHECK_EQUAL(hidden_expired_hive_info.find_value("mature_bct_count").getInt<int>(), 0);
         BOOST_CHECK_EQUAL(hidden_expired_hive_info.find_value("immature_bct_count").getInt<int>(), 0);
-        BOOST_CHECK_EQUAL(hidden_expired_hive_info.find_value("dead_bct_count").getInt<int>(), 2);
+        BOOST_CHECK_EQUAL(hidden_expired_hive_info.find_value("dead_bct_count").getInt<int>(),
+                          2 + external_bct_count);
     }
 
     // Consume this ready tip before the node continuation is registered, just
@@ -4561,6 +7290,327 @@ BOOST_FIXTURE_TEST_CASE(SimulateRawTransactionEnforcesSequentialMazaAmountRanges
     BOOST_CHECK_THROW(command->actor(request, result, true), UniValue);
 }
 
+BOOST_FIXTURE_TEST_CASE(MazaDescriptorSpendabilitySurvivesWalletLock, ListCoinsTestingSetup)
+{
+    const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY,
+                                                            "maza-locked-spendability"))};
+    CMutableTransaction funding_tx;
+    funding_tx.nLockTime = 9488;
+    funding_tx.vout.emplace_back(COIN, GetScriptForDestination(*destination));
+    const CTransactionRef funding{MakeTransactionRef(std::move(funding_tx))};
+    const COutPoint funding_outpoint{funding->GetHash(), 0};
+    BOOST_REQUIRE(wallet->AddToWallet(funding, TxStateInactive{}));
+
+    const CKey partial_key{GenerateRandomKey()};
+    const CKey partial_watch_key{GenerateRandomKey()};
+    const std::vector<CPubKey> partial_pubkeys{partial_key.GetPubKey(), partial_watch_key.GetPubKey()};
+    const CScript partial_redeem_script{GetScriptForMultisig(2, partial_pubkeys)};
+    const CScript partial_script{GetScriptForDestination(ScriptHash{partial_redeem_script})};
+    const CKey watch_key{GenerateRandomKey()};
+    const CTxDestination watch_destination{PKHash{watch_key.GetPubKey().GetID()}};
+    const CScript watch_script{GetScriptForDestination(watch_destination)};
+    {
+        LOCK(wallet->cs_wallet);
+        FlatSigningProvider partial_provider;
+        partial_provider.keys.emplace(partial_key.GetPubKey().GetID(), partial_key);
+        std::string error;
+        auto descriptors{Parse("sh(multi(2," + HexStr(partial_pubkeys[0]) + "," +
+                                   HexStr(partial_pubkeys[1]) + "))",
+                               partial_provider, error, /*require_checksum=*/false)};
+        BOOST_REQUIRE_MESSAGE(descriptors.size() == 1, error);
+        WalletDescriptor partial_descriptor{std::move(descriptors.front()), 0, 0, 0, 0};
+        BOOST_REQUIRE(wallet->AddWalletDescriptor(partial_descriptor, partial_provider, "", false));
+
+        FlatSigningProvider watch_provider;
+        auto watch_descriptors{Parse("addr(" + EncodeDestination(watch_destination) + ")",
+                                     watch_provider, error, /*require_checksum=*/false)};
+        BOOST_REQUIRE_MESSAGE(watch_descriptors.size() == 1, error);
+        WalletDescriptor watch_descriptor{std::move(watch_descriptors.front()), 0, 0, 0, 0};
+        BOOST_REQUIRE(wallet->AddWalletDescriptor(watch_descriptor, watch_provider, "", false));
+    }
+    CMutableTransaction partial_funding_mutable;
+    partial_funding_mutable.nLockTime = 9489;
+    partial_funding_mutable.vout.emplace_back(COIN, partial_script);
+    const CTransactionRef partial_funding{MakeTransactionRef(std::move(partial_funding_mutable))};
+    const COutPoint partial_outpoint{partial_funding->GetHash(), 0};
+    BOOST_REQUIRE(wallet->AddToWallet(partial_funding, TxStateInactive{}));
+    CMutableTransaction watch_funding_mutable;
+    watch_funding_mutable.nLockTime = 9490;
+    watch_funding_mutable.vout.emplace_back(COIN, watch_script);
+    const CTransactionRef watch_funding{MakeTransactionRef(std::move(watch_funding_mutable))};
+    const COutPoint watch_outpoint{watch_funding->GetHash(), 0};
+    BOOST_REQUIRE(wallet->AddToWallet(watch_funding, TxStateInactive{}));
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK(wallet->IsSpendable(funding_outpoint));
+        BOOST_CHECK(!wallet->IsSpendable(partial_outpoint));
+        BOOST_CHECK(!wallet->IsSpendable(watch_outpoint));
+    }
+
+    SecureString passphrase{"maza-locked-spendability-test"};
+    BOOST_REQUIRE(wallet->EncryptWallet(passphrase));
+    BOOST_CHECK(wallet->IsLocked());
+    {
+        LOCK(wallet->cs_wallet);
+        const auto spendable_managers{wallet->GetScriptPubKeyMans(funding->vout[0].scriptPubKey)};
+        BOOST_REQUIRE_EQUAL(spendable_managers.size(), 1U);
+        const auto* spendable_manager{*spendable_managers.begin()};
+        BOOST_CHECK(spendable_manager->HavePrivateKeys());
+        BOOST_CHECK(spendable_manager->HaveCryptedKeys());
+        BOOST_CHECK_MESSAGE(wallet->IsSpendable(funding_outpoint),
+                            "Encrypted manager must still recognize its descriptor-derived key; private="
+                                << spendable_manager->HavePrivateKeys() << ", encrypted="
+                                << spendable_manager->HaveCryptedKeys());
+        BOOST_CHECK(!wallet->IsSpendable(partial_outpoint));
+        BOOST_CHECK(!wallet->IsSpendable(watch_outpoint));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(MazaDescriptorSpendabilitySurvivesWalletReloadWhileLocked)
+{
+    auto* const context{m_wallet_loader->context()};
+    BOOST_REQUIRE(context);
+    const std::string wallet_name{"maza-locked-reload-spendability"};
+    SecureString passphrase{"maza-locked-reload-spendability-test"};
+    std::vector<bilingual_str> warnings;
+    auto created{m_wallet_loader->createWallet(wallet_name, SecureString{}, WALLET_FLAG_DESCRIPTORS, warnings)};
+    BOOST_REQUIRE_MESSAGE(created, util::ErrorString(created).original);
+    auto wallet_interface{std::move(created.value())};
+    CWallet* const created_wallet{wallet_interface->wallet()};
+    BOOST_REQUIRE(created_wallet);
+    const auto destination{Assert(created_wallet->GetNewDestination(OutputType::LEGACY,
+                                                                    "maza-locked-reload-spendability"))};
+
+    const CScript script_pubkey{GetScriptForDestination(*destination)};
+    const CKey partial_key{GenerateRandomKey()};
+    const CKey partial_watch_key{GenerateRandomKey()};
+    const std::vector<CPubKey> partial_pubkeys{partial_key.GetPubKey(), partial_watch_key.GetPubKey()};
+    const CScript partial_redeem_script{GetScriptForMultisig(2, partial_pubkeys)};
+    const CScript partial_script{GetScriptForDestination(ScriptHash{partial_redeem_script})};
+    const CKey watch_key{GenerateRandomKey()};
+    const CTxDestination watch_destination{PKHash{watch_key.GetPubKey().GetID()}};
+    const CScript watch_script{GetScriptForDestination(watch_destination)};
+    {
+        LOCK(created_wallet->cs_wallet);
+        FlatSigningProvider partial_provider;
+        partial_provider.keys.emplace(partial_key.GetPubKey().GetID(), partial_key);
+        std::string error;
+        auto descriptors{Parse("sh(multi(2," + HexStr(partial_pubkeys[0]) + "," +
+                                   HexStr(partial_pubkeys[1]) + "))",
+                               partial_provider, error, /*require_checksum=*/false)};
+        BOOST_REQUIRE_MESSAGE(descriptors.size() == 1, error);
+        WalletDescriptor partial_descriptor{std::move(descriptors.front()), 0, 0, 0, 0};
+        BOOST_REQUIRE(created_wallet->AddWalletDescriptor(partial_descriptor, partial_provider, "", false));
+
+        FlatSigningProvider watch_provider;
+        auto watch_descriptors{Parse("addr(" + EncodeDestination(watch_destination) + ")",
+                                     watch_provider, error, /*require_checksum=*/false)};
+        BOOST_REQUIRE_MESSAGE(watch_descriptors.size() == 1, error);
+        WalletDescriptor watch_descriptor{std::move(watch_descriptors.front()), 0, 0, 0, 0};
+        BOOST_REQUIRE(created_wallet->AddWalletDescriptor(watch_descriptor, watch_provider, "", false));
+    }
+    {
+        LOCK(created_wallet->cs_wallet);
+        for (const auto& [script, expected] : {std::pair{script_pubkey, true},
+                                               std::pair{partial_script, false},
+                                               std::pair{watch_script, false}}) {
+            const auto managers{created_wallet->GetScriptPubKeyMans(script)};
+            BOOST_REQUIRE_EQUAL(managers.size(), 1U);
+            BOOST_CHECK_EQUAL((*managers.begin())->IsSpendable(script), expected);
+        }
+    }
+
+    BOOST_REQUIRE(created_wallet->EncryptWallet(passphrase));
+    BOOST_CHECK(created_wallet->IsLocked());
+    wallet_interface.reset();
+    auto loaded{GetWallet(*context, wallet_name)};
+    BOOST_REQUIRE(loaded);
+    BOOST_REQUIRE(RemoveWallet(*context, loaded, std::nullopt, warnings));
+    loaded.reset();
+
+    auto reloaded{m_wallet_loader->loadWallet(wallet_name, warnings)};
+    BOOST_REQUIRE_MESSAGE(reloaded, util::ErrorString(reloaded).original);
+    auto reloaded_interface{std::move(reloaded.value())};
+    CWallet* const reloaded_wallet{reloaded_interface->wallet()};
+    BOOST_REQUIRE(reloaded_wallet);
+    BOOST_CHECK(reloaded_wallet->IsLocked());
+    {
+        LOCK(reloaded_wallet->cs_wallet);
+        for (const auto& [script, expected] : {std::pair{script_pubkey, true},
+                                               std::pair{partial_script, false},
+                                               std::pair{watch_script, false}}) {
+            const auto managers{reloaded_wallet->GetScriptPubKeyMans(script)};
+            BOOST_REQUIRE_EQUAL(managers.size(), 1U);
+            if (script != watch_script) BOOST_CHECK((*managers.begin())->HaveCryptedKeys());
+            BOOST_CHECK_EQUAL((*managers.begin())->IsSpendable(script), expected);
+        }
+    }
+    const std::vector<CScript> funding_scripts{script_pubkey, partial_script, watch_script};
+    std::vector<COutPoint> funding_outpoints;
+    for (size_t i{0}; i < funding_scripts.size(); ++i) {
+        CMutableTransaction funding_tx;
+        funding_tx.nLockTime = 9491 + i;
+        funding_tx.vout.emplace_back(COIN, funding_scripts[i]);
+        const CTransactionRef funding{MakeTransactionRef(std::move(funding_tx))};
+        BOOST_REQUIRE(reloaded_wallet->AddToWallet(funding, TxStateInactive{}));
+        funding_outpoints.emplace_back(funding->GetHash(), 0);
+        LOCK(reloaded_wallet->cs_wallet);
+        BOOST_CHECK_EQUAL(reloaded_wallet->IsSpendable(funding_outpoints.back()), i == 0);
+    }
+    SecureString wrong_passphrase{"maza-locked-reload-wrong-passphrase"};
+    BOOST_CHECK(!reloaded_wallet->Unlock(wrong_passphrase));
+    BOOST_CHECK(reloaded_wallet->IsLocked());
+    {
+        LOCK(reloaded_wallet->cs_wallet);
+        for (size_t i{0}; i < funding_scripts.size(); ++i) {
+            const auto managers{reloaded_wallet->GetScriptPubKeyMans(funding_scripts[i])};
+            BOOST_REQUIRE_EQUAL(managers.size(), 1U);
+            BOOST_CHECK_EQUAL((*managers.begin())->IsSpendable(funding_scripts[i]), i == 0);
+            BOOST_CHECK_EQUAL(reloaded_wallet->IsSpendable(funding_outpoints[i]), i == 0);
+        }
+    }
+    BOOST_REQUIRE(reloaded_wallet->Unlock(passphrase));
+    BOOST_CHECK(!reloaded_wallet->IsLocked());
+    {
+        LOCK(reloaded_wallet->cs_wallet);
+        for (size_t i{0}; i < funding_scripts.size(); ++i) {
+            const auto managers{reloaded_wallet->GetScriptPubKeyMans(funding_scripts[i])};
+            BOOST_REQUIRE_EQUAL(managers.size(), 1U);
+            BOOST_CHECK_EQUAL((*managers.begin())->IsSpendable(funding_scripts[i]), i == 0);
+            BOOST_CHECK_EQUAL(reloaded_wallet->IsSpendable(funding_outpoints[i]), i == 0);
+        }
+    }
+    reloaded_wallet->Lock();
+    BOOST_CHECK(reloaded_wallet->IsLocked());
+    {
+        LOCK(reloaded_wallet->cs_wallet);
+        for (size_t i{0}; i < funding_scripts.size(); ++i) {
+            const auto managers{reloaded_wallet->GetScriptPubKeyMans(funding_scripts[i])};
+            BOOST_REQUIRE_EQUAL(managers.size(), 1U);
+            BOOST_CHECK_EQUAL((*managers.begin())->IsSpendable(funding_scripts[i]), i == 0);
+            BOOST_CHECK_EQUAL(reloaded_wallet->IsSpendable(funding_outpoints[i]), i == 0);
+        }
+    }
+    SecureString new_passphrase{"maza-locked-reload-rotated-passphrase"};
+    BOOST_REQUIRE(reloaded_wallet->ChangeWalletPassphrase(passphrase, new_passphrase) ==
+                  CWallet::PassphraseChangeResult::SUCCESS);
+    BOOST_CHECK(reloaded_wallet->IsLocked());
+    BOOST_CHECK(!reloaded_wallet->Unlock(passphrase));
+    BOOST_CHECK(reloaded_wallet->IsLocked());
+    BOOST_REQUIRE(reloaded_wallet->Unlock(new_passphrase));
+    {
+        LOCK(reloaded_wallet->cs_wallet);
+        for (size_t i{0}; i < funding_scripts.size(); ++i) {
+            const auto managers{reloaded_wallet->GetScriptPubKeyMans(funding_scripts[i])};
+            BOOST_REQUIRE_EQUAL(managers.size(), 1U);
+            BOOST_CHECK_EQUAL((*managers.begin())->IsSpendable(funding_scripts[i]), i == 0);
+            BOOST_CHECK_EQUAL(reloaded_wallet->IsSpendable(funding_outpoints[i]), i == 0);
+        }
+    }
+    SecureString second_passphrase{"maza-locked-reload-second-rotation"};
+    BOOST_REQUIRE(reloaded_wallet->ChangeWalletPassphrase(new_passphrase, second_passphrase) ==
+                  CWallet::PassphraseChangeResult::SUCCESS);
+    BOOST_CHECK(!reloaded_wallet->IsLocked());
+    BOOST_CHECK(!reloaded_wallet->Unlock(new_passphrase));
+    BOOST_CHECK(!reloaded_wallet->IsLocked());
+    {
+        LOCK(reloaded_wallet->cs_wallet);
+        for (size_t i{0}; i < funding_scripts.size(); ++i) {
+            const auto managers{reloaded_wallet->GetScriptPubKeyMans(funding_scripts[i])};
+            BOOST_REQUIRE_EQUAL(managers.size(), 1U);
+            BOOST_CHECK_EQUAL((*managers.begin())->IsSpendable(funding_scripts[i]), i == 0);
+            BOOST_CHECK_EQUAL(reloaded_wallet->IsSpendable(funding_outpoints[i]), i == 0);
+        }
+    }
+    BOOST_REQUIRE(reloaded_wallet->Lock());
+    BOOST_CHECK(reloaded_wallet->IsLocked());
+    BOOST_CHECK(!reloaded_wallet->Unlock(new_passphrase));
+    BOOST_CHECK(reloaded_wallet->IsLocked());
+    BOOST_REQUIRE(reloaded_wallet->Unlock(second_passphrase));
+    BOOST_CHECK(!reloaded_wallet->IsLocked());
+    {
+        LOCK(reloaded_wallet->cs_wallet);
+        for (size_t i{0}; i < funding_scripts.size(); ++i) {
+            const auto managers{reloaded_wallet->GetScriptPubKeyMans(funding_scripts[i])};
+            BOOST_REQUIRE_EQUAL(managers.size(), 1U);
+            BOOST_CHECK_EQUAL((*managers.begin())->IsSpendable(funding_scripts[i]), i == 0);
+            BOOST_CHECK_EQUAL(reloaded_wallet->IsSpendable(funding_outpoints[i]), i == 0);
+        }
+    }
+    BOOST_REQUIRE(reloaded_wallet->Lock());
+    BOOST_CHECK(reloaded_wallet->IsLocked());
+    // Exercise the registered RPC actor as well as the wallet method: callers
+    // must preserve the same encrypted descriptor spendability semantics.
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.args = Assert(m_node.args);
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(reloaded_wallet, [](CWallet*) {});
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto change_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "walletpassphrasechange";
+    })};
+    BOOST_REQUIRE(change_command != commands.end());
+    JSONRPCRequest request;
+    request.context = &rpc_context;
+    request.strMethod = "walletpassphrasechange";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-locked-reload-second-rotation");
+    request.params.push_back("maza-locked-reload-rpc-rotation");
+    UniValue result;
+    BOOST_REQUIRE(change_command->actor(request, result, true));
+    BOOST_CHECK(reloaded_wallet->IsLocked());
+    BOOST_CHECK(!reloaded_wallet->Unlock(second_passphrase));
+    SecureString rpc_passphrase{"maza-locked-reload-rpc-rotation"};
+    BOOST_REQUIRE(reloaded_wallet->Unlock(rpc_passphrase));
+    BOOST_CHECK(!reloaded_wallet->IsLocked());
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-locked-reload-rpc-rotation");
+    request.params.push_back("maza-locked-reload-rpc-unlocked-rotation");
+    BOOST_REQUIRE(change_command->actor(request, result, true));
+    BOOST_CHECK(!reloaded_wallet->IsLocked());
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back("maza-locked-reload-rpc-rotation");
+    request.params.push_back("maza-locked-reload-rpc-invalid-rotation");
+    BOOST_CHECK_THROW(change_command->actor(request, result, true), UniValue);
+    // Legacy ChangeWalletPassphrase locks before attempting decryption; a
+    // rejected old passphrase therefore leaves the wallet locked.
+    BOOST_CHECK(reloaded_wallet->IsLocked());
+    BOOST_CHECK(!reloaded_wallet->Unlock(rpc_passphrase));
+    BOOST_CHECK(reloaded_wallet->IsLocked());
+    {
+        LOCK(reloaded_wallet->cs_wallet);
+        for (size_t i{0}; i < funding_scripts.size(); ++i) {
+            const auto managers{reloaded_wallet->GetScriptPubKeyMans(funding_scripts[i])};
+            BOOST_REQUIRE_EQUAL(managers.size(), 1U);
+            BOOST_CHECK_EQUAL((*managers.begin())->IsSpendable(funding_scripts[i]), i == 0);
+            BOOST_CHECK_EQUAL(reloaded_wallet->IsSpendable(funding_outpoints[i]), i == 0);
+        }
+    }
+    SecureString rpc_unlocked_passphrase{"maza-locked-reload-rpc-unlocked-rotation"};
+    BOOST_REQUIRE(reloaded_wallet->Lock());
+    BOOST_CHECK(!reloaded_wallet->Unlock(rpc_passphrase));
+    BOOST_CHECK(reloaded_wallet->IsLocked());
+    BOOST_REQUIRE(reloaded_wallet->Unlock(rpc_unlocked_passphrase));
+    BOOST_CHECK(!reloaded_wallet->IsLocked());
+    {
+        LOCK(reloaded_wallet->cs_wallet);
+        for (size_t i{0}; i < funding_scripts.size(); ++i) {
+            const auto managers{reloaded_wallet->GetScriptPubKeyMans(funding_scripts[i])};
+            BOOST_REQUIRE_EQUAL(managers.size(), 1U);
+            BOOST_CHECK_EQUAL((*managers.begin())->IsSpendable(funding_scripts[i]), i == 0);
+            BOOST_CHECK_EQUAL(reloaded_wallet->IsSpendable(funding_outpoints[i]), i == 0);
+        }
+    }
+    reloaded_interface.reset();
+    auto reloaded_wallet_handle{GetWallet(*context, wallet_name)};
+    BOOST_REQUIRE(reloaded_wallet_handle);
+    BOOST_REQUIRE(RemoveWallet(*context, reloaded_wallet_handle, std::nullopt, warnings));
+    reloaded_wallet_handle.reset();
+}
+
 BOOST_FIXTURE_TEST_CASE(MazaGetHiveInfoReportsLockedWalletWarning, ListCoinsTestingSetup)
 {
     SecureString passphrase{"maza-gethiveinfo-lock-test"};
@@ -4599,7 +7649,10 @@ BOOST_FIXTURE_TEST_CASE(MazaGetReceivedByAddressUsesActiveMoneyRange, ListCoinsT
 
     CMutableTransaction first_received;
     first_received.nLockTime = 9482;
-    first_received.vout.emplace_back(max_money, received_script);
+    // Two outputs to one receiving address aggregate to exactly Maza's active
+    // money cap within a single transaction.
+    first_received.vout.emplace_back(max_money / 2, received_script);
+    first_received.vout.emplace_back(max_money - max_money / 2, received_script);
     BOOST_REQUIRE(wallet->AddToWallet(MakeTransactionRef(first_received), TxStateInactive{}));
 
     WalletContext rpc_context;
@@ -4642,7 +7695,8 @@ BOOST_FIXTURE_TEST_CASE(MazaGetReceivedByLabelAggregatesAddressesWithinActiveMon
     const auto second_destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "received-label-range"))};
     CMutableTransaction first_received;
     first_received.nLockTime = 9484;
-    first_received.vout.emplace_back(max_money / 2, GetScriptForDestination(*first_destination));
+    first_received.vout.emplace_back(max_money / 4, GetScriptForDestination(*first_destination));
+    first_received.vout.emplace_back(max_money / 4, GetScriptForDestination(*second_destination));
     BOOST_REQUIRE(wallet->AddToWallet(MakeTransactionRef(first_received), TxStateInactive{}));
     CMutableTransaction second_received;
     second_received.nLockTime = 9485;
@@ -4689,7 +7743,8 @@ BOOST_FIXTURE_TEST_CASE(MazaListReceivedByLabelAggregatesAddressesWithinActiveMo
     const auto second_destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "list-received-label-range"))};
     CMutableTransaction first_received;
     first_received.nLockTime = 9487;
-    first_received.vout.emplace_back(max_money / 2, GetScriptForDestination(*first_destination));
+    first_received.vout.emplace_back(max_money / 4, GetScriptForDestination(*first_destination));
+    first_received.vout.emplace_back(max_money / 4, GetScriptForDestination(*second_destination));
     BOOST_REQUIRE(wallet->AddToWallet(MakeTransactionRef(first_received), TxStateInactive{}));
     CMutableTransaction second_received;
     second_received.nLockTime = 9488;
@@ -4739,7 +7794,9 @@ BOOST_FIXTURE_TEST_CASE(MazaListReceivedByAddressUsesActiveMoneyRange, ListCoins
     const CScript received_script{GetScriptForDestination(*destination)};
     CMutableTransaction first_received;
     first_received.nLockTime = 9490;
-    first_received.vout.emplace_back(max_money, received_script);
+    // Duplicate outputs to one address aggregate to exactly Maza's active cap.
+    first_received.vout.emplace_back(max_money / 2, received_script);
+    first_received.vout.emplace_back(max_money - max_money / 2, received_script);
     BOOST_REQUIRE(wallet->AddToWallet(MakeTransactionRef(first_received), TxStateInactive{}));
 
     WalletContext rpc_context;
@@ -4779,7 +7836,7 @@ BOOST_FIXTURE_TEST_CASE(MazaListReceivedByAddressUsesActiveMoneyRange, ListCoins
     BOOST_CHECK_THROW(list_received(), UniValue);
 }
 
-BOOST_FIXTURE_TEST_CASE(MazaGetHiveInfoRejectsAggregateFeeAboveMazaRange, ListCoinsTestingSetup)
+BOOST_FIXTURE_TEST_CASE(MazaGetHiveInfoAllowsAggregateFeeAboveMazaRange, ListCoinsTestingSetup)
 {
     const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "hive-range"))};
     auto& rpc_consensus{const_cast<Consensus::Params&>(Params().GetConsensus())};
@@ -4812,6 +7869,7 @@ BOOST_FIXTURE_TEST_CASE(MazaGetHiveInfoRejectsAggregateFeeAboveMazaRange, ListCo
     for (int i{0}; i < 3; ++i) {
         CMutableTransaction mutable_tx;
         mutable_tx.nLockTime = static_cast<uint32_t>(i + 1);
+        mutable_tx.vin.emplace_back(COutPoint{m_coinbase_txns.front()->GetHash(), 0});
         mutable_tx.vout.emplace_back(gross_bct_fee, *bct_script);
         CTransactionRef tx{MakeTransactionRef(mutable_tx)};
         CWalletTx wallet_tx{tx, confirmed_state};
@@ -4838,15 +7896,958 @@ BOOST_FIXTURE_TEST_CASE(MazaGetHiveInfoRejectsAggregateFeeAboveMazaRange, ListCo
     request.params.push_back(false);
     request.params.push_back(1);
     UniValue result;
-    BOOST_CHECK_EXCEPTION(
-        command->actor(request, result, true), UniValue,
-        [](const UniValue& error) {
-            return error.find_value("message").get_str() ==
-                   "Hive summary exceeds Maza amount/count range";
-        });
+    BOOST_REQUIRE(command->actor(request, result, true));
+    const UniValue& summary{result.find_value("summary")};
+    BOOST_REQUIRE(summary.isObject());
+    BOOST_CHECK_EQUAL(summary.find_value("bee_fee_paid").getValStr(),
+                      ValueFromAmount(3 * gross_bct_fee).getValStr());
+    BOOST_CHECK_GT(3 * gross_bct_fee, max_money);
 }
 
-BOOST_FIXTURE_TEST_CASE(MazaGetHiveInfoRejectsAggregateRewardsAboveMazaRange, ListCoinsTestingSetup)
+BOOST_FIXTURE_TEST_CASE(MazaGetBctInfoIgnoresNonzeroHiveProofOutput, ListCoinsTestingSetup)
+{
+    const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "hive-proof-output-value"))};
+    auto& hive{const_cast<Consensus::Params&>(Params().GetConsensus()).maza.hive_gate};
+    const int original_gestation{hive.bee_gestation_blocks};
+    const int original_lifespan{hive.bee_lifespan_blocks};
+    struct RestoreHiveAge {
+        Consensus::Params::Maza::HiveGate& hive;
+        int gestation;
+        int lifespan;
+        ~RestoreHiveAge()
+        {
+            hive.bee_gestation_blocks = gestation;
+            hive.bee_lifespan_blocks = lifespan;
+        }
+    } restore{hive, original_gestation, original_lifespan};
+    hive.bee_gestation_blocks = 0;
+    hive.bee_lifespan_blocks = 100;
+    const CScript creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+    const auto payout{wallet->GetHivePayoutScript(*destination)};
+    BOOST_REQUIRE(payout);
+    const auto bct_script{maza::BuildBctHoneyScript(creation, *payout)};
+    BOOST_REQUIRE(bct_script);
+    const auto* tip{m_node.chainman->ActiveChain().Tip()};
+    BOOST_REQUIRE(tip);
+    const auto cost_per_bee{CalculateHiveBctCost(hive, tip->nHeight, 1, false)};
+    BOOST_REQUIRE(cost_per_bee);
+
+    const TxStateConfirmed confirmed_state{tip->GetBlockHash(), tip->nHeight, /*index=*/1};
+    CMutableTransaction bct_mutable;
+    bct_mutable.nLockTime = 1;
+    bct_mutable.vout.emplace_back(*cost_per_bee, *bct_script);
+    CTransactionRef bct_tx{MakeTransactionRef(bct_mutable)};
+    const std::string bct_txid{bct_tx->GetHash().GetHex()};
+    {
+        CWalletTx bct_wallet_tx{bct_tx, confirmed_state};
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(bct_tx->GetHash(), std::move(bct_wallet_tx)).second);
+    }
+
+    const maza::HiveProofFields proof_fields{
+        /*bee_nonce=*/0, static_cast<uint32_t>(tip->nHeight),
+        /*community_contribution=*/false, bct_txid, {}};
+    const auto proof_bytes{maza::EncodeHiveProofScript(proof_fields)};
+    BOOST_REQUIRE(proof_bytes);
+    for (const CAmount proof_output_value : {CAmount{0}, CAmount{1}}) {
+        CMutableTransaction coinbase_mutable;
+        coinbase_mutable.nLockTime = static_cast<uint32_t>(proof_output_value + 2);
+        coinbase_mutable.vin.emplace_back();
+        coinbase_mutable.vout.emplace_back(
+            proof_output_value, CScript{proof_bytes->begin(), proof_bytes->end()});
+        coinbase_mutable.vout.emplace_back(7 * COIN, *payout);
+        CWalletTx coinbase_wallet_tx{MakeTransactionRef(coinbase_mutable), confirmed_state};
+        const auto coinbase_txid{coinbase_wallet_tx.GetHash()};
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(
+            coinbase_txid, std::move(coinbase_wallet_tx)).second);
+    }
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.args = Assert(m_node.args);
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet.get(), [](CWallet*) {});
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "getbctinfo";
+    })};
+    BOOST_REQUIRE(command != commands.end());
+    JSONRPCRequest request;
+    request.context = &rpc_context;
+    request.strMethod = "getbctinfo";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back(bct_txid);
+    UniValue result;
+    BOOST_REQUIRE(command->actor(request, result, true));
+    BOOST_CHECK_EQUAL(result.find_value("blocks_found").getInt<int>(), 1);
+    BOOST_CHECK_EQUAL(result.find_value("rewards_paid").getValStr(),
+                      ValueFromAmount(7 * COIN).getValStr());
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaGetBctInfoReportsBeeCountForUnconfirmedBct, ListCoinsTestingSetup)
+{
+    const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "unconfirmed-hive-bct"))};
+    const auto& hive{Params().GetConsensus().maza.hive_gate};
+    const CScript creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+    const auto payout{wallet->GetHivePayoutScript(*destination)};
+    BOOST_REQUIRE(payout);
+    const auto bct_script{maza::BuildBctHoneyScript(creation, *payout)};
+    BOOST_REQUIRE(bct_script);
+    const auto* tip{m_node.chainman->ActiveChain().Tip()};
+    BOOST_REQUIRE(tip);
+    const auto cost_per_bee{CalculateHiveBctCost(hive, tip->nHeight, 1, false)};
+    BOOST_REQUIRE(cost_per_bee);
+    constexpr int expected_bee_count{7};
+    CMutableTransaction bct_mutable;
+    bct_mutable.nLockTime = 1;
+    bct_mutable.vout.emplace_back(expected_bee_count * *cost_per_bee, *bct_script);
+    CTransactionRef bct_tx{MakeTransactionRef(bct_mutable)};
+    const std::string bct_txid{bct_tx->GetHash().GetHex()};
+    {
+        CWalletTx bct_wallet_tx{bct_tx, TxStateInactive{}};
+        bct_wallet_tx.nTimeReceived = 1700000000;
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(bct_tx->GetHash(), std::move(bct_wallet_tx)).second);
+    }
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.args = Assert(m_node.args);
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet.get(), [](CWallet*) {});
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "getbctinfo";
+    })};
+    BOOST_REQUIRE(command != commands.end());
+    JSONRPCRequest request;
+    request.context = &rpc_context;
+    request.strMethod = "getbctinfo";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back(bct_txid);
+    UniValue result;
+    BOOST_REQUIRE(command->actor(request, result, true));
+    BOOST_CHECK_EQUAL(result.find_value("confirmations").getInt<int>(), 0);
+    BOOST_CHECK_EQUAL(result.find_value("time").getInt<int64_t>(), 0);
+    BOOST_CHECK_EQUAL(result.find_value("bee_status").get_str(), "immature");
+    BOOST_CHECK_EQUAL(result.find_value("blocks_left").getInt<int64_t>(),
+                      hive.bee_gestation_blocks + hive.bee_lifespan_blocks + 1);
+    BOOST_REQUIRE(!result.find_value("bee_count").isNull());
+    BOOST_CHECK_EQUAL(result.find_value("bee_count").getInt<int>(), expected_bee_count);
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaGetBctInfoUsesParentHeightAcrossSubsidyBoundary, ListCoinsTestingSetup)
+{
+    auto& chainman{*Assert(m_node.chainman)};
+    auto& hive{const_cast<Consensus::Params&>(chainman.GetConsensus()).maza.hive_gate};
+    const int original_interval{hive.bee_halving_interval};
+    const CAmount original_minimum_cost{hive.bee_min_cost};
+    struct RestoreCostParams {
+        Consensus::Params::Maza::HiveGate& hive;
+        int interval;
+        CAmount minimum_cost;
+        ~RestoreCostParams()
+        {
+            hive.bee_halving_interval = interval;
+            hive.bee_min_cost = minimum_cost;
+        }
+    } restore{hive, original_interval, original_minimum_cost};
+    const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "hive-bct-parent-height"))};
+    const CScript creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+    const auto payout{wallet->GetHivePayoutScript(*destination)};
+    BOOST_REQUIRE(payout);
+    const auto bct_script{maza::BuildBctHoneyScript(creation, *payout)};
+    BOOST_REQUIRE(bct_script);
+
+    const auto* tip{m_node.chainman->ActiveChain().Tip()};
+    BOOST_REQUIRE(tip);
+    const int tip_height{chainman.ActiveChain().Height()};
+    const int drop_height{hive.bee_min_difficulty ? 10 : 100000};
+    BOOST_REQUIRE_GT(tip_height, drop_height);
+    hive.bee_halving_interval = tip_height + 1 - drop_height;
+    hive.bee_min_cost = 1;
+    const auto legacy_cost{CalculateHiveBctCost(hive, tip_height, 1, false)};
+    const auto inclusion_cost{CalculateHiveBctCost(hive, tip_height + 1, 1, false)};
+    BOOST_REQUIRE(legacy_cost);
+    BOOST_REQUIRE(inclusion_cost);
+    BOOST_REQUIRE_NE(*legacy_cost, *inclusion_cost);
+    const int inclusion_height{tip_height + 1};
+    const TxStateConfirmed confirmed_state{tip->GetBlockHash(), inclusion_height, /*index=*/1};
+    CMutableTransaction bct_mutable;
+    bct_mutable.nLockTime = 1;
+    constexpr int bee_count{7};
+    bct_mutable.vout.emplace_back(bee_count * *legacy_cost, *bct_script);
+    CTransactionRef bct_tx{MakeTransactionRef(bct_mutable)};
+    const auto bct_txid{bct_tx->GetHash().GetHex()};
+    {
+        CWalletTx bct_wallet_tx{bct_tx, confirmed_state};
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(bct_tx->GetHash(), std::move(bct_wallet_tx)).second);
+    }
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.args = Assert(m_node.args);
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet.get(), [](CWallet*) {});
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "getbctinfo";
+    })};
+    BOOST_REQUIRE(command != commands.end());
+    JSONRPCRequest request;
+    request.context = &rpc_context;
+    request.strMethod = "getbctinfo";
+    request.params = UniValue{UniValue::VARR};
+    request.params.push_back(bct_txid);
+    UniValue result;
+    BOOST_REQUIRE(command->actor(request, result, true));
+    BOOST_REQUIRE(!result.find_value("bee_count").isNull());
+    BOOST_CHECK_EQUAL(result.find_value("bee_count").getInt<int>(), bee_count);
+    int inclusion_height_bee_count{0};
+    BOOST_REQUIRE(InferHiveBeeCount(bee_count * *legacy_cost, *inclusion_cost,
+                                    inclusion_height_bee_count));
+    BOOST_CHECK_NE(inclusion_height_bee_count, bee_count);
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaGetHiveInfoIncludesWalletBctWithExternalHoneyDestination, ListCoinsTestingSetup)
+{
+    const auto* tip{m_node.chainman->ActiveChain().Tip()};
+    BOOST_REQUIRE(tip);
+    const auto& hive{Params().GetConsensus().maza.hive_gate};
+    const CScript creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+    const CTxDestination external_honey{PKHash{uint160{std::vector<unsigned char>(20, 0x42)}}};
+    BOOST_CHECK(!wallet->IsMine(external_honey));
+    const CScript honey_script{GetScriptForDestination(external_honey)};
+    const auto bct_script{maza::BuildBctHoneyScript(creation, honey_script)};
+    BOOST_REQUIRE(bct_script);
+    const auto cost{CalculateHiveBctCost(hive, tip->nHeight, 1, false)};
+    BOOST_REQUIRE(cost);
+    constexpr int bee_count{5};
+    CMutableTransaction bct_mutable;
+    bct_mutable.nLockTime = 867;
+    bct_mutable.vin.emplace_back(COutPoint{m_coinbase_txns.front()->GetHash(), 0});
+    bct_mutable.vout.emplace_back(bee_count * *cost, *bct_script);
+    CTransactionRef bct_tx{MakeTransactionRef(bct_mutable)};
+    const auto bct_txid{bct_tx->GetHash().GetHex()};
+    {
+        CWalletTx wallet_tx{bct_tx, TxStateConfirmed{tip->GetBlockHash(), tip->nHeight, /*index=*/1}};
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(bct_tx->GetHash(), std::move(wallet_tx)).second);
+    }
+    CMutableTransaction foreign_bct_mutable;
+    foreign_bct_mutable.nLockTime = 868;
+    foreign_bct_mutable.vin.emplace_back(COutPoint{Txid::FromUint256(uint256{1}), 0});
+    foreign_bct_mutable.vout.emplace_back(bee_count * *cost, *bct_script);
+    CTransactionRef foreign_bct_tx{MakeTransactionRef(foreign_bct_mutable)};
+    {
+        CWalletTx foreign_wallet_tx{foreign_bct_tx,
+            TxStateConfirmed{tip->GetBlockHash(), tip->nHeight, /*index=*/2}};
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(
+            foreign_bct_tx->GetHash(), std::move(foreign_wallet_tx)).second);
+    }
+    CMutableTransaction mixed_bct_mutable;
+    mixed_bct_mutable.nLockTime = 869;
+    mixed_bct_mutable.vin.emplace_back(COutPoint{m_coinbase_txns.front()->GetHash(), 0});
+    mixed_bct_mutable.vin.emplace_back(COutPoint{Txid::FromUint256(uint256{2}), 0});
+    mixed_bct_mutable.vout.emplace_back(bee_count * *cost, *bct_script);
+    CTransactionRef mixed_bct_tx{MakeTransactionRef(mixed_bct_mutable)};
+    {
+        CWalletTx mixed_wallet_tx{mixed_bct_tx,
+            TxStateConfirmed{tip->GetBlockHash(), tip->nHeight, /*index=*/3}};
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(
+            mixed_bct_tx->GetHash(), std::move(mixed_wallet_tx)).second);
+    }
+    const CKey watch_key{GenerateRandomKey()};
+    const CTxDestination watch_destination{PKHash{watch_key.GetPubKey().GetID()}};
+    const CScript watch_script{GetScriptForDestination(watch_destination)};
+    {
+        LOCK(wallet->cs_wallet);
+        FlatSigningProvider watch_provider;
+        std::string error;
+        auto descriptors{Parse("addr(" + EncodeDestination(watch_destination) + ")",
+                               watch_provider, error, /*require_checksum=*/false)};
+        BOOST_REQUIRE_MESSAGE(descriptors.size() == 1, error);
+        WalletDescriptor watch_descriptor{std::move(descriptors.front()), 0, 0, 0, 0};
+        BOOST_REQUIRE(wallet->AddWalletDescriptor(watch_descriptor, watch_provider, "", false));
+    }
+    CMutableTransaction watch_funding_mutable;
+    watch_funding_mutable.nLockTime = 870;
+    watch_funding_mutable.vout.emplace_back(COIN, watch_script);
+    CTransactionRef watch_funding_tx{MakeTransactionRef(watch_funding_mutable)};
+    {
+        CWalletTx watch_funding_wallet_tx{watch_funding_tx,
+            TxStateConfirmed{tip->GetBlockHash(), tip->nHeight, /*index=*/4}};
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(
+            watch_funding_tx->GetHash(), std::move(watch_funding_wallet_tx)).second);
+        BOOST_REQUIRE(wallet->IsMine(COutPoint{watch_funding_tx->GetHash(), 0}));
+        BOOST_CHECK(!wallet->IsSpendable(COutPoint{watch_funding_tx->GetHash(), 0}));
+    }
+    CMutableTransaction watch_bct_mutable;
+    watch_bct_mutable.nLockTime = 871;
+    watch_bct_mutable.vin.emplace_back(COutPoint{m_coinbase_txns.front()->GetHash(), 0});
+    watch_bct_mutable.vin.emplace_back(COutPoint{watch_funding_tx->GetHash(), 0});
+    watch_bct_mutable.vout.emplace_back(bee_count * *cost, *bct_script);
+    CTransactionRef watch_bct_tx{MakeTransactionRef(watch_bct_mutable)};
+    {
+        CWalletTx watch_bct_wallet_tx{watch_bct_tx,
+            TxStateConfirmed{tip->GetBlockHash(), tip->nHeight, /*index=*/5}};
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(
+            watch_bct_tx->GetHash(), std::move(watch_bct_wallet_tx)).second);
+    }
+    const CKey partial_key_a{GenerateRandomKey()};
+    const CKey partial_key_b{GenerateRandomKey()};
+    const std::vector<CPubKey> partial_pubkeys{partial_key_a.GetPubKey(), partial_key_b.GetPubKey()};
+    const CScript partial_redeem_script{GetScriptForMultisig(2, partial_pubkeys)};
+    const CScript partial_script{GetScriptForDestination(ScriptHash{partial_redeem_script})};
+    {
+        LOCK(wallet->cs_wallet);
+        FlatSigningProvider partial_provider;
+        partial_provider.keys.emplace(partial_key_a.GetPubKey().GetID(), partial_key_a);
+        std::string error;
+        auto descriptors{Parse("sh(multi(2," + HexStr(partial_pubkeys[0]) + "," +
+                                   HexStr(partial_pubkeys[1]) + "))",
+                               partial_provider, error, /*require_checksum=*/false)};
+        BOOST_REQUIRE_MESSAGE(descriptors.size() == 1, error);
+        WalletDescriptor partial_descriptor{std::move(descriptors.front()), 0, 0, 0, 0};
+        BOOST_REQUIRE(wallet->AddWalletDescriptor(partial_descriptor, partial_provider, "", false));
+    }
+    CMutableTransaction partial_funding_mutable;
+    partial_funding_mutable.nLockTime = 872;
+    partial_funding_mutable.vout.emplace_back(COIN, partial_script);
+    CTransactionRef partial_funding_tx{MakeTransactionRef(partial_funding_mutable)};
+    {
+        CWalletTx partial_funding_wallet_tx{partial_funding_tx,
+            TxStateConfirmed{tip->GetBlockHash(), tip->nHeight, /*index=*/6}};
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(
+            partial_funding_tx->GetHash(), std::move(partial_funding_wallet_tx)).second);
+        BOOST_REQUIRE(wallet->IsMine(COutPoint{partial_funding_tx->GetHash(), 0}));
+        BOOST_CHECK(!wallet->IsSpendable(COutPoint{partial_funding_tx->GetHash(), 0}));
+    }
+    CMutableTransaction partial_bct_mutable;
+    partial_bct_mutable.nLockTime = 873;
+    partial_bct_mutable.vin.emplace_back(COutPoint{m_coinbase_txns.front()->GetHash(), 0});
+    partial_bct_mutable.vin.emplace_back(COutPoint{partial_funding_tx->GetHash(), 0});
+    partial_bct_mutable.vout.emplace_back(bee_count * *cost, *bct_script);
+    CTransactionRef partial_bct_tx{MakeTransactionRef(partial_bct_mutable)};
+    {
+        CWalletTx partial_bct_wallet_tx{partial_bct_tx,
+            TxStateConfirmed{tip->GetBlockHash(), tip->nHeight, /*index=*/7}};
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(
+            partial_bct_tx->GetHash(), std::move(partial_bct_wallet_tx)).second);
+    }
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.args = Assert(m_node.args);
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet.get(), [](CWallet*) {});
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "gethiveinfo";
+    })};
+    BOOST_REQUIRE(command != commands.end());
+    JSONRPCRequest request;
+    request.context = &rpc_context;
+    request.strMethod = "gethiveinfo";
+    request.params = UniValue{UniValue::VARR};
+    request.params.push_back(false);
+    request.params.push_back(1);
+    UniValue result;
+    BOOST_REQUIRE(command->actor(request, result, true));
+    BOOST_CHECK_EQUAL(result.find_value("bct_count").getInt<int>(), 1);
+    BOOST_REQUIRE_EQUAL(result.find_value("bees").size(), 1U);
+    BOOST_CHECK_EQUAL(result.find_value("bees")[0].find_value("txid").get_str(), bct_txid);
+    BOOST_CHECK_EQUAL(result.find_value("bees")[0].find_value("honey_address").get_str(),
+                      EncodeDestination(external_honey));
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaGetBctInfoUsesOnlyCanonicalCommunityContributionOutput, ListCoinsTestingSetup)
+{
+    auto& hive{const_cast<Consensus::Params&>(Params().GetConsensus()).maza.hive_gate};
+    const CAmount original_minimum_cost{hive.bee_min_cost};
+    const int original_cost_factor{hive.bee_cost_factor};
+    const int original_contribution_factor{hive.contribution_factor};
+    struct RestoreHiveCostParams {
+        Consensus::Params::Maza::HiveGate& hive;
+        CAmount minimum_cost;
+        int cost_factor;
+        int contribution_factor;
+        ~RestoreHiveCostParams()
+        {
+            hive.bee_min_cost = minimum_cost;
+            hive.bee_cost_factor = cost_factor;
+            hive.contribution_factor = contribution_factor;
+        }
+    } restore{hive, original_minimum_cost, original_cost_factor, original_contribution_factor};
+    hive.bee_min_cost = COIN;
+    hive.bee_cost_factor = std::numeric_limits<int>::max();
+    hive.contribution_factor = 3;
+    const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "hive-contribution-position"))};
+    const CScript creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+    const CScript donation{hive.donation_script.begin(), hive.donation_script.end()};
+    const auto payout{wallet->GetHivePayoutScript(*destination)};
+    BOOST_REQUIRE(payout);
+    const auto bct_script{maza::BuildBctHoneyScript(creation, *payout)};
+    BOOST_REQUIRE(bct_script);
+    const auto* tip{m_node.chainman->ActiveChain().Tip()};
+    BOOST_REQUIRE(tip);
+    const auto cost{CalculateHiveBctCost(hive, tip->nHeight, 6, false)};
+    BOOST_REQUIRE(cost);
+    BOOST_CHECK_EQUAL(*cost, 6 * COIN);
+    const CAmount contribution{maza::LegacyHiveContribution(*cost, hive.contribution_factor)};
+    BOOST_CHECK_EQUAL(contribution, 3 * COIN);
+    const CAmount bct_value{*cost - contribution};
+    const TxStateConfirmed confirmed{tip->GetBlockHash(), tip->nHeight, /*index=*/1};
+    std::array<std::string, 2> txids;
+    for (int test_case{0}; test_case < 2; ++test_case) {
+        CMutableTransaction tx;
+        tx.nLockTime = static_cast<uint32_t>(890 + test_case);
+        tx.vout.emplace_back(bct_value, *bct_script);
+        if (test_case == 0) {
+            tx.vout.emplace_back(contribution, donation);
+        } else {
+            tx.vout.emplace_back(contribution, *payout);
+            tx.vout.emplace_back(contribution, donation);
+        }
+        CTransactionRef tx_ref{MakeTransactionRef(tx)};
+        txids[test_case] = tx_ref->GetHash().GetHex();
+        CWalletTx wallet_tx{tx_ref, confirmed};
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(tx_ref->GetHash(), std::move(wallet_tx)).second);
+    }
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.args = Assert(m_node.args);
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet.get(), [](CWallet*) {});
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "getbctinfo";
+    })};
+    BOOST_REQUIRE(command != commands.end());
+    for (int test_case{0}; test_case < 2; ++test_case) {
+        JSONRPCRequest request;
+        request.context = &rpc_context;
+        request.strMethod = "getbctinfo";
+        request.params = UniValue{UniValue::VARR};
+        request.params.push_back(txids[test_case]);
+        UniValue result;
+        BOOST_REQUIRE(command->actor(request, result, true));
+        BOOST_CHECK_EQUAL(result.find_value("community_contrib").get_bool(), test_case == 0);
+        BOOST_CHECK_EQUAL(AmountFromValue(result.find_value("contribution_value")),
+                          test_case == 0 ? contribution : 0);
+        if (test_case == 0) BOOST_CHECK_EQUAL(result.find_value("bee_count").getInt<int>(), 6);
+    }
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaGetHiveInfoAggregatesContributedBctsAtParentHeight, ListCoinsTestingSetup)
+{
+    auto& consensus{const_cast<Consensus::Params&>(Params().GetConsensus())};
+    auto& hive{consensus.maza.hive_gate};
+    const int original_interval{hive.bee_halving_interval};
+    const CAmount original_minimum_cost{hive.bee_min_cost};
+    struct RestoreCostParams {
+        Consensus::Params::Maza::HiveGate& hive;
+        int interval;
+        CAmount minimum_cost;
+        ~RestoreCostParams() { hive.bee_halving_interval = interval; hive.bee_min_cost = minimum_cost; }
+    } restore{hive, original_interval, original_minimum_cost};
+
+    const int tip_height{m_node.chainman->ActiveChain().Height()};
+    BOOST_REQUIRE_GT(tip_height, 10);
+    hive.bee_min_cost = 1;
+    std::optional<int> boundary_interval;
+    for (int interval{1}; interval <= tip_height && !boundary_interval; ++interval) {
+        hive.bee_halving_interval = interval;
+        const auto before{CalculateHiveBctCost(hive, tip_height - 1, 1, false)};
+        const auto after{CalculateHiveBctCost(hive, tip_height, 1, false)};
+        if (before && after && *before != *after) boundary_interval = interval;
+    }
+    BOOST_REQUIRE(boundary_interval);
+    hive.bee_halving_interval = *boundary_interval;
+    const auto parent_cost{CalculateHiveBctCost(hive, tip_height - 1, 1, false)};
+    const auto inclusion_cost{CalculateHiveBctCost(hive, tip_height, 1, false)};
+    BOOST_REQUIRE(parent_cost);
+    BOOST_REQUIRE(inclusion_cost);
+    BOOST_REQUIRE_NE(*parent_cost, *inclusion_cost);
+
+    const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "hive-parent-summary"))};
+    const CScript creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+    const CScript donation{hive.donation_script.begin(), hive.donation_script.end()};
+    const auto payout{wallet->GetHivePayoutScript(*destination)};
+    BOOST_REQUIRE(payout);
+    const auto bct_script{maza::BuildBctHoneyScript(creation, *payout)};
+    BOOST_REQUIRE(bct_script);
+    constexpr int bees{7};
+    const CAmount gross{bees * *parent_cost};
+    const CAmount contribution{maza::LegacyHiveContribution(gross, hive.contribution_factor)};
+    const CAmount bct_amount{gross - contribution};
+    const auto* tip{m_node.chainman->ActiveChain().Tip()};
+    BOOST_REQUIRE(tip);
+    const TxStateConfirmed state{tip->GetBlockHash(), tip_height, /*index=*/1};
+    for (int i{0}; i < 2; ++i) {
+        CMutableTransaction tx;
+        tx.nLockTime = static_cast<uint32_t>(910 + i);
+        tx.vin.emplace_back(COutPoint{m_coinbase_txns.front()->GetHash(), 0});
+        tx.vout.emplace_back(i == 0 ? bct_amount : gross, *bct_script);
+        if (i == 0) tx.vout.emplace_back(contribution, donation);
+        CTransactionRef tx_ref{MakeTransactionRef(tx)};
+        CWalletTx wallet_tx{tx_ref, state};
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(tx_ref->GetHash(), std::move(wallet_tx)).second);
+    }
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.args = Assert(m_node.args);
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet.get(), [](CWallet*) {});
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "gethiveinfo";
+    })};
+    BOOST_REQUIRE(command != commands.end());
+    JSONRPCRequest request;
+    request.context = &rpc_context;
+    request.strMethod = "gethiveinfo";
+    request.params = UniValue{UniValue::VARR};
+    request.params.push_back(false);
+    request.params.push_back(1);
+    UniValue result;
+    BOOST_REQUIRE(command->actor(request, result, true));
+    BOOST_CHECK_EQUAL(result.find_value("bct_count").getInt<int>(), 2);
+    BOOST_REQUIRE_EQUAL(result.find_value("bees").size(), 2U);
+    BOOST_CHECK_EQUAL(result.find_value("summary").find_value("bee_count").getInt<int>(), 2 * bees);
+    BOOST_CHECK_EQUAL(AmountFromValue(result.find_value("summary").find_value("bee_fee_paid")), 2 * gross);
+    int contributed{0};
+    const UniValue& bee_entries{result.find_value("bees")};
+    for (size_t i{0}; i < bee_entries.size(); ++i) {
+        const UniValue& entry{bee_entries[i]};
+        if (entry.find_value("community_contrib").get_bool()) ++contributed;
+        BOOST_CHECK_EQUAL(AmountFromValue(entry.find_value("bee_fee_paid")), gross);
+    }
+    BOOST_CHECK_EQUAL(contributed, 1);
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaGetHiveInfoHonorsZeroHoneyConfirmations, ListCoinsTestingSetup)
+{
+    auto& hive{const_cast<Consensus::Params&>(Params().GetConsensus()).maza.hive_gate};
+    const int original_gestation{hive.bee_gestation_blocks};
+    struct RestoreHiveGestation {
+        Consensus::Params::Maza::HiveGate& hive;
+        int gestation;
+        ~RestoreHiveGestation() { hive.bee_gestation_blocks = gestation; }
+    } restore{hive, original_gestation};
+    hive.bee_gestation_blocks = 0;
+    const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "hive-zero-conf"))};
+    const CScript creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+    const auto payout{wallet->GetHivePayoutScript(*destination)};
+    BOOST_REQUIRE(payout);
+    const auto bct_script{maza::BuildBctHoneyScript(creation, *payout)};
+    BOOST_REQUIRE(bct_script);
+    const auto* tip{m_node.chainman->ActiveChain().Tip()};
+    BOOST_REQUIRE(tip);
+    const auto cost{CalculateHiveBctCost(hive, tip->nHeight, 1, false)};
+    BOOST_REQUIRE(cost);
+
+    CMutableTransaction bct_mutable;
+    bct_mutable.vin.emplace_back(COutPoint{m_coinbase_txns.front()->GetHash(), 0});
+    bct_mutable.vout.emplace_back(*cost, *bct_script);
+    CTransactionRef bct_tx{MakeTransactionRef(bct_mutable)};
+    const std::string bct_txid{bct_tx->GetHash().GetHex()};
+    {
+        CWalletTx bct_wallet_tx{bct_tx,
+            TxStateConfirmed{tip->GetBlockHash(), tip->nHeight, /*index=*/1}};
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(bct_tx->GetHash(), std::move(bct_wallet_tx)).second);
+    }
+
+    const maza::HiveProofFields proof_fields{0, static_cast<uint32_t>(tip->nHeight), false, bct_txid, {}};
+    const auto proof{maza::EncodeHiveProofScript(proof_fields)};
+    BOOST_REQUIRE(proof);
+    CMutableTransaction unconfirmed_hive_coinbase;
+    unconfirmed_hive_coinbase.vin.emplace_back();
+    unconfirmed_hive_coinbase.vout.emplace_back(0, CScript{proof->begin(), proof->end()});
+    unconfirmed_hive_coinbase.vout.emplace_back(COIN, *payout);
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->AddToWallet(MakeTransactionRef(unconfirmed_hive_coinbase), TxStateInactive{}));
+    }
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.args = Assert(m_node.args);
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet.get(), [](CWallet*) {});
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "gethiveinfo";
+    })};
+    BOOST_REQUIRE(command != commands.end());
+
+    const auto get_hive_info{[&](int min_confirms, UniValue& result) {
+        JSONRPCRequest request;
+        request.context = &rpc_context;
+        request.strMethod = "gethiveinfo";
+        request.params = UniValue{UniValue::VARR};
+        request.params.push_back(false);
+        request.params.push_back(min_confirms);
+        return command->actor(request, result, true);
+    }};
+    UniValue default_confirms;
+    BOOST_REQUIRE(get_hive_info(1, default_confirms));
+    BOOST_CHECK_EQUAL(default_confirms.find_value("summary").find_value("blocks_found").getInt<int>(), 0);
+    BOOST_CHECK_EQUAL(AmountFromValue(default_confirms.find_value("summary").find_value("rewards_paid")), 0);
+
+    UniValue zero_confirms;
+    BOOST_REQUIRE(get_hive_info(0, zero_confirms));
+    BOOST_CHECK_EQUAL(zero_confirms.find_value("summary").find_value("blocks_found").getInt<int>(), 1);
+    BOOST_CHECK_EQUAL(AmountFromValue(zero_confirms.find_value("summary").find_value("rewards_paid")), COIN);
+
+    UniValue negative_confirms;
+    BOOST_REQUIRE(get_hive_info(-1, negative_confirms));
+    BOOST_CHECK_EQUAL(negative_confirms.find_value("summary").find_value("blocks_found").getInt<int>(), 1);
+    BOOST_CHECK_EQUAL(AmountFromValue(negative_confirms.find_value("summary").find_value("rewards_paid")), COIN);
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaGetHiveInfoExcludesImmatureBctRewards, ListCoinsTestingSetup)
+{
+    const ChainType original_chain{Params().GetChainType()};
+    auto& hive{const_cast<Consensus::Params&>(Params().GetConsensus()).maza.hive_gate};
+    const int original_gestation{hive.bee_gestation_blocks};
+    const int original_lifespan{hive.bee_lifespan_blocks};
+    struct RestoreHiveAge {
+        ChainType chain;
+        int gestation;
+        int lifespan;
+        ~RestoreHiveAge()
+        {
+            SelectParams(chain);
+            auto& hive{const_cast<Consensus::Params&>(Params().GetConsensus()).maza.hive_gate};
+            hive.bee_gestation_blocks = gestation;
+            hive.bee_lifespan_blocks = lifespan;
+        }
+    } restore{original_chain, original_gestation, original_lifespan};
+    hive.bee_gestation_blocks = 2;
+    hive.bee_lifespan_blocks = 100;
+
+    const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "hive-immature-reward"))};
+    const CScript creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+    const auto payout{wallet->GetHivePayoutScript(*destination)};
+    BOOST_REQUIRE(payout);
+    const auto bct_script{maza::BuildBctHoneyScript(creation, *payout)};
+    BOOST_REQUIRE(bct_script);
+    const auto* tip{m_node.chainman->ActiveChain().Tip()};
+    BOOST_REQUIRE(tip);
+    const auto cost{CalculateHiveBctCost(hive, tip->nHeight, 1, false)};
+    BOOST_REQUIRE(cost);
+
+    CMutableTransaction bct_mutable;
+    bct_mutable.vin.emplace_back(COutPoint{m_coinbase_txns.front()->GetHash(), 0});
+    bct_mutable.vout.emplace_back(*cost, *bct_script);
+    CTransactionRef bct_tx{MakeTransactionRef(bct_mutable)};
+    const std::string bct_txid{bct_tx->GetHash().GetHex()};
+    {
+        CWalletTx bct_wallet_tx{bct_tx,
+            TxStateConfirmed{tip->GetBlockHash(), tip->nHeight, /*index=*/1}};
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(bct_tx->GetHash(), std::move(bct_wallet_tx)).second);
+    }
+
+    const maza::HiveProofFields proof_fields{0, static_cast<uint32_t>(tip->nHeight), false, bct_txid, {}};
+    const auto proof{maza::EncodeHiveProofScript(proof_fields)};
+    BOOST_REQUIRE(proof);
+    CMutableTransaction hive_coinbase;
+    hive_coinbase.vin.emplace_back();
+    hive_coinbase.vout.emplace_back(0, CScript{proof->begin(), proof->end()});
+    hive_coinbase.vout.emplace_back(COIN, *payout);
+    // Later outputs can reuse the honey script, but legacy GetBCT reads only
+    // canonical vout[1] for the Hive reward amount.
+    hive_coinbase.vout.emplace_back(2 * COIN, *payout);
+    {
+        CWalletTx hive_coinbase_wallet_tx{MakeTransactionRef(hive_coinbase),
+            TxStateConfirmed{tip->GetBlockHash(), tip->nHeight, /*index=*/2}};
+        const auto hive_coinbase_txid{hive_coinbase_wallet_tx.GetHash()};
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(
+            hive_coinbase_txid, std::move(hive_coinbase_wallet_tx)).second);
+    }
+    CMutableTransaction zero_reward_hive_coinbase;
+    zero_reward_hive_coinbase.vin.emplace_back();
+    zero_reward_hive_coinbase.vout.emplace_back(0, CScript{proof->begin(), proof->end()});
+    zero_reward_hive_coinbase.vout.emplace_back(0, *payout);
+    {
+        CWalletTx zero_reward_wallet_tx{MakeTransactionRef(zero_reward_hive_coinbase),
+            TxStateConfirmed{tip->GetBlockHash(), tip->nHeight, /*index=*/3}};
+        const auto zero_reward_txid{zero_reward_wallet_tx.GetHash()};
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(
+            zero_reward_txid, std::move(zero_reward_wallet_tx)).second);
+    }
+    const CTxDestination alternate_destination{PKHash{uint160{std::vector<unsigned char>(20, 0x43)}}};
+    const CScript alternate_payout{GetScriptForDestination(alternate_destination)};
+    BOOST_REQUIRE(alternate_payout != *payout);
+    CMutableTransaction alternate_payout_hive_coinbase;
+    alternate_payout_hive_coinbase.vin.emplace_back();
+    alternate_payout_hive_coinbase.vout.emplace_back(0, CScript{proof->begin(), proof->end()});
+    alternate_payout_hive_coinbase.vout.emplace_back(2 * COIN, alternate_payout);
+    {
+        CWalletTx alternate_payout_wallet_tx{MakeTransactionRef(alternate_payout_hive_coinbase),
+            TxStateConfirmed{tip->GetBlockHash(), tip->nHeight, /*index=*/4}};
+        const auto alternate_payout_txid{alternate_payout_wallet_tx.GetHash()};
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(
+            alternate_payout_txid, std::move(alternate_payout_wallet_tx)).second);
+    }
+    auto mixed_case_proof{*proof};
+    bool mixed_case_txid{false};
+    for (std::size_t i{0}; i < bct_txid.size(); ++i) {
+        const unsigned char ch{static_cast<unsigned char>(bct_txid[i])};
+        if (ch >= 'a' && ch <= 'f') {
+            mixed_case_proof[14 + i] = static_cast<unsigned char>(ch - ('a' - 'A'));
+            mixed_case_txid = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(mixed_case_txid);
+    CMutableTransaction mixed_case_hive_coinbase;
+    mixed_case_hive_coinbase.vin.emplace_back();
+    mixed_case_hive_coinbase.vout.emplace_back(0, CScript{mixed_case_proof.begin(), mixed_case_proof.end()});
+    mixed_case_hive_coinbase.vout.emplace_back(5 * COIN, *payout);
+    {
+        CWalletTx mixed_case_wallet_tx{MakeTransactionRef(mixed_case_hive_coinbase),
+            TxStateConfirmed{tip->GetBlockHash(), tip->nHeight, /*index=*/5}};
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(
+            mixed_case_wallet_tx.GetHash(), std::move(mixed_case_wallet_tx)).second);
+    }
+
+    WalletContext rpc_context;
+    rpc_context.chain = m_node.chain.get();
+    rpc_context.args = Assert(m_node.args);
+    {
+        LOCK(rpc_context.wallets_mutex);
+        rpc_context.wallets.emplace_back(wallet.get(), [](CWallet*) {});
+    }
+    const auto commands{GetWalletRPCCommands()};
+    const auto command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "gethiveinfo";
+    })};
+    BOOST_REQUIRE(command != commands.end());
+    JSONRPCRequest request;
+    request.context = &rpc_context;
+    request.strMethod = "gethiveinfo";
+    request.params = UniValue{UniValue::VARR};
+    request.params.push_back(false);
+    request.params.push_back(1);
+    UniValue result;
+    BOOST_REQUIRE(command->actor(request, result, true));
+    const UniValue& bees{result.find_value("bees")};
+    BOOST_REQUIRE(bees.isArray());
+    BOOST_REQUIRE_EQUAL(bees.size(), 1U);
+    BOOST_CHECK_EQUAL(bees[0].find_value("bee_status").get_str(), "immature");
+    BOOST_CHECK_EQUAL(bees[0].find_value("blocks_found").getInt<int>(), 0);
+    BOOST_CHECK_EQUAL(AmountFromValue(bees[0].find_value("rewards_paid")), 0);
+    BOOST_CHECK_EQUAL(result.find_value("summary").find_value("blocks_found").getInt<int>(), 0);
+    BOOST_CHECK_EQUAL(AmountFromValue(result.find_value("summary").find_value("rewards_paid")), 0);
+
+    // Expired BCTs remain reward-scannable when requested, while the default
+    // gethiveinfo view hides the expired entry and its reward totals.
+    hive.bee_gestation_blocks = 0;
+    hive.bee_lifespan_blocks = 0;
+    const auto get_hive_info{[&](bool include_dead) {
+        JSONRPCRequest age_request;
+        age_request.context = &rpc_context;
+        age_request.strMethod = "gethiveinfo";
+        age_request.params = UniValue{UniValue::VARR};
+        age_request.params.push_back(include_dead);
+        age_request.params.push_back(1);
+        UniValue age_result;
+        BOOST_REQUIRE(command->actor(age_request, age_result, true));
+        return age_result;
+    }};
+    const UniValue included_expired{get_hive_info(true)};
+    const UniValue& expired_bees{included_expired.find_value("bees")};
+    BOOST_REQUIRE(expired_bees.isArray());
+    BOOST_REQUIRE_EQUAL(expired_bees.size(), 1U);
+    BOOST_CHECK_EQUAL(expired_bees[0].find_value("bee_status").get_str(), "expired");
+    BOOST_CHECK_EQUAL(expired_bees[0].find_value("blocks_found").getInt<int>(), 3);
+    BOOST_CHECK_EQUAL(AmountFromValue(expired_bees[0].find_value("rewards_paid")), 3 * COIN);
+    BOOST_CHECK_EQUAL(included_expired.find_value("summary").find_value("blocks_found").getInt<int>(), 3);
+    BOOST_CHECK_EQUAL(AmountFromValue(included_expired.find_value("summary").find_value("rewards_paid")), 3 * COIN);
+
+    const auto bct_info_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "getbctinfo";
+    })};
+    BOOST_REQUIRE(bct_info_command != commands.end());
+    JSONRPCRequest bct_info_request;
+    bct_info_request.context = &rpc_context;
+    bct_info_request.strMethod = "getbctinfo";
+    bct_info_request.params = UniValue{UniValue::VARR};
+    bct_info_request.params.push_back(bct_txid);
+    UniValue bct_info;
+    BOOST_REQUIRE(bct_info_command->actor(bct_info_request, bct_info, true));
+    BOOST_CHECK_EQUAL(bct_info.find_value("blocks_found").getInt<int>(), 3);
+    BOOST_CHECK_EQUAL(AmountFromValue(bct_info.find_value("rewards_paid")), 3 * COIN);
+
+    const UniValue hidden_expired{get_hive_info(false)};
+    BOOST_CHECK_EQUAL(hidden_expired.find_value("bees").size(), 0U);
+    BOOST_CHECK_EQUAL(hidden_expired.find_value("dead_bct_count").getInt<int>(), 1);
+    BOOST_CHECK_EQUAL(hidden_expired.find_value("summary").find_value("blocks_found").getInt<int>(), 0);
+    BOOST_CHECK_EQUAL(AmountFromValue(hidden_expired.find_value("summary").find_value("rewards_paid")), 0);
+
+    const auto sibling_destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "hive-sibling-bct"))};
+    const auto sibling_payout{wallet->GetHivePayoutScript(*sibling_destination)};
+    BOOST_REQUIRE(sibling_payout);
+    const auto sibling_bct_script{maza::BuildBctHoneyScript(creation, *sibling_payout)};
+    BOOST_REQUIRE(sibling_bct_script);
+    CMutableTransaction sibling_bct_mutable;
+    sibling_bct_mutable.nLockTime = 99;
+    sibling_bct_mutable.vout.emplace_back(*cost, *sibling_bct_script);
+    CTransactionRef sibling_bct_tx{MakeTransactionRef(sibling_bct_mutable)};
+    const std::string sibling_bct_txid{sibling_bct_tx->GetHash().GetHex()};
+    {
+        CWalletTx sibling_bct_wallet_tx{sibling_bct_tx,
+            TxStateConfirmed{tip->GetBlockHash(), tip->nHeight, /*index=*/5}};
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(
+            sibling_bct_tx->GetHash(), std::move(sibling_bct_wallet_tx)).second);
+    }
+    const maza::HiveProofFields sibling_proof_fields{
+        0, static_cast<uint32_t>(tip->nHeight), false, sibling_bct_txid, {}};
+    const auto sibling_proof{maza::EncodeHiveProofScript(sibling_proof_fields)};
+    BOOST_REQUIRE(sibling_proof);
+    CMutableTransaction sibling_hive_coinbase;
+    sibling_hive_coinbase.vin.emplace_back();
+    sibling_hive_coinbase.vout.emplace_back(0, CScript{sibling_proof->begin(), sibling_proof->end()});
+    sibling_hive_coinbase.vout.emplace_back(4 * COIN, *sibling_payout);
+    {
+        CWalletTx sibling_coinbase_wallet_tx{MakeTransactionRef(sibling_hive_coinbase),
+            TxStateConfirmed{tip->GetBlockHash(), tip->nHeight, /*index=*/6}};
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(
+            sibling_coinbase_wallet_tx.GetHash(), std::move(sibling_coinbase_wallet_tx)).second);
+    }
+    const auto read_bct_info{[&](const std::string& query_txid) {
+        JSONRPCRequest sibling_request;
+        sibling_request.context = &rpc_context;
+        sibling_request.strMethod = "getbctinfo";
+        sibling_request.params = UniValue{UniValue::VARR};
+        sibling_request.params.push_back(query_txid);
+        UniValue sibling_result;
+        BOOST_REQUIRE(bct_info_command->actor(sibling_request, sibling_result, true));
+        return sibling_result;
+    }};
+    const UniValue primary_after_sibling{read_bct_info(bct_txid)};
+    BOOST_CHECK_EQUAL(primary_after_sibling.find_value("blocks_found").getInt<int>(), 3);
+    BOOST_CHECK_EQUAL(AmountFromValue(primary_after_sibling.find_value("rewards_paid")), 3 * COIN);
+    const UniValue sibling_info{read_bct_info(sibling_bct_txid)};
+    BOOST_CHECK_EQUAL(sibling_info.find_value("blocks_found").getInt<int>(), 1);
+    BOOST_CHECK_EQUAL(AmountFromValue(sibling_info.find_value("rewards_paid")), 4 * COIN);
+
+    {
+    SelectParams(ChainType::MAIN);
+    auto& main_hive{const_cast<Consensus::Params&>(Params().GetConsensus()).maza.hive_gate};
+    struct RestoreMainHiveParams {
+        ChainType chain;
+        int gestation;
+        int lifespan;
+        ~RestoreMainHiveParams()
+        {
+            auto& hive{const_cast<Consensus::Params&>(Params().GetConsensus()).maza.hive_gate};
+            hive.bee_gestation_blocks = gestation;
+            hive.bee_lifespan_blocks = lifespan;
+            SelectParams(chain);
+        }
+    } restore_main_params{original_chain, main_hive.bee_gestation_blocks, main_hive.bee_lifespan_blocks};
+    main_hive.bee_gestation_blocks = 0;
+    main_hive.bee_lifespan_blocks = 0;
+
+    const CScript main_creation{main_hive.bee_creation_script.begin(), main_hive.bee_creation_script.end()};
+    const auto main_bct_script{maza::BuildBctHoneyScript(main_creation, *sibling_payout)};
+    BOOST_REQUIRE(main_bct_script);
+    const auto main_cost{CalculateHiveBctCost(main_hive, tip->nHeight, 1, false)};
+    BOOST_REQUIRE(main_cost);
+    CMutableTransaction main_bct_mutable;
+    main_bct_mutable.vout.emplace_back(*main_cost, *main_bct_script);
+    CTransactionRef main_bct_tx;
+    std::string main_bct_txid;
+    for (uint32_t lock_time{0}; lock_time < 100000; ++lock_time) {
+        main_bct_mutable.nLockTime = lock_time;
+        auto candidate{MakeTransactionRef(main_bct_mutable)};
+        const std::string candidate_txid{candidate->GetHash().GetHex()};
+        if (candidate_txid.starts_with("00")) {
+            main_bct_tx = std::move(candidate);
+            main_bct_txid = candidate_txid;
+            break;
+        }
+    }
+    BOOST_REQUIRE(main_bct_tx);
+    const std::string main_alias{"0x" + main_bct_txid.substr(2)};
+    BOOST_REQUIRE_EQUAL(main_alias.size(), main_bct_txid.size());
+    {
+        CWalletTx main_bct_wallet_tx{main_bct_tx,
+            TxStateConfirmed{tip->GetBlockHash(), tip->nHeight, /*index=*/7}};
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.emplace(
+            main_bct_tx->GetHash(), std::move(main_bct_wallet_tx)).second);
+    }
+    const maza::HiveProofFields main_proof_fields{
+        0, static_cast<uint32_t>(tip->nHeight), false, main_bct_txid, {}};
+    const auto main_proof{maza::EncodeHiveProofScript(main_proof_fields)};
+    BOOST_REQUIRE(main_proof);
+    auto main_alias_proof{*main_proof};
+    for (std::size_t i{0}; i < main_alias.size(); ++i) {
+        main_alias_proof[14 + i] = static_cast<unsigned char>(main_alias[i]);
+    }
+    CMutableTransaction main_matching_coinbase;
+    main_matching_coinbase.vin.emplace_back();
+    main_matching_coinbase.vout.emplace_back(0, CScript{main_proof->begin(), main_proof->end()});
+    main_matching_coinbase.vout.emplace_back(4 * COIN, *sibling_payout);
+    CMutableTransaction main_alias_coinbase;
+    main_alias_coinbase.vin.emplace_back();
+    main_alias_coinbase.vout.emplace_back(0, CScript{main_alias_proof.begin(), main_alias_proof.end()});
+    main_alias_coinbase.vout.emplace_back(6 * COIN, *sibling_payout);
+    {
+        LOCK(wallet->cs_wallet);
+        for (const auto* candidate : {&main_matching_coinbase, &main_alias_coinbase}) {
+            CWalletTx hive_coinbase_wallet_tx{MakeTransactionRef(*candidate),
+                TxStateConfirmed{tip->GetBlockHash(), tip->nHeight, /*index=*/8}};
+            BOOST_REQUIRE(wallet->mapWallet.emplace(
+                hive_coinbase_wallet_tx.GetHash(), std::move(hive_coinbase_wallet_tx)).second);
+        }
+    }
+    const UniValue main_info{read_bct_info(main_bct_txid)};
+    BOOST_CHECK_EQUAL(main_info.find_value("blocks_found").getInt<int>(), 1);
+    BOOST_CHECK_EQUAL(AmountFromValue(main_info.find_value("rewards_paid")), 4 * COIN);
+    }
+    BOOST_CHECK(Params().GetChainType() == original_chain);
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaGetHiveInfoAllowsAggregateRewardsAboveMazaRange, ListCoinsTestingSetup)
 {
     const auto destination{Assert(wallet->GetNewDestination(OutputType::LEGACY, "hive-reward-range"))};
     const auto& hive{Params().GetConsensus().maza.hive_gate};
@@ -4861,21 +8862,32 @@ BOOST_FIXTURE_TEST_CASE(MazaGetHiveInfoRejectsAggregateRewardsAboveMazaRange, Li
     const CAmount reward_per_bct{max_money / 3 + 1};
     BOOST_REQUIRE_GT(reward_per_bct, max_money / 3);
     BOOST_REQUIRE_LE(reward_per_bct, max_money);
-    const auto cost_per_bee{CalculateHiveBctCost(hive, tip->nHeight, 1, false)};
+    BOOST_REQUIRE_GT(tip->nHeight, hive.bee_gestation_blocks);
+    const int bct_height{tip->nHeight - hive.bee_gestation_blocks};
+    const auto* bct_block{m_node.chainman->ActiveChain()[bct_height]};
+    BOOST_REQUIRE(bct_block);
+    const auto cost_height{LegacyHiveBctCostHeight(bct_height)};
+    BOOST_REQUIRE(cost_height);
+    const auto cost_per_bee{CalculateHiveBctCost(hive, *cost_height, 1, false)};
     BOOST_REQUIRE(cost_per_bee);
     BOOST_REQUIRE_GT(*cost_per_bee, 0);
     BOOST_REQUIRE_LE(*cost_per_bee, max_money / 3);
 
-    const uint256 tip_hash{tip->GetBlockHash()};
-    const TxStateConfirmed confirmed_state{tip_hash, tip->nHeight, /*index=*/1};
+    const TxStateConfirmed bct_state{bct_block->GetBlockHash(), bct_height, /*index=*/1};
+    const TxStateConfirmed hive_state{tip->GetBlockHash(), tip->nHeight, /*index=*/2};
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK(wallet->IsSpendable(COutPoint{m_coinbase_txns.front()->GetHash(), 0}));
+    }
     std::vector<std::string> bct_txids;
     for (int i{0}; i < 3; ++i) {
         CMutableTransaction bct_mutable;
         bct_mutable.nLockTime = static_cast<uint32_t>(i + 1);
+        bct_mutable.vin.emplace_back(COutPoint{m_coinbase_txns.front()->GetHash(), 0});
         bct_mutable.vout.emplace_back(*cost_per_bee, *bct_script);
         CTransactionRef bct_tx{MakeTransactionRef(bct_mutable)};
         const std::string bct_txid{bct_tx->GetHash().GetHex()};
-        CWalletTx bct_wallet_tx{bct_tx, confirmed_state};
+        CWalletTx bct_wallet_tx{bct_tx, bct_state};
         {
             LOCK(wallet->cs_wallet);
             BOOST_REQUIRE(wallet->mapWallet.emplace(bct_tx->GetHash(), std::move(bct_wallet_tx)).second);
@@ -4889,18 +8901,21 @@ BOOST_FIXTURE_TEST_CASE(MazaGetHiveInfoRejectsAggregateRewardsAboveMazaRange, Li
             /*community_contribution=*/false, bct_txid, {}};
         const auto proof_bytes{maza::EncodeHiveProofScript(proof_fields)};
         BOOST_REQUIRE(proof_bytes);
-        CMutableTransaction coinbase_mutable;
-        coinbase_mutable.nLockTime = static_cast<uint32_t>(i + 101);
-        coinbase_mutable.vin.emplace_back();
-        coinbase_mutable.vout.emplace_back(
-            0, CScript{proof_bytes->begin(), proof_bytes->end()});
-        coinbase_mutable.vout.emplace_back(reward_per_bct, *payout);
-        CWalletTx coinbase_wallet_tx{MakeTransactionRef(coinbase_mutable), confirmed_state};
-        const auto coinbase_txid{coinbase_wallet_tx.GetHash()};
-        {
-            LOCK(wallet->cs_wallet);
-            BOOST_REQUIRE(wallet->mapWallet.emplace(
-                coinbase_txid, std::move(coinbase_wallet_tx)).second);
+        for (int reward_index{0}; reward_index < 4; ++reward_index) {
+            CMutableTransaction coinbase_mutable;
+            coinbase_mutable.nLockTime = static_cast<uint32_t>(i * 3 + reward_index + 101);
+            coinbase_mutable.vin.emplace_back();
+            coinbase_mutable.vout.emplace_back(
+                0, CScript{proof_bytes->begin(), proof_bytes->end()});
+            coinbase_mutable.vout.emplace_back(reward_index == 3 ? 0 : reward_per_bct, *payout);
+            if (reward_index == 0) coinbase_mutable.vout.emplace_back(1, *payout);
+            CWalletTx coinbase_wallet_tx{MakeTransactionRef(coinbase_mutable), hive_state};
+            const auto coinbase_txid{coinbase_wallet_tx.GetHash()};
+            {
+                LOCK(wallet->cs_wallet);
+                BOOST_REQUIRE(wallet->mapWallet.emplace(
+                    coinbase_txid, std::move(coinbase_wallet_tx)).second);
+            }
         }
     }
 
@@ -4928,8 +8943,9 @@ BOOST_FIXTURE_TEST_CASE(MazaGetHiveInfoRejectsAggregateRewardsAboveMazaRange, Li
         request.params.push_back(txid);
         UniValue result;
         BOOST_REQUIRE(bct_info_command->actor(request, result, true));
-        BOOST_CHECK_EQUAL(result.find_value("blocks_found").getInt<int>(), 1);
-        BOOST_CHECK_EQUAL(AmountFromValue(result.find_value("rewards_paid")), reward_per_bct);
+        BOOST_CHECK_EQUAL(result.find_value("blocks_found").getInt<int>(), 4);
+        BOOST_CHECK_EQUAL(result.find_value("rewards_paid").getValStr(),
+                          ValueFromAmount(3 * reward_per_bct).getValStr());
     }
 
     JSONRPCRequest summary_request;
@@ -4939,12 +8955,13 @@ BOOST_FIXTURE_TEST_CASE(MazaGetHiveInfoRejectsAggregateRewardsAboveMazaRange, Li
     summary_request.params.push_back(false);
     summary_request.params.push_back(1);
     UniValue summary;
-    BOOST_CHECK_EXCEPTION(
-        hive_info_command->actor(summary_request, summary, true), UniValue,
-        [](const UniValue& error) {
-            return error.find_value("message").get_str() ==
-                   "Hive summary exceeds Maza amount/count range";
-        });
+    BOOST_REQUIRE(hive_info_command->actor(summary_request, summary, true));
+    const UniValue& summary_object{summary.find_value("summary")};
+    BOOST_REQUIRE(summary_object.isObject());
+    BOOST_CHECK_EQUAL(summary_object.find_value("rewards_paid").getValStr(),
+                      ValueFromAmount(9 * reward_per_bct).getValStr());
+    BOOST_CHECK_EQUAL(summary_object.find_value("blocks_found").getInt<int>(), 12);
+    BOOST_CHECK_GT(9 * reward_per_bct, max_money);
 }
 
 BOOST_FIXTURE_TEST_CASE(MazaHiveProcessRejectClearsResult, ListCoinsTestingSetup)
@@ -4962,6 +8979,21 @@ BOOST_FIXTURE_TEST_CASE(MazaHiveProcessRejectClearsResult, ListCoinsTestingSetup
         /*bct_height=*/0, /*community_contribution=*/false,
         std::string(64, '0'), "invalid-hive-challenge", &new_block,
         &validation_state));
+    BOOST_CHECK(!new_block);
+    BOOST_CHECK(validation_state.IsValid());
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperDisabledProcessClearsResult, ListCoinsTestingSetup)
+{
+    wallet->SetBeeKeeperEnabled(false);
+    bool new_block{true};
+    BlockValidationState validation_state;
+    validation_state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "stale-disabled-state");
+
+    BOOST_CHECK(!wallet->ProcessHiveBlock(
+        *m_node.chainman, m_node.mempool.get(), CNoDestination(), /*bee_nonce=*/0,
+        /*bct_height=*/0, /*community_contribution=*/false,
+        std::string(64, '0'), "disabled-hive-challenge", &new_block, &validation_state));
     BOOST_CHECK(!new_block);
     BOOST_CHECK(validation_state.IsValid());
 }
@@ -5146,8 +9178,12 @@ BOOST_FIXTURE_TEST_CASE(MazaBalanceRPCsReturnWalletErrorsForOutOfRangeBalances, 
     const auto getbalances_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
         return candidate.name == "getbalances";
     })};
+    const auto getunconfirmedbalance_command{std::find_if(commands.begin(), commands.end(), [](const CRPCCommand& candidate) {
+        return candidate.name == "getunconfirmedbalance";
+    })};
     BOOST_REQUIRE(getbalance_command != commands.end());
     BOOST_REQUIRE(getbalances_command != commands.end());
+    BOOST_REQUIRE(getunconfirmedbalance_command != commands.end());
 
     JSONRPCRequest getbalance_request;
     getbalance_request.context = &rpc_context;
@@ -5158,14 +9194,40 @@ BOOST_FIXTURE_TEST_CASE(MazaBalanceRPCsReturnWalletErrorsForOutOfRangeBalances, 
     getbalance_request.params.push_back(false);
     getbalance_request.params.push_back(false);
     UniValue getbalance_result;
-    BOOST_CHECK_THROW(getbalance_command->actor(getbalance_request, getbalance_result, true), UniValue);
+    bool getbalance_wallet_error{false};
+    try {
+        getbalance_command->actor(getbalance_request, getbalance_result, true);
+    } catch (const UniValue& error) {
+        getbalance_wallet_error = error["code"].getInt<int>() == RPC_WALLET_ERROR;
+    }
+    BOOST_CHECK(getbalance_wallet_error);
+
+    JSONRPCRequest getunconfirmedbalance_request;
+    getunconfirmedbalance_request.context = &rpc_context;
+    getunconfirmedbalance_request.strMethod = "getunconfirmedbalance";
+    getunconfirmedbalance_request.params = UniValue{UniValue::VARR};
+    consensus.max_money = -1;
+    UniValue getunconfirmedbalance_result;
+    bool getunconfirmedbalance_wallet_error{false};
+    try {
+        getunconfirmedbalance_command->actor(getunconfirmedbalance_request, getunconfirmedbalance_result, true);
+    } catch (const UniValue& error) {
+        getunconfirmedbalance_wallet_error = error["code"].getInt<int>() == RPC_WALLET_ERROR;
+    }
+    BOOST_CHECK(getunconfirmedbalance_wallet_error);
 
     JSONRPCRequest getbalances_request;
     getbalances_request.context = &rpc_context;
     getbalances_request.strMethod = "getbalances";
     getbalances_request.params = UniValue{UniValue::VARR};
     UniValue getbalances_result;
-    BOOST_CHECK_THROW(getbalances_command->actor(getbalances_request, getbalances_result, true), UniValue);
+    bool getbalances_wallet_error{false};
+    try {
+        getbalances_command->actor(getbalances_request, getbalances_result, true);
+    } catch (const UniValue& error) {
+        getbalances_wallet_error = error["code"].getInt<int>() == RPC_WALLET_ERROR;
+    }
+    BOOST_CHECK(getbalances_wallet_error);
 }
 
 BOOST_FIXTURE_TEST_CASE(MazaListTransactionsReturnsWalletErrorForOutOfRangeOutput, ListCoinsTestingSetup)

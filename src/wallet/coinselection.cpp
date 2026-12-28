@@ -283,8 +283,12 @@ util::Result<SelectionResult> SelectCoinsBnB(std::vector<OutputGroup>& utxo_pool
         bool should_shift{false}, should_cut{false};
         // Select `next_utxo`
         OutputGroup& utxo = utxo_pool[next_utxo];
-        curr_amount += utxo.GetSelectionAmount();
-        curr_weight += static_cast<int64_t>(utxo.m_weight);
+        const auto updated_amount{CheckedAdd(curr_amount, utxo.GetSelectionAmount())};
+        if (!updated_amount) return util::Error();
+        curr_amount = *updated_amount;
+        const auto updated_weight{CheckedAdd(curr_weight, static_cast<int64_t>(utxo.m_weight))};
+        if (!updated_weight) return util::Error();
+        curr_weight = *updated_weight;
         const auto next_selection_waste{CheckedAdd(curr_selection_waste, utxo.fee - utxo.long_term_fee)};
         if (!next_selection_waste) return util::Error();
         curr_selection_waste = *next_selection_waste;
@@ -293,7 +297,11 @@ util::Result<SelectionResult> SelectCoinsBnB(std::vector<OutputGroup>& utxo_pool
         ++curr_try;
 
         // EVALUATE current selection: check for solutions and see whether we can CUT or SHIFT before EXPLORING further
-        if (curr_amount + lookahead[curr_selection.back()] < selection_target) {
+        // Compare by subtraction: both amounts are non-negative and the
+        // subtraction is bounded by selection_target, avoiding overflow when
+        // a Maza wallet contains a large aggregate of otherwise valid coins.
+        if (curr_amount < selection_target &&
+            lookahead[curr_selection.back()] < selection_target - curr_amount) {
             // Insufficient funds with lookahead: CUT
             should_cut = true;
         } else if (curr_weight > max_selection_weight) {
@@ -619,15 +627,22 @@ util::Result<SelectionResult> CoinGrinder(std::vector<OutputGroup>& utxo_pool, c
         bool should_shift{false}, should_cut{false};
         // Select `next_utxo`
         OutputGroup& utxo = utxo_pool[next_utxo];
-        curr_amount += utxo.GetSelectionAmount();
-        curr_weight += static_cast<int64_t>(utxo.m_weight);
+        const auto updated_amount{CheckedAdd(curr_amount, utxo.GetSelectionAmount())};
+        if (!updated_amount) return util::Error();
+        curr_amount = *updated_amount;
+        const auto updated_weight{CheckedAdd(curr_weight, static_cast<int64_t>(utxo.m_weight))};
+        if (!updated_weight) return util::Error();
+        curr_weight = *updated_weight;
         curr_selection.push_back(next_utxo);
         ++next_utxo;
         ++curr_try;
 
         // EVALUATE current selection: check for solutions and see whether we can CUT or SHIFT before EXPLORING further
         auto curr_tail = curr_selection.back();
-        if (curr_amount + lookahead[curr_tail] < *total_target) {
+        // Compare by subtraction to avoid overflowing the candidate plus the
+        // remaining-wallet lookahead when the aggregate wallet exceeds range.
+        if (curr_amount < *total_target &&
+            lookahead[curr_tail] < *total_target - curr_amount) {
             // Insufficient funds with lookahead: CUT
             should_cut = true;
         } else if (curr_weight > best_selection_weight) {

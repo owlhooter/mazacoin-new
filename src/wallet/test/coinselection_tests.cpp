@@ -284,18 +284,25 @@ BOOST_AUTO_TEST_CASE(maza_bnb_over_max_pool_finds_exact_money_cap_subset)
     const CAmount max_money{Params().GetConsensus().max_money};
     constexpr CAmount twenty_million{20'000'000 * COIN};
     constexpr CAmount thirty_million{30'000'000 * COIN};
-    std::vector<OutputGroup> utxo_pool;
-    AddCoins(utxo_pool, {max_money - twenty_million, thirty_million, twenty_million});
+    auto make_pool = [&] {
+        return std::vector<OutputGroup>{MakeCoin(max_money - twenty_million, /*is_eff_value=*/false),
+                                        MakeCoin(thirty_million, /*is_eff_value=*/false),
+                                        MakeCoin(twenty_million, /*is_eff_value=*/false)};
+    };
+    auto utxo_pool{make_pool()};
+    const CAmount exact_target{utxo_pool[0].GetSelectionAmount() + utxo_pool[2].GetSelectionAmount()};
     const int exact_subset_weight{utxo_pool[0].m_weight + utxo_pool[2].m_weight};
 
-    const auto result{SelectCoinsBnB(utxo_pool, max_money, /*cost_of_change=*/0, exact_subset_weight)};
+    const auto result{SelectCoinsBnB(utxo_pool, exact_target, /*cost_of_change=*/0, exact_subset_weight)};
     BOOST_REQUIRE_MESSAGE(result, "BnB should retain an exact-cap subset when another branch overshoots max_money");
-    BOOST_CHECK_EQUAL(result->GetSelectedEffectiveValue(), max_money);
+    BOOST_CHECK_EQUAL(result->GetSelectedEffectiveValue(), exact_target);
     BOOST_CHECK_EQUAL(result->GetInputSet().size(), 2U);
+    CAmount selected_value{0};
+    for (const auto& coin : result->GetInputSet()) selected_value += coin->txout.nValue;
+    BOOST_CHECK_EQUAL(selected_value, max_money);
 
-    std::vector<OutputGroup> overweight_pool;
-    AddCoins(overweight_pool, {max_money - twenty_million, thirty_million, twenty_million});
-    const auto overweight{SelectCoinsBnB(overweight_pool, max_money, /*cost_of_change=*/0,
+    auto overweight_pool{make_pool()};
+    const auto overweight{SelectCoinsBnB(overweight_pool, exact_target, /*cost_of_change=*/0,
                                           exact_subset_weight - 1)};
     BOOST_CHECK_MESSAGE(!overweight, "BnB must reject the exact-cap subset when its weight exceeds the limit by one");
 }

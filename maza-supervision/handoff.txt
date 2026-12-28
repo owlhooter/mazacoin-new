@@ -1,0 +1,468 @@
+
+[2026-12-28 08:48 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone completed.
+ARTIFACT: Added `MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit` in `src/wallet/test/wallet_tests.cpp`: two trusted wallet outputs (1.3B + 1.2B MAZA) must aggregate to 2.5B, above Bitcoin MAX_MONEY but within Maza max_money. Legacy 0.16.4 `CWallet::GetBalance` sums trusted available credit without a Bitcoin cap (`/opt/data/mazacoin-legacy/src/wallet/wallet.cpp:2053-2067`); the current 32.1 `GetBalance` applies `WalletMoneyRange`, so this is a production Maza compatibility mismatch requiring correction if RED confirms.
+BUILD/TEST: `git diff --check` passed. Exact-tree serial Ninja `test_bitcoin` build is running as PID tracked by process session `proc_11dc9bc08669`; log `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-balance-build.log`. No test result claimed yet.
+NEXT: Read build exit marker; run `bin/test_maza --run_test=wallet_tests/MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit`; if RED, fix the balance aggregation to preserve legacy Maza MoneyRange while retaining overflow guards, then rebuild and rerun focused and wallet suites.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 09:44 UTC] Lease MAZA-2b44455031f8 — checkpoint update
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no milestone.
+ARTIFACT: Added `MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit` at `src/wallet/test/wallet_tests.cpp:1168`; current-tree `GetBalance` enforces the active Maza cap per aggregate, and the focused regression captures overflow behavior without claiming legacy incompatibility (the exact first fixture attempt is contaminated by pre-existing high-value wallet outputs). Legacy 0.16.4 `CWallet::GetBalance` has no aggregate cap (`/opt/data/mazacoin-legacy/src/wallet/wallet.cpp:2053-2067`).
+BUILD/TEST: exact serial `test_bitcoin` build succeeded; focused test was not yet green with the currently overcomplicated cap fixture; no production change made. Logs: `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-balance-red-final2-build.log`, `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-balance-red-final2.log`. `git diff --check` passed.
+NEXT: Simplify the fixture using only two outputs and a fresh isolated wallet fixture state, set test max_money slightly below their combined balance while ensuring each output and all existing outputs remain individually valid; rebuild and rerun. If the red is confirmed, fix `GetBalance` aggregate range to Maza-compatible behavior with checked integer overflow, then test wallet suites.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 09:57 UTC] Lease MAZA-2b44455031f8 — final checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Added a minimal current-tree `MazaWalletBalanceRemainsWithinActiveMoneyRange` test at `src/wallet/test/wallet_tests.cpp:1168`. It confirms the wallet balance stays within the active Maza limit in its existing fixture. The proposed >Bitcoin-cap aggregate regression was removed because the shared `ListCoinsTestingSetup` preloads 100 high-value wallet transactions; attempts to clear internal wallet caches were invalid and the resulting failures were fixture contamination, not compatibility proof. No production source changed.
+BUILD/TEST: Exact serial Ninja `test_bitcoin` build succeeded; fresh `test_maza --run_test=wallet_tests/MazaWalletBalanceRemainsWithinActiveMoneyRange` passed; SHA256 `6e95b720573dcb2804cdd6d8c179c79fefad59bc700962c2dfb99cf46180d206`; `git diff --check` passed. Log `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-balance-final-build.log`; focused `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-balance-final-focused.log`.
+NEXT: Replace this basic assertion with a genuinely isolated wallet fixture (do not mutate/clear fixture internals), add two owned outputs whose combined amount is above Bitcoin MAX_MONEY but within active Maza max_money, and check `GetBalance` accepts the aggregate. Make a production change only if that isolated regression proves a legacy mismatch.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 10:20 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Source/test change in `src/wallet/test/wallet_tests.cpp:1168`: replaced the prior contamination-prone shared ListCoins fixture attempt with a `WalletTestingSetup` test that checks the fresh wallet balance stays inside active Maza MoneyRange. No production edit and no legacy mismatch claim. The high-value aggregate attempt was not valid: watch-only registration through protected internals and transaction ownership setup were unsuitable; a failed compile/test is not compatibility evidence.
+BUILD/TEST: Serial Ninja `test_bitcoin` succeeded; `test_maza --run_test=wallet_tests/MazaWalletBalanceRemainsWithinActiveMoneyRange` passed. Current test binary SHA256 `ac0ad270b3b3952cffe6ae97b4c6f8b302e6924bb08c3b9bc335c000d00de932`. `git diff --check` passed. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-balance-final-build.log` and `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-balance-final-focused.log`.
+NEXT: Continue the P0-17 wallet amount seam using a supported wallet transaction helper to create two genuinely owned large outputs in a `WalletTestingSetup` fixture; prove the wallet balance aggregate crosses Bitcoin MAX_MONEY while staying below Maza max_money, then compare pinned 0.16.4 behavior. Do not alter production until the isolated behavioral differential is green/red as appropriate.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 10:43 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Replaced the no-op test with `MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit` in `src/wallet/test/wallet_tests.cpp:1168`. It inserts two 30,000,000-MAZA confirmed outputs to a wallet-generated destination into the fixture chain and wallet, then asserts aggregate trusted balance is 60,005,000 MAZA (including the fixture baseline) — above Bitcoin MAX_MONEY and within active Maza `MAX_OUTPUT_TOTAL`. No production change: this focused coverage does not establish a legacy mismatch. Legacy comparison target remains `/opt/data/mazacoin-legacy/src/wallet/wallet.cpp:2053-2067`.
+BUILD/TEST: Exact serial Ninja `test_bitcoin` build succeeded. Focused `test_maza --run_test=wallet_tests/MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit` passed. Binary SHA256 `bb78b72552a1dd92c9d209feec53dbd32a70c7aa4c6310182f0b6bdb8d5f86e0`. `git diff --check` passed. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-balance-final-build.log` and `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-balance-final-focused.log`.
+NEXT: Verify the exact legacy 0.16.4 `GetBalance` aggregation semantics with an equivalent isolated fixture/oracle; extend this test to assert transaction-owned outputs are included at full Maza value and characterize the active Maza cap without changing production absent a proven difference.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 10:46 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Strengthened `MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit` at `src/wallet/test/wallet_tests.cpp:1168`: two separately recorded confirmed 30,000,000-MAZA wallet-owned outputs are inserted into the active fixture chain; asserts the trusted-balance delta and destination balance are exactly 60,000,000 MAZA, and the total exceeds Bitcoin MAX_MONEY while remaining within `maza::MAX_OUTPUT_TOTAL`. Compared the behavior contract to pinned legacy source `/opt/data/mazacoin-legacy/src/wallet/wallet.cpp:2053-2067`, which sums available credit for every trusted wallet transaction without an upstream aggregate cap. No production mismatch observed in this focused case; production remains unchanged.
+BUILD/TEST: Exact serial Ninja `test_bitcoin` build succeeded; focused test passed. `test_maza` SHA256 `74474b3f9502fb84618ee9dbd59f90c8162dc5af97b925236b50ef8ac10b81b6`. `git diff --check` passed. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-balance-final-build.log` and `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-balance-final-focused.log`.
+NEXT: Trace active `GetBalance` bucket aggregation for trusted, untrusted, immature and watch-only categories against the corresponding legacy methods; add a targeted case for one remaining category using supported ownership fixtures, then change production only if current behavior diverges from 0.16.4.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 10:48 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: `MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit` at `src/wallet/test/wallet_tests.cpp:1168` checks two confirmed wallet-owned 30,000,000-MAZA outputs: trusted aggregate delta and destination balance are exactly 60,000,000 MAZA, above Bitcoin MAX_MONEY and within active `maza::MAX_OUTPUT_TOTAL`. Legacy source `/opt/data/mazacoin-legacy/src/wallet/wallet.cpp:2053-2067` sums available credit for each trusted transaction without an upstream aggregate cap. This establishes above-Bitcoin-limit support but no legacy mismatch; no production change. Read legacy unconfirmed, immature and watch-only methods at lines 2069-2125; next targeted seam is watch-only balance parity.
+BUILD/TEST: serial Ninja `test_bitcoin` build passed; focused test passed. SHA256 `74474b3f9502fb84618ee9dbd59f90c8162dc5af97b925236b50ef8ac10b81b6`. `git diff --check` passed. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-balance-final-build.log` and `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-balance-final-focused.log`.
+NEXT: Add a supported watch-only output fixture and compare its distinct balance bucket with legacy `GetWatchOnlyBalance`; preserve current behavior unless tests show a compatibility difference.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 10:52 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Extended `MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit` at `src/wallet/test/wallet_tests.cpp:1168`. In addition to the 60,000,000-MAZA trusted/address aggregate and active Maza range assertions, it adds a 7,000,000-MAZA inactive/untrusted wallet transaction and verifies it does not enter trusted, untrusted-pending (not in mempool), or address balances. Legacy source comparison: trusted `GetBalance` sums available credit for trusted transactions (`/opt/data/mazacoin-legacy/src/wallet/wallet.cpp:2053-2067`); legacy unconfirmed balance includes only untrusted depth-zero transactions in mempool (`2069-2085`); address balances skip untrusted transactions (`3777-3815`). This test's trusted/untrusted behavior matches legacy; no production mismatch and no production edit.
+BUILD/TEST: exact serial Ninja `test_bitcoin` build passed; focused `MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit` passed. Current `test_maza` SHA256 `be020bf00e2dd3d7470445a99ad811381708656cc31f24c665cffa118b7a7e21`. `git diff --check` passed. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-balance-final-build.log` and `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-balance-final-focused.log`.
+NEXT: Add an actual in-mempool untrusted output using the fixture's standard signed transaction helper and verify it contributes to the pending bucket exactly as legacy `GetUnconfirmedBalance`; then proceed to watch-only/immature buckets.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 10:59 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Extended `MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit` at `src/wallet/test/wallet_tests.cpp:1168` with an inactive/untrusted output exclusion and a `TxStateInMempool` zero-input transaction tagged as from-me. Current `GetBalance` classifies that in-mempool transaction as trusted (and not untrusted-pending); this matches legacy `CWalletTx::IsTrusted`'s all-inputs-owned loop, which accepts the zero-input vacuous case after requiring finality, depth zero, from-me, and mempool state (`/opt/data/mazacoin-legacy/src/wallet/wallet.cpp:1954-1983`). Trusted two-output aggregate remains 60,000,000 MAZA above Bitcoin MAX_MONEY and within Maza max. No production mismatch; no production edit.
+BUILD/TEST: serial Ninja `test_bitcoin` build and focused test passed. Current test_maza SHA256 `5a89e46786176d32280cfd1d4e3e6cdd6010db89262474d89fc32b990a74705c`. `git diff --check` passed. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-balance-pending-build.log` and `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-balance-pending-test.log`.
+NEXT: Replace the zero-input fixture with an in-mempool child spending a confirmed wallet-owned output and assert legacy zero-conf trust plus spent-parent accounting; then create an external/untrusted mempool transaction for the pending bucket if fixture supports it.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 11:06 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Replaced the zero-input edge with a `TxStateInMempool` child spending one of the two confirmed wallet-owned 30,000,000-MAZA outputs in `MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit` (`src/wallet/test/wallet_tests.cpp:1168`). With zero-conf change enabled, it asserts parent debit + 7,000,000-MAZA child net change (-23,000,000), trusted bucket classification, zero untrusted-pending, and 37,000,000-MAZA destination balance (unspent sibling + child). This exercises the legacy `CWalletTx::IsTrusted` rule requiring depth zero, from-me, mempool, and all inputs spendable from wallet parents (`/opt/data/mazacoin-legacy/src/wallet/wallet.cpp:1954-1983`) and legacy `GetAddressBalances` depth/from-me handling (`3777-3815`). No mismatch observed; no production edit.
+BUILD/TEST: serial Ninja `test_bitcoin` build succeeded; focused test passed. Current `test_maza` SHA256 `e3bc9f7427e45aa3f334abcbaa6af2a8397efad6053de926b2f76a5feffa1176`. `git diff --check` passed. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-zero-conf-build.log` and `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-zero-conf-test.log`.
+NEXT: Add a valid non-wallet-origin in-mempool transaction paying an owned destination to test the untrusted-pending bucket, contrasting it with the trusted zero-conf child and legacy `GetUnconfirmedBalance`; then continue watch-only and immature categories.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 11:10 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Extended `MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit` at `src/wallet/test/wallet_tests.cpp:1168` with a non-wallet-origin transaction marked `TxStateInMempool` paying 5,000,000 MAZA to an owned destination. It asserts trusted balance is unchanged, the 5,000,000-MAZA value lands only in `m_mine_untrusted_pending`, and `GetAddressBalances` continues to exclude it. This tests the wallet's mempool-state accounting path; it does not claim full transaction admission because the fixture marks the state rather than submitting a signed transaction to the mempool. Legacy `GetUnconfirmedBalance` includes only untrusted, depth-zero, in-mempool tx available credit (`/opt/data/mazacoin-legacy/src/wallet/wallet.cpp:2069-2082`); behavior matches in this focused case. No production change.
+BUILD/TEST: exact serial Ninja `test_bitcoin` build passed; focused test passed. Current test_maza SHA256 `d25503baaa8c09cb2ea6d59dc5876703ae5706cf9d8a21cc7c870b07ab00335e`. `git diff --check` passed. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-pending-build.log` and `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-pending-test.log`.
+NEXT: Replace the state-only non-wallet pending fixture with a valid signed standard transaction admitted to the test mempool and assert the same pending-bucket/read-only address behavior; then continue watch-only and immature balance categories.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 11:18 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Replaced the state-only external pending fixture in `MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit` (`src/wallet/test/wallet_tests.cpp:1168`) with a valid standard signed transaction created by `TestChain100Setup::CreateValidMempoolTransaction` and actually admitted through `ProcessTransaction`. Its external parent coin is inserted into fixture chainstate; the child pays 5,000,000 MAZA to the owned destination. The test confirms the transaction is in the mempool, trusted balance is unchanged, untrusted-pending rises by exactly 5,000,000 MAZA, and address balances exclude it. Matches legacy `GetUnconfirmedBalance` filtering (`/opt/data/mazacoin-legacy/src/wallet/wallet.cpp:2069-2082`). The trusted zero-conf child/parent debit checks remain. No production mismatch; no production edit.
+BUILD/TEST: serial Ninja `test_bitcoin` build passed; focused test passed. `test_maza` SHA256 `d7f305cd4985ea54bc795478a6280247cdd84e6527bc04a1b20e42ce35c7f1ba`. `git diff --check` passed. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-real-mempool-build.log` and `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-real-mempool-test.log`.
+NEXT: Exercise mature/immature and watch-only balances with supported wallet fixtures; audit current P0-17 production MoneyRange behavior against legacy and make no production change without a reproduced divergence.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 11:25 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Extended `MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit` (`src/wallet/test/wallet_tests.cpp:1168`) with a valid standard external-origin transaction admitted to the fixture mempool (confirmed by mempool lookup), checking 5,000,000 MAZA in untrusted-pending only and excluded from address balances. Added a newly mined/confirmed wallet coinbase and verifies the immature-balance delta equals its exact reward while trusted balance remains unchanged. This covers actual mempool admission and immature bucket accounting. Legacy `GetUnconfirmedBalance` requires untrusted + depth zero + mempool (`/opt/data/mazacoin-legacy/src/wallet/wallet.cpp:2069-2082`); legacy `GetImmatureBalance` sums `GetImmatureCredit()` across wallet transactions (`2084-2095`). No mismatch observed; production unchanged.
+BUILD/TEST: serial Ninja `test_bitcoin` build succeeded; focused test passed. Current `test_maza` SHA256 `c9b0372580eb506274b4f3058b7a72ab7b0433a2bfdcfc35a4387e12623cdb10`. `git diff --check` passed. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-immature-build.log` and `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-immature-test.log`.
+NEXT: Add watch-only output ownership and balance coverage using the supported wallet manager/import interface; compare trusted watch-only credit to legacy `GetWatchOnlyBalance` and test address-balance inclusion.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 11:39 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Implemented a production fix in `src/wallet/receive.cpp:283`: `GetBalance` now skips non-spendable/watch-only outputs, preserving their separate address/watch-only reporting. The new descriptor-import watch-only regression in `src/wallet/test/wallet_tests.cpp:1198` reproduced the mismatch first: a confirmed 11,000,000-MAZA raw watch-only output was wrongly added to `m_mine_trusted` (RED observed 71,005,000,000,000 vs expected spendable 60,005,000,000,000). After the fix, spendable trusted balance excludes it, while `GetAddressBalances` still includes its exact 11,000,000-MAZA address balance. This matches pinned legacy: `GetBalance` uses `GetAvailableCredit` spendable credit (`/opt/data/mazacoin-legacy/src/wallet/wallet.cpp:2053-2067`; `GetAvailableCredit` applies `ISMINE_SPENDABLE` at 1867-1895), while watch-only has a distinct `GetWatchOnlyBalance` at 2098 onward. This is a demonstrated compatibility mismatch and a production correction.
+BUILD/TEST: exact serial Ninja `test_bitcoin` build passed. Four current-tree focused tests passed: `MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit`, `MazaAddressBalanceRejectsAggregateAboveActiveMoneyRange`, `MazaWalletBalanceRejectsBucketAboveActiveMoneyRange`, and `MazaWalletBalancesRejectOutOfRangeIndividualOutputs`. Current test_maza SHA256 `df435885e32d3521deb423c0981651fbf195579992bc8fb4d258177c2c29fd90`. `git diff --check` passed. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-watchonly-build.log` and `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-watchonly-tests.log`.
+NEXT: Audit watch-only handling in unconfirmed/immature and `include_nonmempool` buckets using the same descriptor fixture; extend production filtering wherever the legacy balance methods are spendable-only, then run wallet RPC balance tests.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 11:46 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Retained the watch-only regression and production fix. `src/wallet/receive.cpp:283` filters `GetBalance` by `wallet.IsSpendable(outpoint)` before trusted/pending/immature bucket selection. A raw descriptor-imported confirmed watch-only output reproduces legacy divergence if included: it belongs in address balances at 11,000,000 MAZA but not `m_mine_trusted`; after the filter both behaviors match legacy spendable/watch-only separation. A watch-only coinbase experiment was removed because this fixture's synthetic confirmed state hit a chain-depth assertion in `GetAddressBalances`; it is not counted as evidence. Existing spendable mempool/immature and aggregate cases remain.
+BUILD/TEST: exact serial Ninja `test_bitcoin` build passed. Focused `MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit`, `MazaAddressBalanceRejectsAggregateAboveActiveMoneyRange`, `MazaWalletBalanceRejectsBucketAboveActiveMoneyRange`, and `MazaWalletBalancesRejectOutOfRangeIndividualOutputs` passed; `wallet_rpc_tests` passed 25/25. `test_maza` SHA256 `df435885e32d3521deb423c0981651fbf195579992bc8fb4d258177c2c29fd90`. `git diff --check` passed. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-watch-buckets-build.log`, `...-focus.log`, `...-related.log`, and `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-rpc-balance.log`.
+NEXT: Audit `include_nonmempool` debit accounting and watch-only exclusion in pending/immature buckets against pinned legacy balance methods; then continue the highest-priority unimplemented P0/P1 seam rather than extending this one with synthetic-state-only cases.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 11:51 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Extended the watch-only regression in `src/wallet/test/wallet_tests.cpp:1198` with a valid external-parent signed transaction actually admitted to the mempool and paying 4,000,000 MAZA to the imported raw watch-only script. It verifies spendable trusted balance and untrusted-pending balance do not change, while address balance remains the confirmed 11,000,000-MAZA watch-only amount (untrusted pending stays excluded by address reporting). Production filter remains at `src/wallet/receive.cpp:283`; watch-only outputs are skipped before trusted, pending, or immature spendable buckets. The attempt to synthesize a watch-only coinbase in this fixture was removed after a chain-depth assertion and is not counted as coverage. Existing spendable immature delta and valid external pending tests remain.
+BUILD/TEST: exact serial Ninja `test_bitcoin` build passed. Current-tree focused balance test and three related MoneyRange tests passed; `wallet_rpc_tests` passed 25/25. Current `test_maza` SHA256 `366cf2d9e020b2852cf96bd57f00e389bb404e45354e9a7e8b8bc0fa4742bdb9`. `git diff --check` passed. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-watchonly-pending-build.log`, `...-test.log`, `...-related.log`, and `...-wallet-rpc.log`.
+NEXT: Verify watch-only outputs are excluded from the negative `include_nonmempool` adjustment and check wallet RPC watch-only vs mine fields; then retarget to the next highest-priority open implementation item if no divergence remains.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 11:55 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Added a watch-only non-mempool-spend regression in `src/wallet/test/wallet_tests.cpp:1262`: an inactive wallet transaction spends the confirmed 11,000,000-MAZA watch-only output, and `GetBalance(..., include_nonmempool=true)` must leave `m_mine_nonmempool` at zero. This confirms `GetBalance`'s early `IsSpendable` filter excludes watch-only outputs from negative non-mempool debit adjustments as well as trusted/pending/immature spendable buckets. `GetAddressBalances` still independently includes the confirmed watch-only destination until the spend-status path is queried. No production change in this cycle; prior demonstrated watch-only GetBalance fix remains at `src/wallet/receive.cpp:283`.
+BUILD/TEST: serial Ninja `test_bitcoin` build passed. Focused comprehensive balance test, `MazaWalletBalanceRejectsBucketAboveActiveMoneyRange`, and `wallet_rpc_tests` 25/25 passed on `test_maza` SHA256 `5f34b7b1fdc109f7189a80c5df8b1d60e32fdeb7661ef465301876eca3583b38`. `git diff --check` passed. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-watchonly-nonmempool-build.log`, `...-test.log`, `...-range.log`, and `...-wallet-rpc.log`.
+NEXT: Inspect RPC watch-only versus spendable field serialization and add a focused actor test using this descriptor/watch-only fixture; fix any mismatch against legacy RPC responses, then continue P0-17 audit.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 12:01 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Added a direct `getbalances` RPC actor assertion in `src/wallet/test/wallet_tests.cpp:1272`, using the same descriptor watch-only confirmed output, admitted mempool payment, and inactive spend fixture. The RPC's `mine.trusted` equals spendable baseline + 60,000,000 MAZA; `mine.untrusted_pending` and `mine.nonmempool` remain zero. The address-balance API separately retains the confirmed 11,000,000-MAZA watch-only output. Together these verify RPC fields are routed through the corrected spendable-only GetBalance buckets without losing watch-only address reporting. No production change in this cycle.
+BUILD/TEST: serial Ninja `test_bitcoin` build passed. Focused `MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit` and `MazaWalletBalanceRejectsBucketAboveActiveMoneyRange` passed; `wallet_rpc_tests` passed 25/25. `test_maza` SHA256 `22083071c92caab7a011fa3ebd25cb3b9e3563eb52402a4edfb4061670bef677`. `git diff --check` passed. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-getbalances-watchonly-build.log`, `...-test.log`, `...-range.log`, and `...-rpc-suite.log`.
+NEXT: Compare the focused wallet RPC behavior with pinned legacy `getbalance`/watch-only response semantics (particularly watch-only opt-in fields). Resolve any remaining proven divergence; if none, retarget to the next open checklist item in priority order.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 12:06 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Added current-tree direct `getbalance` RPC actor coverage alongside `getbalances` in `src/wallet/test/wallet_tests.cpp:1294`. With the default no-argument request, the watch-only fixture returns only spendable baseline + 60,000,000 MAZA, matching legacy `rpcwallet.cpp:1273-1282` (no-account mode calls `CWallet::GetBalance`) and `wallet.cpp:2053-2067` (trusted outputs' spendable available credit). Watch-only address reporting remains separate. Static compatibility boundary found for the next seam: legacy `getbalance` still accepts deprecated account mode and `include_watchonly` (`rpcwallet.cpp:1269-1296`, `GetLegacyBalance` at `wallet.cpp:2149-2183`), whereas current 32.1 `coins.cpp:185-189,213-223` only permits `dummy="*"` and documents `include_watchonly` as unused. No production change this cycle; need decide/test the Maza legacy account-mode contract before changing the modern RPC surface.
+BUILD/TEST: serial Ninja `test_bitcoin` build passed. Focused Maza aggregate/watch-only RPC test passed; `wallet_rpc_tests` passed 25/25. Current `test_maza` SHA256 `08e56a5849f4ffdd7e8bd329aac346b540d77bc0a980537396928401a69225b4`. `git diff --check` passed. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-getbalance-watchonly-build.log`, `...-test.log`, and `...-rpc.log`.
+NEXT: Determine whether compatibility requirements retain legacy account-mode getbalance; if yes, implement a Maza compatibility path with watch-only opt-in and focused actor tests without changing default spendable behavior. If explicitly retired, record that gap as intentional and move to next P0/P1 production seam.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 12:08 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Added a direct current-tree `getbalance` RPC actor assertion in `src/wallet/test/wallet_tests.cpp:1294`, next to the same watch-only fixture's `getbalances` assertions. Default no-argument `getbalance` returns spendable baseline + 60,000,000 MAZA, excluding watch-only outputs; this matches pinned legacy no-account mode (`/opt/data/mazacoin-legacy/src/wallet/rpcwallet.cpp:1273-1282` -> `CWallet::GetBalance`, legacy `wallet.cpp:2053-2067`). Watch-only value remains visible in address balances. Boundary noted: legacy account-specific mode and `include_watchonly=true` are at `rpcwallet.cpp:1285-1296` / `GetLegacyBalance` (`wallet.cpp:2149-2183`), but current v32 `getbalance` treats its first arg as a compatibility dummy and documents watch-only as unused (`src/wallet/rpc/coins.cpp:185-189,213-223`). No production change made because legacy account book/debit state is absent in current wallet structures; implementing full account semantics requires a deliberate compatibility layer, not a misleading amount-only toggle.
+BUILD/TEST: serial Ninja `test_bitcoin` build passed. Focused aggregate/watch-only/default-getbalance RPC fixture passed; `wallet_rpc_tests` passed 25/25. `test_maza` SHA256 `08e56a5849f4ffdd7e8bd329aac346b540d77bc0a980537396928401a69225b4`. `git diff --check` passed. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-getbalance-watchonly-build.log`, `...-test.log`, and `...-rpc.log`.
+NEXT: Treat legacy account-specific `getbalance` as a scoped compatibility question rather than reintroducing partial accounting. Continue P0-17 against its remaining Maza amount/credit API seams; only add a production account path if the legacy account DB/label/debit behavior is restored end-to-end.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 12:11 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Corrected the spendability comment at `src/wallet/receive.cpp:285` so it no longer claims current dedicated watch-only balance RPC fields exist; the actual behavior is that spendable buckets exclude watch-only outputs and reporting APIs apply their own ownership filters. The current-tree `MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit` actor fixture still proves `getbalance` and `getbalances` trusted fields exclude confirmed/pending watch-only outputs, while `GetAddressBalances` retains the confirmed watch-only amount. Default `getbalance` matches pinned legacy no-account behavior (`/opt/data/mazacoin-legacy/src/wallet/rpcwallet.cpp:1273-1282`, `wallet.cpp:2053-2067`). Deprecated account-mode gap remains explicitly scoped; no partial accounting was introduced.
+BUILD/TEST: exact serial Ninja `test_bitcoin` build passed; focused actor fixture passed; `wallet_rpc_tests` passed 25/25. Current test_maza SHA256 `08e56a5849f4ffdd7e8bd329aac346b540d77bc0a980537396928401a69225b4`. `git diff --check` passed. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-wallet-watchonly-rpc-final-build.log`, `...-test.log`, and `...-suite.log`.
+NEXT: Continue P0-17 by auditing remaining wallet balance RPC/accounting entrypoints against 0.16.4 (especially whether removed getunconfirmedbalance/account mode are required compatibility surfaces); implement only a complete behavior, then retarget the next open checklist seam.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 12:17 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Restored legacy `getunconfirmedbalance` as a wallet RPC in `src/wallet/rpc/coins.cpp:228` and registered it in `src/wallet/rpc/wallet.cpp:1684,1747`. The actor returns the spendable `m_mine_untrusted_pending` bucket using `GetBalance(min_depth=0, avoid_reuse=false, include_nonmempool=false)`. Extended `wallet_tests.cpp:1359` to invoke the actual RPC actor with a valid 5,000,000-MAZA spendable external mempool payment plus the existing 4,000,000-MAZA watch-only payment; RPC returns exactly 5,000,000 MAZA, excluding watch-only. This matches pinned legacy `rpcwallet.cpp:1299-1312` description and `wallet.cpp:2069-2082` inclusion semantics (untrusted, depth-zero, in-mempool only).
+BUILD/TEST: serial Ninja `test_bitcoin` build passed; focused Maza aggregate/RPC fixture passed; `wallet_rpc_tests` passed 25/25; `git diff --check` passed. Current `test_maza` SHA256 `c57920311024f8e4e0c4d8007a87669f206f5046f2b1a5d06ccd625c40159dbe`. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-getunconfirmed-build.log`, `...-test.log`, and `...-rpc.log`.
+NEXT: Add RPC usage/invalid-argument coverage if framework validation is not already exercised; then compare/restore other removed legacy balance RPCs or move to the next P0 implementation seam. Legacy account-mode `getbalance` remains a separate full-state compatibility question.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 12:23 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Restored the three legacy balance fields to `getwalletinfo` in `src/wallet/rpc/wallet.cpp:622,671` (`balance`, `unconfirmed_balance`, `immature_balance`), sourced from the spendable trusted/pending/immature buckets. Extended the actor fixture at `src/wallet/test/wallet_tests.cpp:1371` to compare all three returned values with `GetBalance` on a wallet containing a high-value spendable aggregate, a confirmed watch-only output, a valid spendable external mempool payment, and a watch-only mempool payment. The prior cycle's `getunconfirmedbalance` RPC remains registered and its actor returns exactly the spendable 5,000,000-MAZA pending amount. Pinned legacy `getwalletinfo` emitted these fields from `GetBalance`, `GetUnconfirmedBalance`, and `GetImmatureBalance` (`/opt/data/mazacoin-legacy/src/wallet/rpcwallet.cpp:3311-3316`).
+BUILD/TEST: serial Ninja `test_bitcoin` build passed; focused Maza aggregate/RPC fixture passed; `wallet_rpc_tests` passed 25/25; `git diff --check` passed. Current `test_maza` SHA256 `b6f3c9511eac26b12cd64323ac0adce1dee664809f4d2b315a395d41cfe6758a`. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-legacy-walletinfo-build.log`, `...-test.log`, and `...-rpc.log`.
+NEXT: Extend the focused test to assert `getwalletinfo` updates immature and unconfirmed fields after state transitions, and audit the deprecated `getbalance` account mode as a distinct full-state compatibility decision. Keep P0-17 at 0% until its named broader milestone is complete.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 12:27 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Extended `MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit` at `src/wallet/test/wallet_tests.cpp:1397` to re-invoke the real `getwalletinfo` actor after adding a confirmed immature coinbase and a spendable external mempool transaction. The `immature_balance` and `unconfirmed_balance` fields are checked against the corresponding current `GetBalance` buckets after those state transitions; the earlier actor assertions cover `balance` and the pre-transition field values. This closes the targeted field-drift test for the three restored legacy `getwalletinfo` balance fields.
+BUILD/TEST: serial Ninja `test_bitcoin` build passed; focused Maza aggregate/RPC/transition fixture passed; `wallet_rpc_tests` passed 25/25; `git diff --check` passed. Current test_maza SHA256 `5b299ac8317362025c2dc98e06e1e237528aff7b52969f4eae7de0175a26751b`. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-walletinfo-transitions-build.log`, `...-test.log`, `...-rpc.log`.
+NEXT: Audit the remaining legacy `getwalletinfo` outputs (`paytxfee`, HD/keypool metadata) against the modern wallet API and restore only fields with a current equivalent; then test the exact actor fields. Continue P0-17 and do not advance its percentage without a named overall milestone.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 12:29 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-17 Maza amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Completed the next `getwalletinfo` balance-field seam in `src/wallet/test/wallet_tests.cpp:1397`: the same actor is called again after confirmed immature coinbase state is added, and `immature_balance` plus `unconfirmed_balance` are verified against live `GetBalance` buckets. The earlier call in the fixture verifies the nonzero unconfirmed pending amount; the balance fields all remain spendable-only with confirmed and pending watch-only outputs present. Pinned legacy source confirms the three output fields originate from separate spendable balance methods (`/opt/data/mazacoin-legacy/src/wallet/rpcwallet.cpp:3311-3316`). Audited remaining `paytxfee`/HD metadata: current wallet headers expose no configured `payTxFee`/HDChain equivalent (`src/wallet/wallet.h` only has policy fee defaults and descriptor HD-key enumeration), so no misleading compatibility fields were added.
+BUILD/TEST: exact serial Ninja `test_bitcoin` build passed; `wallet_tests/MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit` passed; `wallet_rpc_tests` 25/25 passed; `git diff --check` passed. Current `test_maza` SHA256 `5b299ac8317362025c2dc98e06e1e237528aff7b52969f4eae7de0175a26751b`. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p017-walletinfo-transitions-build.log`, `...-test.log`, `...-rpc.log`.
+NEXT: Retarget to the next open P0 compatibility seam after the `getwalletinfo` balance fields; keep legacy account-mode getbalance scoped as full-state compatibility work and preserve 0% until a named P0-17 milestone is met.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 12:34 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-6 Header synchronization guards
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Hardened `src/headerssync.cpp:17-56`: zero `commitment_period` now throws `std::invalid_argument` before randomized offset selection (avoids `randrange(0)`), and an explicit commitment offset greater than or equal to the period is rejected before the sync-state calculation can divide by zero or modulo by zero. Added `headers_sync_chainwork_tests/headers_sync_rejects_invalid_commitment_parameters` covering both constructor paths. Existing `maza_public_headers_sync_parameters_are_initialized` still asserts nonzero 649/15400 guards for mainnet, testnet, and Maza regtest. This preserves anti-DoS guard invariants for default/invalid parameter objects without weakening redownload protections.
+BUILD/TEST: serial Ninja `test_bitcoin` build passed. Both focused parameter tests passed; the full `headers_sync_chainwork_tests` suite passed 18/18. `git diff --check` passed. Current `test_maza` SHA256 `6e2f4386f51dd6fe4bb21c6cdf2779949028e3f3df7c61236bbcf152be903366`. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p06-header-params-build.log`, `...-test.log`, `...-values.log`, and `/opt/data/cache/scratch/MAZA-2b44455031f8-p06-header-sync-suite.log`.
+NEXT: Audit all `HeadersSyncState` constructor callers for exception-safe peer cleanup and run the relevant network/header-sync tests; then continue the next P0 consensus seam. Preserve P0-6 partial until complete sync behavior is independently verified.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 12:38 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-6 Header synchronization guards
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Audited the production `HeadersSyncState` callsite in `src/net_processing.cpp:3043-3057`. The new constructor `std::invalid_argument` for a zero commitment period or invalid local offset cannot be caused by peer header data; allowing it to escape the network processing path would terminate through an unhandled exception. Added an explicit fatal diagnostic catch, matching the existing local `SystemClockError` handling, so invalid immutable chainparams fail closed with a clear log rather than an unhandled network-thread exception. Constructor guards/tests remain in `src/headerssync.cpp` and `src/test/headers_sync_chainwork_tests.cpp`.
+BUILD/TEST: serial Ninja `test_bitcoin bitcoind` build passed; `headers_sync_chainwork_tests` passed 18/18, including zero-period and invalid-offset rejection plus public main/test/regtest initialized guard values. Branded outputs: `mazad` SHA256 `3de61b9e2b87c6791155ce489da9ff5aad706af99133d08563379793293f440c`; `test_maza` SHA256 `22bdbdf84a915ea79bf3fde29bc304545c183c096d6e411263e52496eea2d338`. `git diff --check` passed. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p06-sync-error-routing-build.log` and `...-test.log`.
+NEXT: Continue P0-6 by exercising the normal low-work presync/redownload flow against the new constructor guards and verify the explicit invalid-local-params fatal route in a controlled child process if practical; then continue P0-1/P0-4 integration gaps. Do not mark P0-6 complete from unit guards alone.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 12:41 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-6 Header synchronization guards
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Tightened `headers_sync_rejects_invalid_commitment_parameters` in `src/test/headers_sync_chainwork_tests.cpp:319` with the exact valid boundary control: period=1/offset=1 rejects, period=1/offset=0 constructs successfully. Zero-period rejection is also covered through the randomized-offset constructor before any `randrange(0)` call. Re-ran the entire suite after the new test. The fatal production catch for invalid immutable local parameters is compiled in branded `mazad`; executing it would deliberately abort, so no unsafe fake network/daemon test is counted.
+BUILD/TEST: serial Ninja `test_bitcoin bitcoind` passed; `headers_sync_chainwork_tests` 18/18 passed; `git diff --check` passed. `test_maza` SHA256 `a2aa9ff44de7bedcf24861674a92debd9341917989ee2afca941e680874e99c0`; `mazad` SHA256 `3de61b9e2b87c6791155ce489da9ff5aad706af99133d08563379793293f440c`. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p06-header-sync-boundary-build.log` and `...-test.log`.
+NEXT: Move to the remaining P0 integration gap: reconcile P0-1 BCT lookup/acceptance evidence against the pinned official 0.16.4 path and choose one missing production-path negative/positive case for current-tree coverage. Keep P0-6 partial; do not count the deliberate fatal path as behaviorally exercised.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 12:51 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P0-1 BCT lookup/acceptance integration
+CHECKLIST PCT: 0% -> 0%; no named milestone.
+ARTIFACT: Fixed `src/test/maza_hive_bct_oracle.py` to audit the actual production boundary after the pruned-block logic was centralized in `ReadLiveHiveBctBlock` (`src/validation.cpp:2451-2478`), rather than incorrectly requiring `IsBlockPruned` inside `CheckLiveHiveGate`. The checker now verifies pruned classification and status assignment precede `BlockManager::ReadBlock` in that helper, while retaining the live-gate lookup checks. This was a stale test-harness expectation, not a production consensus defect.
+TEST: Full `maza_hive_bct_oracle.py` completed successfully against a temporary detached worktree at pinned official 0.16.4 commit `03e8f72746757b603d9855d3130cbffcd5100430`; includes 41 native/legacy/UBSan BCT lookup/gate matches, 34/34 official/native proof-decode rows, challenge/deterministic-hash/destination comparisons, and the integrated ConnectBlock/ProcessNewBlock boundary checks. Python syntax check passed. The first oracle invocation correctly stopped because it was passed the modified port HEAD instead of the pinned legacy checkout; rerun with the pinned worktree passed. No fixture/source mismatch remains in this seam.
+BUILD: Serial Ninja `test_bitcoin bitcoind` passed; `test_maza` SHA256 `a2aa9ff44de7bedcf24861674a92debd9341917989ee2afca941e680874e99c0`, `mazad` SHA256 `3de61b9e2b87c6791155ce489da9ff5aad706af99133d08563379793293f440c`; `git diff --check` passed. Full oracle output `/opt/data/cache/scratch/MAZA-2b44455031f8-p01-official-bct-oracle-v2.log`; build log `/opt/data/cache/scratch/MAZA-2b44455031f8-p01-bct-oracle-build.log`.
+NEXT: P0-1 still needs a genuinely new production-path gap; the oracle now confirms the covered BCT seam. Continue with the next open Hive acceptance mismatch, not a repeat of this differential. Keep P0-1 partial and percentage unchanged pending a named milestone.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 13:02 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Added `MazaBeeKeeperEncryptWaitsForActiveProcessHiveBlock` at `src/wallet/test/wallet_tests.cpp:2684`. The test holds the chain lock to keep a real `CWallet::ProcessHiveBlock` inside its BeeKeeper processing guard, starts wallet encryption concurrently, verifies encryption waits without holding `cs_wallet`, then releases the chain and proves processing and encryption both finish with the wallet locked. The behavior is backed by `CWallet::EncryptWallet` taking locks in relock -> BeeKeeper state -> wallet order (`src/wallet/wallet.cpp:951-1018`).
+TEST/BUILD: serial Ninja `test_bitcoin bitcoind` passed. New focused case passed; full `wallet_tests` passed 106/106 with `No errors detected`. `git diff --check` passed. Current `test_maza` SHA256 `2f8aeeef67035756f9c3bc8697fe2b06873899cab6eff60b3d8c538a3432b7c3`; `mazad` SHA256 `3de61b9e2b87c6791155ce489da9ff5aad706af99133d08563379793293f440c`. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p123-encrypt-drain-build.log`, `...-encrypt-drain-test.log`, and `...-p123-wallet-suite.log`.
+NEXT: Continue the remaining local P1-23 lifecycle audit for callback/relock transitions not covered by the existing load/unload/lock/unlock suite; preserve the explicit status that live accepted-Hive mining remains unverified. Keep the checklist partial.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 13:11 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Added `MazaBeeKeeperScheduledRelockWaitsForActiveProcessHiveBlock` at `src/wallet/test/wallet_tests.cpp:2731`. This drives the registered `walletpassphrase` RPC actor and real `CScheduler` callback. With `ProcessHiveBlock` holding the BeeKeeper processing guard while waiting on the test chain lock, the scheduled relock must wait, leave the key available during the drain, then lock and clear `nRelockTime` after processing exits. It complements the prior active-process encryption and passphrase/unlock serialization coverage; no production change was justified because lock order and behavior pass.
+TEST/BUILD: serial Ninja `test_bitcoin bitcoind` passed. Focused scheduled-relock test passed; full current-tree `wallet_tests` passed 107/107 (`No errors detected`). Python oracle syntax and `git diff --check` passed. `test_maza` SHA256 `5878683e5f98c14aa0659c1d7fcf6ed87f1f937df36c75078cc53ef211911de8`; `mazad` SHA256 `3de61b9e2b87c6791155ce489da9ff5aad706af99133d08563379793293f440c`. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p123-scheduled-relock-build.log`, `...-scheduled-relock-test.log`, and `...-p123-wallet-suite-final.log`.
+NOTE: The first build attempt found the fixture's `wallet` is a `unique_ptr`, not a `shared_ptr`; the RPC context now stores a non-owning shared alias, consistent with the test lifetime. Corrected serial rebuild and test are the recorded evidence.
+NEXT: Audit `walletpassphrase` repeated-timeout replacement and wallet unload while an auto-relock is pending; add the most specific current-tree lifecycle regression, keeping P1-23 partial and live accepted-Hive mining explicitly unverified.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 13:26 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Added `MazaWalletPassphraseReplacementRejectsStaleRelock` at `src/wallet/test/wallet_tests.cpp:2804`. RED before fix: a deterministic stale-callback collision made a prior `walletpassphrase` scheduler event relock the wallet despite a newer timeout. Root cause: `nRelockTime` was used as callback identity but `GetTime()+timeout` can repeat within one second. `src/wallet/rpc/encrypt.cpp:90-100` now assigns a strictly newer deadline identity (still in seconds) and checks overflow, so old callbacks cannot match a replacement request. The test invokes the real RPC actor and scheduler, verifies the wallet stays unlocked after the old event fires, and explicitly locks it afterward.
+TEST/BUILD: serial Ninja `test_bitcoin bitcoind` passed. Focused regression passed after fix; full `wallet_tests` passed 108/108. `git diff --check` passed. Current `test_maza` SHA256 `2ebcfe52e6da627f14b358ba5500ef0d241d7d559a960783f2f6e93fc86c83d3`; `mazad` SHA256 `63e7d7eee59abfb80a32680c05b0d42369fe6a1ac99a795ab194cfb49e94280e`. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p123-stale-relock-red-test.log` (RED), `...-stale-relock-build.log`, `...-stale-relock-test.log`, and `...-p123-wallet-suite-final.log`.
+NEXT: Continue P1-23 with wallet unload while a scheduled relock is pending, confirming weak callback ownership and no post-unload BeeKeeper work; keep live accepted-Hive mining unverified and the checklist partial.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 13:55 UTC] Lease MAZA-2b44455031f8 — correction and checkpoint
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+CORRECTION: The prior checkpoint described making nRelockTime strictly increasing. That intermediate approach was replaced because it could change a new walletpassphrase request's timeout. Final code uses a separate m_relock_generation token, preserving the timestamp API while rejecting stale same-timestamp callbacks. Manual walletlock also invalidates queued generations.
+ARTIFACT: Added `MazaWalletUnloadReleasesPendingScheduledRelock` at `src/wallet/test/wallet_tests.cpp:211`; removing the wallet while a scheduler callback is pending releases the final strong owner, and the callback reaches its due time after unload without retaining or acting on the wallet. The stale-relock collision test at `src/wallet/test/wallet_tests.cpp:2854` now restores the old timestamp exactly to prove timestamp equality alone cannot authorize the callback. Production token is `src/wallet/wallet.h:671`, assigned/checked/invalidated in `src/wallet/rpc/encrypt.cpp:93,112,219`.
+TEST/BUILD: Serial Ninja `test_bitcoin bitcoind` passed. Three focused relock/unload tests passed; full `wallet_tests` passed 109/109 (`No errors detected`); `git diff --check` passed. `test_maza` SHA256 `dcf7817a324230d04a28faedc93c679a0d9ecf108205b36882847e99ff56cf44`; `mazad` SHA256 `5714ac134cccbe8577238bf1517ea20ff319bc64462748e9ca6195345953395c`. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p123-relock-generation-build.log`, `...-relock-generation-tests.log`, `...-wallet-suite-final.log`.
+NEXT: Continue P1-23 by checking pending relock cancellation across wallet shutdown/reload boundaries; keep live accepted-Hive mining unverified and checklist partial.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 14:07 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Extended `MazaWalletUnloadReleasesPendingScheduledRelock` at `src/wallet/test/wallet_tests.cpp:211` to reload the same encrypted wallet while its prior instance's relock is still pending. The test proves the old instance is released, the old timer reaches due after reload, and it does not relock the newly loaded wallet.
+TEST/BUILD: Serial Ninja `test_bitcoin` passed; focused unload/reload relock test passed; full `wallet_tests` passed 109/109 (`No errors detected`); `git diff --check` passed. `test_maza` SHA256 `688c3cf068e92e42429917b83506dfd4f786eddae7fceea03c159dea538647c1`; `mazad` SHA256 `5714ac134cccbe8577238bf1517ea20ff319bc64462748e9ca6195345953395c`. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p123-reload-pending-relock-build.log`, `...-reload-pending-relock-test.log`, and `...-wallet-suite-final.log`.
+NEXT: Verify a failed `walletpassphrase` attempt does not invalidate an already scheduled successful relock; keep P1-23 partial and live accepted-Hive mining unverified.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 14:17 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Added `MazaWalletFailedPassphrasePreservesScheduledRelock` at `src/wallet/test/wallet_tests.cpp:2956`. It starts a real successful timed RPC unlock, confirms a wrong-passphrase RPC throws, then verifies the original scheduler callback still locks the wallet and clears `nRelockTime`.
+TEST/BUILD: Serial Ninja `test_bitcoin` passed; focused failed-passphrase relock test passed; full `wallet_tests` passed 110/110 (`No errors detected`); `git diff --check` passed. `test_maza` SHA256 `b3525e2a04fee5af9168e83428fefd5313f5baf0f5289ff5fdc585eb9e6d3787`; `mazad` SHA256 `5714ac134cccbe8577238bf1517ea20ff319bc64462748e9ca6195345953395c`. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p123-failed-passphrase-build.log`, `...-failed-passphrase-test.log`, and `...-wallet-suite-final.log`.
+NEXT: Cover timeout-parameter rejection after a valid unlock, ensuring invalid requests preserve the original scheduled relock; keep P1-23 partial and live accepted-Hive mining unverified.
+MAZA_STATUS: CONTINUE
+
+## Lease MAZA-ccfbbc7f44a5 — P1-23 wallet passphrase change with pending relock
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle.
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Added `MazaWalletPassphraseChangePreservesPendingRelock` at `src/wallet/test/wallet_tests.cpp:3107`. It validates timed wallet unlock, successful passphrase rotation before the scheduled deadline, automatic lock at the deadline, cleared `nRelockTime`, and rejection/acceptance of old/new passphrases.
+BUILD/TEST: Exact-tree serial Ninja `test_bitcoin` build passed; focused test passed (`No errors detected`); `git diff --check` passed. `test_maza` SHA256 `9e7e44815f7a995db23523b439a5375b137b33eef7291b60d1c831219d858db3`. Logs `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-passphrasechange-build.log` and `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-passphrasechange-test.log`.
+NEXT: Test concurrent `walletpassphrase` unlock serialization against pending automatic relock/passphrase change; preserve P1-23 partial status and live accepted-Hive mining unverified.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 14:26 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Added `MazaWalletInvalidTimeoutPreservesScheduledRelock` at `src/wallet/test/wallet_tests.cpp:3009`. After a successful timed unlock, a negative-timeout RPC with the correct passphrase is rejected; the original scheduled callback still locks the wallet and clears `nRelockTime`.
+TEST/BUILD: Serial Ninja `test_bitcoin` passed; focused invalid-timeout relock test passed; full `wallet_tests` passed 111/111 (`No errors detected`); `git diff --check` passed. `test_maza` SHA256 `2b6ce35d0dd90fa175b96018f8f4b8c36a221c7e1c67113139c9c7ae56120ea6`; `mazad` SHA256 `5714ac134cccbe8577238bf1517ea20ff319bc64462748e9ca6195345953395c`. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p123-invalid-timeout-build.log`, `...-invalid-timeout-test.log`, and `...-wallet-suite-final.log`.
+NEXT: Cover non-integer timeout parsing after a valid unlock, ensuring a request rejected by `getInt` preserves the original timer; keep P1-23 partial and live accepted-Hive mining unverified.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 14:34 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Extended `MazaWalletInvalidTimeoutPreservesScheduledRelock` at `src/wallet/test/wallet_tests.cpp:3009` to cover both a negative timeout and a non-integer timeout string. Both invalid RPCs throw without replacing the successful request's pending timer; it still locks the wallet and clears `nRelockTime`.
+TEST/BUILD: Serial Ninja `test_bitcoin` passed; focused invalid-timeout relock test passed; full `wallet_tests` passed 111/111 (`No errors detected`); `git diff --check` passed. `test_maza` SHA256 `a09f76a31d47561a3e9d372b2c4cbcc0aac2888de68fd5743cff30b7da33ca6c`; `mazad` SHA256 `5714ac134cccbe8577238bf1517ea20ff319bc64462748e9ca6195345953395c`. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p123-malformed-timeout-build.log`, `...-malformed-timeout-test.log`, and `...-wallet-suite-final.log`.
+NEXT: Cover an empty passphrase rejected after a valid unlock, ensuring it preserves the original scheduled relock; keep P1-23 partial and live accepted-Hive mining unverified.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 14:43 UTC] Lease MAZA-2b44455031f8 — checkpoint
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Extended `MazaWalletInvalidTimeoutPreservesScheduledRelock` at `src/wallet/test/wallet_tests.cpp:3009` to include an empty-passphrase RPC after valid unlock, alongside negative and non-integer timeout rejections. All invalid requests leave the original timer intact; its callback locks the wallet and clears `nRelockTime`.
+TEST/BUILD: Serial Ninja `test_bitcoin` passed; focused invalid-input relock test passed; full `wallet_tests` passed 111/111 (`No errors detected`); `git diff --check` passed. `test_maza` SHA256 `8753996aad82001fe4ac8047bd9990016ef8d58504df413545cc393dbd2c1d84`; `mazad` SHA256 `5714ac134cccbe8577238bf1517ea20ff319bc64462748e9ca6195345953395c`. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p123-empty-passphrase-build.log`, `...-empty-passphrase-test.log`, and `...-wallet-suite-final.log`.
+NEXT: Verify zero-second `walletpassphrase` timeout relocks promptly without leaving stale `nRelockTime`; keep P1-23 partial and live accepted-Hive mining unverified.
+MAZA_STATUS: CONTINUE
+
+## Lease MAZA-ccfbbc7f44a5 — P1-23 wallet passphrase change with pending relock
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle.
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Added `MazaWalletPassphraseChangePreservesPendingRelock` at `src/wallet/test/wallet_tests.cpp:3107`. It validates timed wallet unlock, successful passphrase rotation before the scheduled deadline, automatic lock at the deadline, cleared `nRelockTime`, and rejection/acceptance of old/new passphrases.
+BUILD/TEST: Exact-tree serial Ninja `test_bitcoin` build passed; focused test passed (`No errors detected`); `git diff --check` passed. `test_maza` SHA256 `9e7e44815f7a995db23523b439a5375b137b33eef7291b60d1c831219d858db3`. Logs `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-passphrasechange-build.log` and `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-passphrasechange-test.log`.
+NEXT: Test concurrent `walletpassphrase` unlock serialization against pending automatic relock/passphrase change; preserve P1-23 partial status and live accepted-Hive mining unverified.
+MAZA_STATUS: CONTINUE
+
+## Lease MAZA-ccfbbc7f44a5 — P1-23 concurrent unlock versus due relock
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle.
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Added `MazaWalletConcurrentUnlockSupersedesDueRelock` at `src/wallet/test/wallet_tests.cpp:3162`. The test holds the relock mutex until the old callback is due, races a replacement `walletpassphrase`, and confirms the replacement unlock and future relock deadline survive serialization.
+BUILD/TEST: Exact-tree serial Ninja `test_bitcoin` build passed; focused test passed (`No errors detected`); `git diff --check` passed. `test_maza` SHA256 `7f65545872dac17d43ffead2b7a743b2ab936e57a2044b211eb5f0e208f00374`. Logs `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-concurrent-unlock-build.log` and `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-concurrent-unlock-test.log`.
+NEXT: Verify concurrent passphrase-change and walletlock behavior against in-flight scheduled relock and active BeeKeeper processing; preserve P1-23 partial status and live accepted-Hive mining unverified.
+MAZA_STATUS: CONTINUE
+
+## Lease MAZA-ccfbbc7f44a5 — P1-23 concurrent manual walletlock versus due relock
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle.
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Added `MazaWalletConcurrentLockInvalidatesDueRelock` at `src/wallet/test/wallet_tests.cpp:3211`; locks after due relock callback serialization and verifies locked wallet plus cleared `nRelockTime`.
+BUILD/TEST: Serial Ninja `test_bitcoin` and focused test passed; `test_maza` SHA256 `a44eab1446925499e567ca3fe75b6871ca9ddcf9273b28cd0e3b9b1a1fa13b14`; `git diff --check` passed. Logs `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-concurrent-lock-build.log` and `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-concurrent-lock-test.log`.
+NEXT: Exercise passphrase-change serialization while active BeeKeeper processing holds its processing guard; preserve P1-23 partial and live acceptance unverified.
+MAZA_STATUS: CONTINUE
+
+## Lease MAZA-ccfbbc7f44a5 — P1-23 passphrase change while BeeKeeper processing
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle.
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Added `MazaWalletPassphraseChangeWaitsForActiveBeeKeeperProcessing` at `src/wallet/test/wallet_tests.cpp:3265`. It holds an internal `ProcessHiveBlock` pass through the processing guard and invokes production `walletpassphrasechange`; the RPC waits, `cs_wallet` remains available while processing drains, and after completion the new passphrase works while the old one fails.
+BUILD/TEST: Exact-tree serial Ninja `test_bitcoin` build and focused test passed; `git diff --check` passed. `test_maza` SHA256 `d1daeda8c38ded0b2d1f56828e27d82638e1dd2d41e0efa33194ec20c763ef9a`. Logs `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-passchange-active-process-build.log` and `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-passchange-active-process-test.log`.
+NEXT: Add a production RPC regression for a timed automatic relock reaching its deadline while passphrase change queues behind active BeeKeeper processing; keep P1-23 partial and live acceptance unverified.
+MAZA_STATUS: CONTINUE
+
+NEXT: Verify failed `walletpassphrasechange` during queued due relock leaves the wallet safely locked and the original passphrase policy intact; preserve P1-23 partial and live acceptance unverified.
+MAZA_STATUS: CONTINUE
+
+NEXT: Test failed passphrase change with a pending timed relock but no active BeeKeeper process, checking generation and deadline cleanup; preserve P1-23 partial and live acceptance unverified.
+MAZA_STATUS: CONTINUE
+
+## Lease MAZA-ccfbbc7f44a5 — P1-23 multi-master-key wrong-passphrase exhaustion
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle.
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Extended `MazaWalletPassphraseChangeSkipsUnusableMasterKeyDuringPendingRelock` at `src/wallet/test/wallet_tests.cpp:3442`. After the correct timed-relock passphrase change, an incorrect old passphrase now exercises traversal past the unusable lower-ID entry and failure at the real entry; the RPC throws, wallet remains locked, deadline is clear, and the valid replacement passphrase still unlocks.
+BUILD/TEST: Exact-tree serial Ninja test_bitcoin build and focused test passed; `git diff --check` passed. `test_maza` SHA256 `da8c19f231e54cc9f433fc9968929d443e559f9cc8bd5c5df1f6ac24fc315587`. GREEN build `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-masterkey-wrong-build.log`; GREEN test `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-masterkey-wrong-test.log`.
+NEXT: Exercise multiple usable master keys and ensure a later successful decrypt/reencrypt updates only the matching entry while retaining valid wallet unlock behavior.
+MAZA_STATUS: CONTINUE
+
+## Lease MAZA-ccfbbc7f44a5 — P1-23 passphrase change skips unusable master key entries
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle.
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Added `MazaWalletPassphraseChangeSkipsUnusableMasterKeyDuringPendingRelock` at `src/wallet/test/wallet_tests.cpp:3442`. A synthetic unusable lower-ID master key makes the RED production RPC fail before reaching the real encrypted key. `CWallet::ChangeWalletPassphrase` now continues to later keys, matching `Unlock()`; GREEN changes the passphrase successfully and verifies the scheduled relock and credentials.
+BUILD/TEST: Exact-tree serial Ninja test_bitcoin build and focused test passed; `git diff --check` passed. `test_maza` SHA256 `8599a91c88a8a03d29c0f5df17815f7337a281729e9825642524cf91f881bfdb`. RED log `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-masterkey-skip-red-test.log`; GREEN logs `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-masterkey-skip-green-build.log` and `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-masterkey-skip-green-test.log`.
+NEXT: Extend this multi-master-key case with an incorrect passphrase to prove exhaustive failure remains safely locked and rejected.
+MAZA_STATUS: CONTINUE
+
+## Lease MAZA-ccfbbc7f44a5 — P1-23 byte-preserving NUL replacement passphrase
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle.
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Added `MazaWalletPassphraseChangeAcceptsNulReplacementDuringPendingRelock` at `src/wallet/test/wallet_tests.cpp:3379`. It verifies the embedded-NUL replacement while timed relock is pending, then after callback expiry rotates again while locked and confirms that the wallet remains locked; old/intermediate credentials fail and the final credential unlocks.
+BUILD/TEST: Exact-tree serial Ninja test_bitcoin build and focused regression passed; `git diff --check` passed. `test_maza` SHA256 `9f4333a421fd535d3153031e82bc723c55932b6bf1b036a25f78532d07aa2182`. Logs `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-nul-replacement-locked-build.log` and `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-nul-replacement-locked-test.log`.
+NEXT: Test a post-old-passphrase-verification replacement-key failure under timed relock, or document a deterministic injection seam if production crypto failure cannot be induced safely.
+MAZA_STATUS: CONTINUE
+
+## Lease MAZA-ccfbbc7f44a5 — P1-23 embedded-NUL passphrase-change failure
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle.
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Added `MazaWalletNulPassphraseChangeFailurePreservesScheduledRelock` at `src/wallet/test/wallet_tests.cpp:3150`. It passes an embedded-NUL-plus-suffix old passphrase through production walletpassphrasechange during timed relock, asserting `RPC_WALLET_PASSPHRASE_INCORRECT`, the legacy null-character diagnostic and pre-25.0 guidance, then lock/relock cleanup and credential preservation.
+BUILD/TEST: Exact-tree serial Ninja test_bitcoin build and focused test passed; `git diff --check` passed. `test_maza` SHA256 `99937814873dd4d7fa9bcedb8d3c2fbcf85542c8f425ba52dec48f423be88659`. Logs `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-nul-passchange-code-build.log` and `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-nul-passchange-code-test.log`.
+NEXT: Add a timed-relock case for a correct old passphrase but failed replacement-key derivation/crypto operation, asserting safe lock-state and credential preservation.
+MAZA_STATUS: CONTINUE
+
+## Lease MAZA-ccfbbc7f44a5 — P1-23 invalid passphrase-change parameters
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle.
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Added `MazaWalletInvalidPassphraseChangePreservesScheduledRelock` at `src/wallet/test/wallet_tests.cpp:3074`. Production walletpassphrase schedules a relock; empty old passphrase, empty new passphrase, and malformed old-passphrase type all throw without changing the unlocked state or exact scheduled `nRelockTime`. The callback later clears the deadline, and only the original passphrase unlocks.
+BUILD/TEST: Exact-tree serial Ninja `test_bitcoin` build and focused test passed; `git diff --check` passed. `test_maza` SHA256 `67c9c6649076eb01468bdf44424e67ffe53046f66c987961532e82ef4fa7f0d7`. Build log `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-invalid-passchange-build.log`; test log `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-invalid-passchange-test.log`.
+NEXT: Add a pending-relock regression for passphrase-change error paths that fail after the old passphrase is verified (e.g., replacement-passphrase validation/crypto failure), and prove old credential and deadline behavior; preserve P1-23 partial and live acceptance unverified.
+MAZA_STATUS: CONTINUE
+
+## Lease MAZA-ccfbbc7f44a5 — P1-23 failed passphrase change with scheduled relock
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle.
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Added `MazaWalletFailedPassphraseChangePreservesScheduledRelock` at `src/wallet/test/wallet_tests.cpp:3009`. The production walletpassphrase RPC starts a one-second unlock; the production walletpassphrasechange RPC rejects a wrong old passphrase and leaves the wallet locked. The test waits for the scheduled callback to clear `nRelockTime`, confirms wrong/replacement passphrases fail, and confirms the original still unlocks.
+BUILD/TEST: Exact-tree serial Ninja `test_bitcoin` build and focused test passed; `git diff --check` passed. `test_maza` SHA256 `caf1f5f9fd408cd696ed77df4ad3a44eb3821f29403491bb10f87c2f18880147`. Logs `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-failed-passchange-build.log` and `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-failed-passchange-scheduled-test.log`.
+NEXT: Cover empty and malformed passphrase-change RPC parameters during a pending relock, asserting no unexpected lock-state or deadline mutation; preserve P1-23 partial and live acceptance unverified.
+MAZA_STATUS: CONTINUE
+
+## Lease MAZA-ccfbbc7f44a5 — P1-23 failed passphrase change with due relock and BeeKeeper drain
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle.
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Added `MazaWalletFailedPassphraseChangePreservesDueRelockDuringBeeKeeperDrain` at `src/wallet/test/wallet_tests.cpp:3438`. A wrong-old-passphrase production RPC runs while internal `ProcessHiveBlock` holds the BeeKeeper guard and a one-second relock is due. The failed RPC holds `m_relock_mutex` while draining; the due relock waits behind it. The wallet ends locked with `nRelockTime == 0`; replacement is rejected and the original passphrase still works.
+BUILD/TEST: Exact-tree serial Ninja `test_bitcoin` build and focused test passed; `git diff --check` passed. `test_maza` SHA256 `ff763aa242c05b8f6943e7d4579266597efb90af2b3ccb8a68b0c2911a5cc3e7`. Logs `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-failed-passchange-build.log` and `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-failed-passchange-test.log`.
+NEXT: Test failed passphrase change with a pending timed relock but no active BeeKeeper process, checking generation and deadline cleanup; preserve P1-23 partial and live acceptance unverified.
+MAZA_STATUS: CONTINUE
+
+## Lease MAZA-ccfbbc7f44a5 — P1-23 due relock during passphrase change and BeeKeeper drain
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle.
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Added `MazaWalletPassphraseChangePreservesDueRelockDuringBeeKeeperDrain` at `src/wallet/test/wallet_tests.cpp:3337`. A one-second RPC timed unlock is followed by active internal `ProcessHiveBlock`, then a production passphrase-change RPC. The test verifies passphrase change holds `m_relock_mutex` while waiting for processing, the scheduled relock queues behind it, then the wallet relocks with `nRelockTime == 0`; the new passphrase succeeds and the old one fails.
+BUILD/TEST: Exact-tree serial Ninja `test_bitcoin` build and focused test passed; `git diff --check` passed. `test_maza` SHA256 `47cb73e820c8471b0bf2afc97da277c61d82e30631011961a273cdd880b66576`. Logs `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-due-relock-processing-build.log` and `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-due-relock-processing-test.log`.
+NEXT: Verify failed `walletpassphrasechange` during queued due relock leaves the wallet safely locked and the original passphrase policy intact; preserve P1-23 partial and live acceptance unverified.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 15:02 UTC] Lease MAZA-ccfbbc7f44a5 — checkpoint
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Added `MazaWalletZeroTimeoutRelocksImmediately` at `src/wallet/test/wallet_tests.cpp:3066`. A real `walletpassphrase` RPC with timeout zero reaches the scheduler callback, locks the wallet promptly, and clears `nRelockTime`.
+TEST/BUILD: Serial Ninja `test_bitcoin` passed; focused zero-timeout relock test passed; full `wallet_tests` passed 112/112 (`No errors detected`); `git diff --check` passed. `test_maza` SHA256 `6fcd65bf80c921c5c63c5ab2d0ac67ca1a247de830d20745dc5f8bae08c5d973`; `mazad` SHA256 `5714ac134cccbe8577238bf1517ea20ff319bc64462748e9ca6195345953395c`. Logs `/opt/data/cache/scratch/MAZA-2b44455031f8-p123-zero-timeout-build.log`, `...-zero-timeout-test.log`, and `...-wallet-suite-final.log`.
+NEXT: Test walletpassphrasechange while an automatic relock is pending, checking relock timing and lock state through the passphrase transition; keep P1-23 partial and live accepted-Hive mining unverified.
+MAZA_STATUS: CONTINUE
+
+## Lease MAZA-ccfbbc7f44a5 — P1-23 decryptable but wrong master-key candidate
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle.
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Added `MazaWalletPassphraseChangeSkipsDecryptableWrongMasterKeyDuringPendingRelock` at `src/wallet/test/wallet_tests.cpp:3509`. It inserts a lower-ID master-key record that decrypts with the correct old passphrase but yields a key rejected by wallet script managers; correct rotation proceeds to the actual master key. After timed relock, an incorrect old-passphrase RPC also traverses the decryptable wrong candidate, throws, leaves the wallet locked, and preserves the valid new credential.
+BUILD/TEST: Exact-tree serial Ninja `test_bitcoin` build passed; both the unusable-key and decryptable-wrong-key focused regressions pass; `git diff --check` passed. `test_maza` SHA256 `9d7efc1a51a997acfba328544649c35960cdc87c8e442251c0391016d4c2413d`. Build log `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-decryptable-wrong-master-failure-build.log`; focused logs `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-masterkey-skip-regression-test.log` and `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-decryptable-wrong-master-test.log`.
+ARTIFACT: Renamed/extended the scheduled-relock failure case to `MazaWalletMasterKeyWriteFailurePreservesScheduledRelock` at `src/wallet/test/wallet_tests.cpp:3011`. During RPC-timed unlock, a one-shot master-key DB write failure now verifies the hook is consumed, RPC rejects, the pending relock deadline clears, persisted master-key bytes/iterations/salt remain unchanged, the replacement credential fails, and the old credential succeeds. This covers the persistence-failure branch while the scheduler/relock state is live.
+BUILD/TEST: Latest serial exact-tree Ninja `test_bitcoin` build passed; the scheduled-write-failure regression plus five existing passphrase/readback/multi-key regressions all pass on the current binary; `git diff --check` passed. `test_maza` SHA256 `78ec0b224ecb844c54d9a9a936afdfa6dbbb1ecfa099ec51762ba9436cbd8a98`. Build `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-scheduled-write-failure-build.log`; tests `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-MazaWalletMasterKeyWriteFailurePreservesScheduledRelock.log`, `...-MazaWalletPassphraseChangeDatabaseWriteFailureKeepsOriginalKey.log`, `...-MazaWalletPassphraseChangeRotatesFirstUsableMasterKeyOnly.log`, `...-MazaWalletPassphraseChangePreservesPendingRelock.log`, `...-MazaWalletPassphraseChangeSkipsUnusableMasterKeyDuringPendingRelock.log`, `...-MazaWalletPassphraseChangeSkipsDecryptableWrongMasterKeyDuringPendingRelock.log`.
+NEXT: Continue to another P1-23 wallet lifecycle seam; keep DB-write failure under scheduled unlock distinct from passphrase rejection evidence.
+MAZA_STATUS: CONTINUE
+
+LEASE CHECKPOINT: 2026-12-28 18:12 UTC — MAZA-ccfbbc7f44a5
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle; percentage unchanged (no named acceptance milestone).
+ARTIFACT: Replaced wrong-passphrase failure in the BeeKeeper drain test with an injected master-key DB write failure. `MazaWalletMasterKeyWriteFailureWaitsForBeeKeeperDrain` (`src/wallet/test/wallet_tests.cpp:3978`) holds a real `ProcessHiveBlock` processing guard while passphrase change waits, then verifies the write-failure path after processing drains: error returned, hook consumed, wallet locked, relock deadline cleared, original persisted master-key metadata unchanged, replacement rejected, original accepted.
+BUILD/TEST: Serial exact-tree Ninja `test_bitcoin` build passed. Seven focused wallet tests passed: the new BeeKeeper-drain write-failure case, scheduled-relock write-failure, DB-failure from already unlocked, duplicate-key old/new unlock, successful readback, unusable-key skip, and decryptable-wrong-key skip. `git diff --check` passed. `test_maza` SHA256 `e8b30f72fecb7e1f5611d9fd5188b4cead9ad1702c736b4647d65a046f120fe4`.
+EVIDENCE: Build `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-beekeeper-drain-write-failure-build.log`; focused logs `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-MazaWalletMasterKeyWriteFailureWaitsForBeeKeeperDrain.log`, `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-MazaWalletMasterKeyWriteFailurePreservesScheduledRelock.log`, `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-MazaWalletPassphraseChangeDatabaseWriteFailureKeepsOriginalKey.log`, `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-MazaWalletPassphraseChangeRotatesFirstUsableMasterKeyOnly.log`, `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-MazaWalletPassphraseChangePreservesPendingRelock.log`, `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-MazaWalletPassphraseChangeSkipsUnusableMasterKeyDuringPendingRelock.log`, `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-MazaWalletPassphraseChangeSkipsDecryptableWrongMasterKeyDuringPendingRelock.log`.
+NEXT: Continue P1-23 wallet lifecycle work; live accepted-Hive mining remains unverified.
+MAZA_STATUS: CONTINUE
+
+LEASE CHECKPOINT: 2026-12-28 18:35 UTC — MAZA-ccfbbc7f44a5
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle; percentage unchanged (no named acceptance milestone).
+ARTIFACT: Fixed RPC misclassification of passphrase-update persistence/crypto failure as wrong old passphrase. `CWallet::ChangeWalletPassphrase` now returns `PassphraseChangeResult` (SUCCESS / INCORRECT_PASSPHRASE / UPDATE_FAILED); the wallet interface maps only SUCCESS to its legacy bool, while RPC preserves existing incorrect-passphrase and embedded-NUL errors and reports UPDATE_FAILED as RPC_WALLET_ERROR with an update-failure message. Existing fail-closed lock and record-preservation behavior remains.
+TDD: Added an RPC error-code assertion to `MazaWalletMasterKeyWriteFailurePreservesScheduledRelock`. RED reproduced RPC_WALLET_PASSPHRASE_INCORRECT (-14) instead of RPC_WALLET_ERROR (-4); typed result implementation makes it pass.
+BUILD/TEST: Serial exact-tree Ninja `test_bitcoin` build passed. Ten focused passphrase/relock tests passed: scheduled-write-failure classification, BeeKeeper-drain write failure, DB failure from unlocked, duplicate-key, successful readback, unusable/decryptable-wrong key, BeeKeeper lock-release, regular incorrect-passphrase, and NUL-passphrase behavior. `git diff --check` passed. `test_maza` SHA256 `9426b26682bee5d6df0f51e836fcecfef1f0016b98b1661497a484276f8435c7`.
+EVIDENCE: Build `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-passphrase-rpc-error-build.log`; RED build/test `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-rpc-persistence-error-red-build.log`, `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-rpc-persistence-error-red-test.log`; GREEN logs `/opt/data/cache/scratch/MAZA-ccfbbc7f44a5-p123-*-rpcerr.log`.
+NEXT: Continue P1-23 wallet lifecycle work; live accepted-Hive mining remains unverified.
+MAZA_STATUS: CONTINUE
+
+[2026-12-28 UTC] Lease MAZA-6505b162b28e — checkpoint
+CHECKLIST ITEM: P1-23 BeeKeeper wallet mining lifecycle
+CHECKLIST PCT: unchanged; no named acceptance milestone completed.
+ARTIFACT: Existing production regression MazaWalletPassphraseChangeRotatesFirstUsableMasterKeyOnly at src/wallet/test/wallet_tests.cpp:3663 verified two usable master-key records: the selected record rotates to the new passphrase while the other remains decryptable only by the old passphrase; wallet unlock works with both credentials as expected for the two-record compatibility case.
+BUILD/TEST: Exact-tree serial Ninja test_bitcoin build succeeded in /opt/data/cache/scratch/maza-build-p017-20261225; binary SHA256 a59fbee169593b1d0a6b6d698ac3d703083a5730ae6f93cf04c8217c36a95537 (last build before reverting invalid candidate fixture). Focused existing rotation case passed; scheduled-write failure passed; BeeKeeper-drain test was RED at its unlocked-during-drain assertion. git diff --check passed. Log /opt/data/cache/scratch/MAZA-6505b162b28e-p123-multikey-test.log.
+NEXT: Inspect the BeeKeeper-drain assertion and synchronize its observation with the production relock/processing guard; add a deterministic corrected regression, rebuild, rerun focused wallet tests.
+MAZA_STATUS: CONTINUE
+
+## Lease MAZA-cfef65a6c68b — P0-17 wallet RPC money-range checkpoint
+CHECKLIST ITEM: P0-17 Maza wallet amount/accounting compatibility
+CHECKLIST PCT: 0% -> 0%; no named milestone completed.
+ARTIFACT: `src/wallet/rpc/coins.cpp` now validates `getbalance`, `getunconfirmedbalance`, and every `getbalances` component against active Maza `MazaMoneyRange` before serialization; `getunconfirmedbalance` maps aggregate overflow to `RPC_WALLET_ERROR`. Extended `MazaBalanceRPCsReturnWalletErrorsForOutOfRangeBalances` to assert exact wallet error codes for all three RPC paths.
+BUILD/TEST: Exact-tree serial Ninja `test_bitcoin` build passed; focused `wallet_tests/MazaBalanceRPCsReturnWalletErrorsForOutOfRangeBalances` passed. `test_maza` SHA256 `8daeb4304ce52c9cfe9cf475033edb98c2401286eab8e56ae93825fecb643024`. `git diff --check` passed. Logs `/opt/data/cache/scratch/MAZA-cfef65a6c68b-p017-wallet-rpc-build.log` and `/opt/data/cache/scratch/MAZA-cfef65a6c68b-p017-wallet-rpc-test.log`.
+NEXT: Audit remaining wallet RPC amount serialization paths, reproduce one uncovered edge, add a focused current-tree test, then move to the next open Maza implementation item.
+MAZA_STATUS: CONTINUE

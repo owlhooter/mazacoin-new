@@ -159,7 +159,8 @@ public:
     bool changeWalletPassphrase(const SecureString& old_wallet_passphrase,
         const SecureString& new_wallet_passphrase) override
     {
-        return m_wallet->ChangeWalletPassphrase(old_wallet_passphrase, new_wallet_passphrase);
+        return m_wallet->ChangeWalletPassphrase(old_wallet_passphrase, new_wallet_passphrase) ==
+               CWallet::PassphraseChangeResult::SUCCESS;
     }
     void abortRescan() override { m_wallet->AbortRescan(); }
     bool backupWallet(const std::string& filename) override { return m_wallet->BackupWallet(filename); }
@@ -323,7 +324,9 @@ public:
         CScript creation_script{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
         const auto bct_script{maza::BuildBctHoneyScript(creation_script, *honey_script)};
         if (!bct_script) return util::Error{Untranslated("Configured BCT creation script is invalid")};
-        const auto cost_result{CalculateHiveBctCost(hive, *height, bee_count, community_contribution)};
+        const auto cost_height{LegacyHiveBctCostHeight(*height)};
+        if (!cost_height) return util::Error{Untranslated("BCT cost is undefined at this height")};
+        const auto cost_result{CalculateHiveBctCost(hive, *cost_height, bee_count, community_contribution)};
         if (!cost_result) return util::Error{util::ErrorString(cost_result)};
         CScript donation_script{hive.donation_script.begin(), hive.donation_script.end()};
         const auto outputs{BuildHiveBctConsensusOutputs(*cost_result, community_contribution,

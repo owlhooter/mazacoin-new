@@ -10,7 +10,9 @@
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/sqlite.h>
 
+#include <atomic>
 #include <memory>
+#include <utility>
 
 class ArgsManager;
 class CChain;
@@ -52,6 +54,13 @@ class MockableSQLiteBatch : public SQLiteBatch
 public:
     using SQLiteBatch::SQLiteBatch;
     using SQLiteBatch::WriteKey;
+    inline static std::atomic<bool> fail_next_write{false};
+
+    bool WriteKey(DataStream&& key, DataStream&& value, bool overwrite = true) override
+    {
+        if (fail_next_write.exchange(false)) return false;
+        return SQLiteBatch::WriteKey(std::move(key), std::move(value), overwrite);
+    }
 };
 
 /** A WalletDatabase whose contents and return values can be modified as needed for testing

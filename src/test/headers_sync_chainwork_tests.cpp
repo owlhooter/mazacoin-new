@@ -315,6 +315,23 @@ BOOST_AUTO_TEST_CASE(maza_public_headers_sync_parameters_are_initialized)
     BOOST_CHECK_EQUAL(regtest_params->HeadersSync().redownload_buffer_size, 15400U);
 }
 
+BOOST_AUTO_TEST_CASE(headers_sync_rejects_invalid_commitment_parameters)
+{
+    const HeadersSyncParams zero_period{};
+    BOOST_CHECK_THROW(
+        (HeadersSyncState{0, Params().GetConsensus(), zero_period, chain_start, arith_uint256{}}),
+        std::invalid_argument);
+
+    const HeadersSyncParams one_block_period{.commitment_period = 1, .redownload_buffer_size = 0};
+    BOOST_CHECK_THROW(
+        (DeterministicHeadersSyncState{0, Params().GetConsensus(), one_block_period,
+                                       chain_start, arith_uint256{}, 1}),
+        std::invalid_argument);
+    BOOST_CHECK_NO_THROW(
+        (DeterministicHeadersSyncState{0, Params().GetConsensus(), one_block_period,
+                                       chain_start, arith_uint256{}, 0}));
+}
+
 BOOST_AUTO_TEST_CASE(maza_hive_chainwork_activation_height_is_last_inactive)
 {
     auto consensus{Params().GetConsensus()};

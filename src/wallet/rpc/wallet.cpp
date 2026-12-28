@@ -31,6 +31,7 @@
 #include <primitives/block.h>
 #include <util/bip32.h>
 #include <util/overflow.h>
+#include <util/strencodings.h>
 #include <util/translation.h>
 #include <wallet/context.h>
 #include <wallet/export.h>
@@ -166,7 +167,7 @@ static RPCMethod getbctinfo()
             CTxDestination destination;
             if (!ExtractDestination(honey, destination)) throw JSONRPCError(RPC_INVALID_PARAMETER, "Malformed BCT honey destination");
             UniValue result{UniValue::VOBJ};
-            int64_t transaction_time{wallet_tx->GetTxTime()};
+            int64_t transaction_time{0};
             if (const auto* confirmed{wallet_tx->state<TxStateConfirmed>()}) {
                 int64_t block_time{0};
                 if (wallet->chain().findBlock(confirmed->confirmed_block_hash,
@@ -184,8 +185,15 @@ static RPCMethod getbctinfo()
             if (community_contrib && !AddAmountInMoneyRange(gross, contribution->nValue)) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "BCT gross value exceeds the active Maza money range");
             }
+            std::optional<int> cost_height{};
             if (bct_height >= 0) {
-                const auto cost_per_bee{CalculateHiveBctCost(hive, bct_height, 1, community_contrib)};
+                cost_height = LegacyHiveBctCostHeight(bct_height);
+            } else {
+                cost_height = wallet->chain().getHeight();
+                if (cost_height && *cost_height == 0) cost_height = std::nullopt;
+            }
+            if (cost_height) {
+                const auto cost_per_bee{CalculateHiveBctCost(hive, *cost_height, 1, community_contrib)};
                 int bee_count{0};
                 if (cost_per_bee && InferHiveBeeCount(gross, *cost_per_bee, bee_count)) {
                     result.pushKV("bee_count", bee_count);
@@ -203,25 +211,28 @@ static RPCMethod getbctinfo()
             CAmount rewards_paid{0};
             int blocks_found{0};
             const auto network{GetMazaHiveProofNetwork(Params().GetChainType())};
-            const CScript honey_script{honey};
-            for (const auto& [_, candidate] : wallet->mapWallet) {
-                const auto candidate_state{candidate.state<TxStateConfirmed>()};
-                const auto candidate_tx{candidate.GetTx()};
-                if (!candidate_state || !candidate_tx->IsCoinBase() || candidate_tx->vout.empty()) continue;
-                const auto proof{maza::DecodeHiveProofScript(
-                    {candidate_tx->vout[0].scriptPubKey.data(), candidate_tx->vout[0].scriptPubKey.size()},
-                    static_cast<uint32_t>(candidate_state->confirmed_block_height), network)};
-                if (!proof || proof->bct_txid_text != txid->GetHex()) continue;
-                if (wallet->GetTxDepthInMainChain(candidate) < min_honey_confirms) continue;
-                CAmount reward{0};
-                for (const auto& output : candidate_tx->vout) {
-                    if (output.scriptPubKey == honey_script && !AddAmountInMoneyRange(reward, output.nValue)) {
-                        throw JSONRPCError(RPC_INVALID_PARAMETER, "Hive honey reward total overflows amount range");
+            if (age.status != HiveBctAgeStatus::IMMATURE) {
+                for (const auto& [_, candidate] : wallet->mapWallet) {
+                    const auto candidate_tx{candidate.GetTx()};
+                    if (!candidate_tx->IsCoinBase() || candidate_tx->vout.size() < 2 ||
+                        candidate_tx->vout[0].nValue != 0) continue;
+                    const int candidate_depth{wallet->GetTxDepthInMainChain(candidate)};
+                    if (candidate_depth < min_honey_confirms) continue;
+                    const auto candidate_state{candidate.state<TxStateConfirmed>()};
+                    const int candidate_height{candidate_state
+                        ? candidate_state->confirmed_block_height
+                        : wallet->chain().getHeight().value_or(0) + 1};
+                    const auto proof{maza::DecodeHiveProofScript(
+                        {candidate_tx->vout[0].scriptPubKey.data(), candidate_tx->vout[0].scriptPubKey.size()},
+                        static_cast<uint32_t>(candidate_height), network)};
+                    if (!proof || proof->bct_txid_text != txid->GetHex()) continue;
+                    CAmount reward{0};
+                    const auto& payout{candidate_tx->vout[1]};
+                    if (!AddAmountInMoneyRange(reward, payout.nValue)) {
+                        throw JSONRPCError(RPC_INVALID_PARAMETER, "Hive honey reward exceeds the active Maza money range");
                     }
-                }
-                if (reward > 0) {
-                    if (!AddAmountInMoneyRange(rewards_paid, reward)) {
-                        throw JSONRPCError(RPC_INVALID_PARAMETER, "Hive rewards paid total overflows amount range");
+                    if (!AddBalanceChange(rewards_paid, reward)) {
+                        throw JSONRPCError(RPC_INVALID_PARAMETER, "Hive rewards paid total overflows CAmount");
                     }
                     if (!AddHivePopulationCount(blocks_found, 1)) {
                         throw JSONRPCError(RPC_INVALID_PARAMETER, "Hive block count overflows");
@@ -232,7 +243,7 @@ static RPCMethod getbctinfo()
             result.pushKV("blocks_found", blocks_found);
             CAmount profit{rewards_paid};
             if (!AddBalanceChange(profit, -gross)) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER, "Hive profit total overflows amount range");
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Hive profit total overflows CAmount");
             }
             result.pushKV("profit", ValueFromAmount(profit));
             result.pushKV("honey_address", EncodeDestination(destination));
@@ -291,6 +302,11 @@ static RPCMethod gethiveinfo()
                 LOCK(wallet->cs_wallet);
                 for (const auto& [_, wallet_tx] : wallet->mapWallet) {
                     const auto& outputs{wallet_tx.GetTx()->vout};
+                    const auto tx{wallet_tx.GetTx()};
+                    // Match legacy GetBCTs: every input must be owned by this
+                    // wallet, but the honey payout itself may be external.
+                    if (tx->vin.empty() || !std::all_of(tx->vin.begin(), tx->vin.end(),
+                            [&](const CTxIn& input) { return wallet->IsSpendable(input.prevout); })) continue;
                     const CTxOut* bct{maza::CanonicalBctOutput(outputs)};
                     const auto honey_suffix{bct
                         ? maza::BctHoneyScript(bct->scriptPubKey, creation)
@@ -298,7 +314,11 @@ static RPCMethod gethiveinfo()
                     if (!bct || !honey_suffix) continue;
                     const CScript honey{honey_suffix->begin(), honey_suffix->end()};
                     CTxDestination destination;
-                    if (!ExtractDestination(honey, destination) || !wallet->IsMine(destination)) continue;
+                    // Legacy GetBCTs reports every recognized BCT in mapWallet,
+                    // including wallet-owned transactions whose honey payout
+                    // is external. Do not turn payout ownership into a second
+                    // BCT-classification rule here.
+                    if (!ExtractDestination(honey, destination)) continue;
                     const int confirmations{wallet->GetTxDepthInMainChain(wallet_tx)};
                     if (confirmations < 1) continue;
                     const auto age{CalculateHiveBctAge(confirmations, hive.bee_gestation_blocks,
@@ -335,12 +355,19 @@ static RPCMethod gethiveinfo()
                 if (!AddAmountInMoneyRange(bee_fee, AmountFromValue(info.find_value("contribution_value")))) {
                     throw JSONRPCError(RPC_INVALID_PARAMETER, "BCT fee exceeds Maza amount range");
                 }
-                const CAmount rewards{AmountFromValue(info.find_value("rewards_paid"))};
+                CAmount rewards{0};
+                if (!ParseFixedPoint(info.find_value("rewards_paid").getValStr(), 8, &rewards)) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "Hive rewards paid total exceeds CAmount range");
+                }
                 if (!AddHivePopulationCount(total_bees, bee_count) ||
-                    !AddHivePopulationCount(blocks_found, bct_blocks) ||
-                    !AddAmountInMoneyRange(total_fee, bee_fee) ||
-                    !AddAmountInMoneyRange(total_rewards, rewards)) {
-                    throw JSONRPCError(RPC_INVALID_PARAMETER, "Hive summary exceeds Maza amount/count range");
+                    !AddHivePopulationCount(blocks_found, bct_blocks)) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "Hive summary bee/block count overflows");
+                }
+                // These are lifetime aggregates across BCTs, not transaction
+                // amounts; valid repeated purchases can sum above max_money.
+                if (!AddBalanceChange(total_fee, bee_fee) ||
+                    !AddBalanceChange(total_rewards, rewards)) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "Hive summary amount overflows CAmount");
                 }
                 const std::string status{info.find_value("bee_status").get_str()};
                 if (status == "mature") {
@@ -380,7 +407,7 @@ static RPCMethod gethiveinfo()
             summary.pushKV("rewards_paid", ValueFromAmount(total_rewards));
             CAmount total_profit{total_rewards};
             if (!AddBalanceChange(total_profit, -total_fee)) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER, "Hive summary profit exceeds amount range");
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Hive summary profit exceeds CAmount range");
             }
             summary.pushKV("profit", ValueFromAmount(total_profit));
             summary.pushKV("warnings", locked ? "Wallet is locked and must be unlocked to mine" : "");
@@ -444,7 +471,23 @@ static RPCMethod getnetworkhiveinfo()
                     const CTxOut* contribution{maza::CanonicalContributionOutput(tx->vout)};
                     const bool contributes{contribution && contribution->scriptPubKey == donation};
                     CAmount gross{bct->nValue};
-                    if (contributes && !AddAmountInMoneyRange(gross, contribution->nValue)) continue;
+                    if (contributes) {
+                        if (hive.contribution_factor <= 0 ||
+                            !AddAmountInMoneyRange(gross, contribution->nValue)) continue;
+                        const auto activation_height{LegacyHiveNetworkMinotaurXStateHeight(block_height)};
+                        if (!activation_height) {
+                            throw JSONRPCError(RPC_MISC_ERROR,
+                                               strprintf("Hive activation height for block %d is unavailable", block_height));
+                        }
+                        const auto minotaurx_active{context.chain->mazaMinotaurXEnabledAt(*activation_height)};
+                        if (!minotaurx_active) {
+                            throw JSONRPCError(RPC_MISC_ERROR,
+                                               strprintf("Hive activation state after block %d is unavailable", block_height));
+                        }
+                        CAmount expected_donation{gross / hive.contribution_factor};
+                        if (*minotaurx_active) expected_donation += expected_donation >> 1;
+                        if (contribution->nValue != expected_donation) continue;
+                    }
                     const auto cost_per_bee{CalculateHiveBctCost(hive, block_height, 1, contributes)};
                     int bees{0};
                     if (!cost_per_bee || !InferHiveBeeCount(gross, *cost_per_bee, bees)) continue;
@@ -577,6 +620,9 @@ static RPCMethod getwalletinfo()
                         {RPCResult::Type::STR, "walletname", "the wallet name"},
                         {RPCResult::Type::NUM, "walletversion", "(DEPRECATED) only related to unsupported legacy wallet, returns the latest version 169900 for backwards compatibility"},
                         {RPCResult::Type::STR, "format", "the database format (only sqlite)"},
+                        {RPCResult::Type::STR_AMOUNT, "balance", "the total confirmed spendable balance of the wallet"},
+                        {RPCResult::Type::STR_AMOUNT, "unconfirmed_balance", "the total unconfirmed spendable balance of the wallet"},
+                        {RPCResult::Type::STR_AMOUNT, "immature_balance", "the total immature spendable balance of the wallet"},
                         {RPCResult::Type::NUM, "txcount", "the total number of transactions in the wallet"},
                         {RPCResult::Type::NUM, "keypoolsize", "how many new keys are pre-generated (only counts external keys)"},
                         {RPCResult::Type::NUM, "keypoolsize_hd_internal", "how many new keys are pre-generated for internal use (used for change outputs; 0 if external keys are used for change)"},
@@ -622,6 +668,11 @@ static RPCMethod getwalletinfo()
     obj.pushKV("walletname", pwallet->GetName());
     obj.pushKV("walletversion", latest_legacy_wallet_minversion);
     obj.pushKV("format", pwallet->GetDatabase().Format());
+    const auto balances{GetBalance(*pwallet, /*min_depth=*/0, /*avoid_reuse=*/false,
+                                   /*include_nonmempool=*/false)};
+    obj.pushKV("balance", ValueFromAmount(balances.m_mine_trusted));
+    obj.pushKV("unconfirmed_balance", ValueFromAmount(balances.m_mine_untrusted_pending));
+    obj.pushKV("immature_balance", ValueFromAmount(balances.m_mine_immature));
     obj.pushKV("txcount", pwallet->mapWallet.size());
     obj.pushKV("keypoolsize", kpExternalSize);
     obj.pushKV("keypoolsize_hd_internal", pwallet->GetKeyPoolSize() - kpExternalSize);
@@ -1638,6 +1689,7 @@ RPCMethod restorewallet();
 RPCMethod getreceivedbyaddress();
 RPCMethod getreceivedbylabel();
 RPCMethod getbalance();
+RPCMethod getunconfirmedbalance();
 RPCMethod lockunspent();
 RPCMethod listlockunspent();
 RPCMethod getbalances();
@@ -1700,6 +1752,7 @@ std::span<const CRPCCommand> GetWalletRPCCommands()
         {"wallet", &getaddressesbylabel},
         {"wallet", &getaddressinfo},
         {"wallet", &getbalance},
+        {"wallet", &getunconfirmedbalance},
         {"wallet", &gethdkeys},
         {"wallet", &getnewaddress},
         {"wallet", &getrawchangeaddress},

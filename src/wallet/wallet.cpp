@@ -176,13 +176,18 @@ static void RefreshMempoolStatus(CWalletTx& tx, interfaces::Chain& chain)
 
 bool AddWallet(WalletContext& context, const std::shared_ptr<CWallet>& wallet)
 {
-    LOCK(context.wallets_mutex);
     assert(wallet);
-    std::vector<std::shared_ptr<CWallet>>::const_iterator i = std::find(context.wallets.begin(), context.wallets.end(), wallet);
-    if (i != context.wallets.end()) return false;
-    context.wallets.push_back(wallet);
+    std::vector<WalletAddedFn> wallet_added_fns;
+    {
+        LOCK(context.wallets_mutex);
+        std::vector<std::shared_ptr<CWallet>>::const_iterator i = std::find(context.wallets.begin(), context.wallets.end(), wallet);
+        if (i != context.wallets.end()) return false;
+        context.wallets.push_back(wallet);
+        wallet_added_fns.assign(context.wallet_added_fns.begin(), context.wallet_added_fns.end());
+    }
     wallet->ConnectScriptPubKeyManNotifiers();
     wallet->NotifyCanGetAddressesChanged();
+    for (const auto& wallet_added : wallet_added_fns) wallet_added(wallet);
     return true;
 }
 
@@ -247,6 +252,76 @@ std::unique_ptr<interfaces::Handler> HandleLoadWallet(WalletContext& context, Lo
     LOCK(context.wallets_mutex);
     auto it = context.wallet_load_fns.emplace(context.wallet_load_fns.end(), std::move(load_wallet));
     return interfaces::MakeCleanupHandler([&context, it] { LOCK(context.wallets_mutex); context.wallet_load_fns.erase(it); });
+}
+
+std::unique_ptr<interfaces::Handler> HandleWalletAdded(WalletContext& context, WalletAddedFn wallet_added)
+{
+    struct CallbackState {
+        explicit CallbackState(WalletAddedFn callback_in) : callback{std::move(callback_in)} {}
+
+        void Invoke(const std::shared_ptr<CWallet>& wallet)
+        {
+            {
+                std::lock_guard lock{mutex};
+                if (!active) return;
+                ++in_flight;
+            }
+            try {
+                callback(wallet);
+            } catch (...) {
+                Finish();
+                throw;
+            }
+            Finish();
+        }
+
+        void Disconnect()
+        {
+            std::unique_lock lock{mutex};
+            active = false;
+            condition.wait(lock, [this] { return in_flight == 0; });
+        }
+
+    private:
+        void Finish()
+        {
+            std::lock_guard lock{mutex};
+            if (--in_flight == 0) condition.notify_all();
+        }
+
+        std::mutex mutex;
+        std::condition_variable condition;
+        bool active{true};
+        size_t in_flight{0};
+        WalletAddedFn callback;
+    };
+
+    const auto state{std::make_shared<CallbackState>(std::move(wallet_added))};
+    const WalletAddedFn callback{[state](const std::shared_ptr<CWallet>& wallet) { state->Invoke(wallet); }};
+    std::list<WalletAddedFn>::iterator it;
+    std::vector<std::shared_ptr<CWallet>> wallets;
+    {
+        LOCK(context.wallets_mutex);
+        it = context.wallet_added_fns.emplace(context.wallet_added_fns.end(), callback);
+        wallets = context.wallets;
+    }
+    try {
+        for (const auto& wallet : wallets) callback(wallet);
+    } catch (...) {
+        {
+            LOCK(context.wallets_mutex);
+            context.wallet_added_fns.erase(it);
+        }
+        state->Disconnect();
+        throw;
+    }
+    return interfaces::MakeCleanupHandler([&context, it, state] {
+        {
+            LOCK(context.wallets_mutex);
+            context.wallet_added_fns.erase(it);
+        }
+        state->Disconnect();
+    });
 }
 
 void NotifyWalletLoaded(WalletContext& context, const std::shared_ptr<CWallet>& wallet)
@@ -644,6 +719,7 @@ static bool DecryptMasterKey(const SecureString& wallet_passphrase, const CMaste
 
 bool CWallet::Unlock(const SecureString& strWalletPassphrase)
 {
+    LOCK(m_relock_mutex);
     CKeyingMaterial plain_master_key;
     bool unlocked{false};
 
@@ -671,36 +747,39 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase)
     return unlocked;
 }
 
-bool CWallet::ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase, const SecureString& strNewWalletPassphrase)
+CWallet::PassphraseChangeResult CWallet::ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase, const SecureString& strNewWalletPassphrase)
 {
-    bool fWasLocked = IsLocked();
+    LOCK(m_relock_mutex);
+    const bool fWasLocked{IsLocked()};
+    Lock();
 
+    CKeyingMaterial plain_master_key;
+    PassphraseChangeResult result{PassphraseChangeResult::INCORRECT_PASSPHRASE};
     {
-        LOCK2(m_relock_mutex, cs_wallet);
-        Lock();
-
-        CKeyingMaterial plain_master_key;
-        for (auto& [master_key_id, master_key] : mapMasterKeys)
-        {
+        LOCK(cs_wallet);
+        for (auto& [master_key_id, master_key] : mapMasterKeys) {
             if (!DecryptMasterKey(strOldWalletPassphrase, master_key, plain_master_key)) {
-                return false;
+                continue; // try another master key, matching Unlock()
             }
-            if (Unlock(plain_master_key))
-            {
-                if (!EncryptMasterKey(strNewWalletPassphrase, plain_master_key, master_key)) {
-                    return false;
-                }
-                WalletLogPrintf("Wallet passphrase changed to an nDeriveIterations of %i\n", master_key.nDeriveIterations);
+            if (!Unlock(plain_master_key)) continue;
 
-                WalletBatch(GetDatabase()).WriteMasterKey(master_key_id, master_key);
-                if (fWasLocked)
-                    Lock();
-                return true;
+            result = PassphraseChangeResult::UPDATE_FAILED;
+            CMasterKey updated_master_key{master_key};
+            if (!EncryptMasterKey(strNewWalletPassphrase, plain_master_key, updated_master_key)) {
+                break;
             }
+            if (!WalletBatch(GetDatabase()).WriteMasterKey(master_key_id, updated_master_key)) {
+                break;
+            }
+            master_key = std::move(updated_master_key);
+            WalletLogPrintf("Wallet passphrase changed to an nDeriveIterations of %i\n", master_key.nDeriveIterations);
+            result = PassphraseChangeResult::SUCCESS;
+            break;
         }
     }
 
-    return false;
+    if (result != PassphraseChangeResult::SUCCESS || fWasLocked) Lock();
+    return result;
 }
 
 void CWallet::SetLastBlockProcessedInMem(int block_height, uint256 block_hash)
@@ -879,6 +958,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
     // Only descriptor wallets can be encrypted
     Assert(IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS));
 
+    LOCK(m_relock_mutex);
     if (HasEncryptionKeys())
         return false;
 
@@ -898,7 +978,9 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
     WalletLogPrintf("Encrypting Wallet with an nDeriveIterations of %i\n", master_key.nDeriveIterations);
 
     {
-        LOCK2(m_relock_mutex, cs_wallet);
+        std::lock_guard beekeeper_lock{m_beekeeper_state_mutex};
+        LOCK(cs_wallet);
+        if (HasEncryptionKeys()) return false;
         mapMasterKeys[++nMasterKeyMaxID] = master_key;
         WalletBatch* encrypted_batch = new WalletBatch(GetDatabase());
         if (!encrypted_batch->TxnBegin()) {
@@ -930,20 +1012,19 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
 
         delete encrypted_batch;
         encrypted_batch = nullptr;
-
-        Lock();
-        if (!Unlock(strWalletPassphrase)) {
-            return false;
-        }
-
-        SetupWalletGeneration();
-
-        Lock();
-
-        // Need to completely rewrite the wallet file; if we don't, the database might keep
-        // bits of the unencrypted private key in slack space in the database file.
-        GetDatabase().Rewrite();
     }
+
+    Lock();
+    if (!Unlock(strWalletPassphrase)) return false;
+    {
+        LOCK(cs_wallet);
+        SetupWalletGeneration();
+    }
+    Lock();
+
+    // Need to completely rewrite the wallet file; if we don't, the database might keep
+    // bits of the unencrypted private key in slack space in the database file.
+    GetDatabase().Rewrite();
     NotifyStatusChanged(this);
 
     return true;
@@ -1682,22 +1763,41 @@ void CWallet::updatedBlockTip()
 void CWallet::SetBeeKeeperWakeCallback(std::function<void(const BeeKeeperAttempt&)> callback)
 {
     std::function<void(const BeeKeeperAttempt&)> previous;
-    bool installed{false};
+    bool should_wake{false};
     {
         LOCK(cs_wallet);
-        installed = !m_beekeeper_wake_callback && static_cast<bool>(callback);
+        should_wake = static_cast<bool>(callback);
         previous = std::move(m_beekeeper_wake_callback);
         m_beekeeper_wake_callback = std::move(callback);
     }
-    if (installed && IsBeeKeeperEnabled()) {
-        // Wallet chain notifications may arrive before the node continuation is
-        // attached. Re-open the current-tip wake when its first callback lands.
+    if (should_wake && IsBeeKeeperEnabled()) {
+        // Wallet notifications may have advanced the tip while no continuation
+        // was installed, or an existing queue owner may have been replaced.
+        // Re-open the current-tip wake for the active callback in either case.
         {
             std::lock_guard lock{m_beekeeper_state_mutex};
             m_beekeeper_wake_state.Reset();
         }
         WakeBeeKeeperForTip();
     }
+}
+
+bool CWallet::SetBeeKeeperWakeCallbackIfUnset(std::function<void(const BeeKeeperAttempt&)> callback)
+{
+    if (!callback) return false;
+    {
+        LOCK(cs_wallet);
+        if (m_beekeeper_wake_callback) return false;
+        m_beekeeper_wake_callback = std::move(callback);
+    }
+    if (IsBeeKeeperEnabled()) {
+        {
+            std::lock_guard lock{m_beekeeper_state_mutex};
+            m_beekeeper_wake_state.Reset();
+        }
+        WakeBeeKeeperForTip();
+    }
+    return true;
 }
 
 void CWallet::SetBeeKeeperEnabled(bool enabled)
@@ -1933,7 +2033,9 @@ bool CWallet::IsMine(const CScript& script) const
     // Search the cache so that IsMine is called only on the relevant SPKMs instead of on everything in m_spk_managers
     CScript creation;
     const CScript* cache_script = nullptr;
-    if (maza::IsBctHoneyEnvelope(script)) {
+    const auto& hive{Params().GetConsensus().maza.hive_gate};
+    const CScript bct_creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+    if (maza::IsBctHoneyEnvelope(script, bct_creation)) {
         creation = CScript{script.begin(), script.begin() + 25};
         cache_script = &creation;
     }
@@ -1984,6 +2086,17 @@ bool CWallet::IsMine(const COutPoint& outpoint) const
         return false;
     }
     return IsMine(wtx->GetTx()->vout[outpoint.n]);
+}
+
+bool CWallet::IsSpendable(const COutPoint& outpoint) const
+{
+    AssertLockHeld(cs_wallet);
+    const auto* wtx{GetWalletTx(outpoint.hash)};
+    if (!wtx || outpoint.n >= wtx->GetTx()->vout.size()) return false;
+    const CScript& script{wtx->GetTx()->vout[outpoint.n].scriptPubKey};
+    return std::any_of(m_spk_managers.begin(), m_spk_managers.end(), [&](const auto& entry) {
+        return entry.second->IsSpendable(script);
+    });
 }
 
 bool CWallet::IsFromMe(const CTransaction& tx) const
@@ -3776,23 +3889,27 @@ bool CWallet::IsLocked() const
 
 bool CWallet::Lock()
 {
-    if (!HasEncryptionKeys())
-        return false;
-
+    AssertLockNotHeld(cs_wallet);
     {
-        LOCK2(m_relock_mutex, cs_wallet);
-        if (!vMasterKey.empty()) {
-            memory_cleanse(vMasterKey.data(), vMasterKey.size() * sizeof(decltype(vMasterKey)::value_type));
-            vMasterKey.clear();
+        LOCK(m_relock_mutex);
+        if (!HasEncryptionKeys()) return false;
+
+        // Wait for an admitted Hive block-processing attempt before wiping wallet
+        // keys. ProcessHiveBlock holds this guard through proof signing and node
+        // submission, so Lock must not leave that attempt racing a cleared key.
+        {
+            std::lock_guard beekeeper_lock{m_beekeeper_state_mutex};
+            LOCK(cs_wallet);
+            if (!vMasterKey.empty()) {
+                memory_cleanse(vMasterKey.data(), vMasterKey.size() * sizeof(decltype(vMasterKey)::value_type));
+                vMasterKey.clear();
+            }
+
+            // Locking can suspend a same-tip BeeKeeper attempt. Re-arm its single
+            // lifecycle retry so the next successful unlock can wake it even when no
+            // new block arrives in between.
+            m_beekeeper_wake_state.Reset();
         }
-    }
-
-    // Locking can suspend a same-tip BeeKeeper attempt. Re-arm its single
-    // lifecycle retry so the next successful unlock can wake it even when no
-    // new block arrives in between.
-    {
-        std::lock_guard lock{m_beekeeper_state_mutex};
-        m_beekeeper_wake_state.Reset();
     }
 
     NotifyStatusChanged(this);
@@ -3865,7 +3982,9 @@ std::set<ScriptPubKeyMan*> CWallet::GetScriptPubKeyMans(const CScript& script) c
     // Search the cache for relevant SPKMs instead of iterating m_spk_managers
     CScript creation;
     const CScript* cache_script = nullptr;
-    if (maza::IsBctHoneyEnvelope(script)) {
+    const auto& hive{Params().GetConsensus().maza.hive_gate};
+    const CScript bct_creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+    if (maza::IsBctHoneyEnvelope(script, bct_creation)) {
         creation = CScript{script.begin(), script.begin() + 25};
         cache_script = &creation;
     }
@@ -3903,7 +4022,9 @@ std::unique_ptr<SigningProvider> CWallet::GetSolvingProvider(const CScript& scri
     // Search the cache for relevant SPKMs instead of iterating m_spk_managers
     CScript creation;
     const CScript* cache_script = nullptr;
-    if (maza::IsBctHoneyEnvelope(script)) {
+    const auto& hive{Params().GetConsensus().maza.hive_gate};
+    const CScript bct_creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+    if (maza::IsBctHoneyEnvelope(script, bct_creation)) {
         creation = CScript{script.begin(), script.begin() + 25};
         cache_script = &creation;
     }

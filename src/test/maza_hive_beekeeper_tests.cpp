@@ -20,6 +20,14 @@ int main()
         failures += !ok;
     };
 
+    check("legacy Hive check delay clamps negative and zero values to one millisecond",
+          node::NormalizeHiveCheckDelay(std::chrono::milliseconds{-5}) ==
+                  std::chrono::milliseconds{1} &&
+              node::NormalizeHiveCheckDelay(std::chrono::milliseconds{0}) ==
+                  std::chrono::milliseconds{1} &&
+              node::NormalizeHiveCheckDelay(std::chrono::milliseconds{25}) ==
+                  std::chrono::milliseconds{25});
+
     maza::BeeKeeperWakeState state;
     const uint256 tip_a{uint8_t{1}};
     const uint256 tip_b{uint8_t{2}};
@@ -241,6 +249,65 @@ int main()
               !maza::BeeKeeperWakeState::IsBctWithinLifetime(200, 160, 40, -1));
     check("retry identity remains independent of preceding block bits",
           maza::BeeKeeperWakeState::RetryBelongsToTip(tip_b, 104, tip_b, 104));
+
+    std::mutex retry_mutex;
+    std::condition_variable retry_ready;
+    unsigned int retry_calls{0};
+    maza::BeeKeeperWakeState retry_state;
+    retry_state.ShouldAttempt(tip_b, 104);
+    const auto retry_queue_ref{std::make_shared<
+        std::weak_ptr<node::LatestTipWakeQueue<int>>>()};
+    auto retry_queue{std::make_shared<node::LatestTipWakeQueue<int>>(
+        [&](const int& attempt, const auto&, bool early_out) {
+            unsigned int call;
+            {
+                std::lock_guard lock{retry_mutex};
+                call = ++retry_calls;
+            }
+            if (call == 1 && retry_state.RetryIfActive(tip_b, 104, tip_b, 104)) {
+                if (const auto queue{retry_queue_ref->lock()}) {
+                    queue->Enqueue(attempt, std::chrono::milliseconds{1}, early_out);
+                }
+            }
+            retry_ready.notify_all();
+        })};
+    *retry_queue_ref = retry_queue;
+    retry_queue->Enqueue(7, std::chrono::milliseconds{1}, true);
+    {
+        std::unique_lock lock{retry_mutex};
+        retry_ready.wait_for(lock, std::chrono::seconds{2}, [&] {
+            return retry_calls == 2;
+        });
+    }
+    check("active same-tip internal failure re-enqueues exactly one retry",
+          retry_calls == 2 &&
+              !retry_state.RetryIfActive(tip_b, 104, tip_b, 104));
+    retry_queue.reset();
+
+    unsigned int stale_retry_calls{0};
+    maza::BeeKeeperWakeState stale_retry_state;
+    stale_retry_state.ShouldAttempt(tip_b, 104);
+    node::LatestTipWakeQueue<int> stale_retry_queue{[&](const int& attempt, const auto&, bool early_out) {
+        {
+            std::lock_guard lock{retry_mutex};
+            ++stale_retry_calls;
+        }
+        if (stale_retry_state.RetryIfActive(tip_b, 104, tip_a, 105)) {
+            check("changed tip does not arm retry", false);
+            (void)attempt;
+            (void)early_out;
+        }
+        retry_ready.notify_all();
+    }};
+    stale_retry_queue.Enqueue(8, std::chrono::milliseconds{1}, true);
+    {
+        std::unique_lock lock{retry_mutex};
+        retry_ready.wait_for(lock, std::chrono::seconds{2}, [&] {
+            return stale_retry_calls == 1;
+        });
+    }
+    check("changed tip does not re-enqueue failed attempt",
+          stale_retry_calls == 1);
 
     std::mutex delayed_mutex;
     std::condition_variable delayed_ready;

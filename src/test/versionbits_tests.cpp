@@ -204,6 +204,15 @@ BOOST_AUTO_TEST_CASE(maza_testnet_minotaurx_activation_follows_parent_branch)
     BOOST_CHECK(!inactive_branch);
     BOOST_CHECK(active_state.active_for_child);
     BOOST_CHECK(!inactive_state.active_for_child);
+    // The final lock-in block remains inactive itself, but legacy
+    // GetNetworkHiveInfo passes that BCT block as pindexPrev and therefore
+    // checks activation for its next child.
+    const auto before_first_active_child{MazaMinotaurXStateAfter(
+        active_lockin.back().pprev, consensus, cache)};
+    BOOST_CHECK(!before_first_active_child.active_for_child);
+    BOOST_CHECK(active_state.active_for_child);
+    BOOST_REQUIRE(active_state.first_active_parent_height);
+    BOOST_CHECK_EQUAL(*active_state.first_active_parent_height, active_lockin.back().nHeight);
     constexpr int64_t adjusted_time{1'700'000'000};
     constexpr int64_t candidate_time{adjusted_time + 1351};
     // Feed the real branch-derived MinotaurX result into the production

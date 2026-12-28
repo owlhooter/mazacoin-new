@@ -28,6 +28,7 @@
 #include <consensus/merkle.h>
 #include <consensus/validation.h>
 #include <interfaces/chain.h>
+#include <interfaces/handler.h>
 #include <key_io.h>
 #include <logging.h>
 #include <node/blockstorage.h>
@@ -73,13 +74,16 @@ void InstallBeeKeeperWakeCallbacks(wallet::WalletContext& context)
     // node-owned continuation before the internal wallet processing call.
     if (node::NodeContext* node_context{context.chain->context()};
         node_context && node_context->chainman && node_context->mempool) {
-        const auto wallets{wallet::GetWallets(context)};
-        LogInfo("Maza BeeKeeper installing wake callbacks wallets=%d\n", wallets.size());
-        for (const auto& wallet : wallets) {
+        if (context.beekeeper_wallet_added_handler) return;
+        LogInfo("Maza BeeKeeper registering wallet-added wake callback\n");
+        auto wallet_added_handler{wallet::HandleWalletAdded(
+            context, [node_context](const std::shared_ptr<wallet::CWallet>& wallet) {
             const auto wake_state{std::make_shared<maza::BeeKeeperWakeState>()};
             const auto wake_mutex{std::make_shared<std::mutex>()};
+            using WakeQueue = node::LatestTipWakeQueue<wallet::CWallet::BeeKeeperAttempt>;
+            const auto wake_queue_ref{std::make_shared<std::weak_ptr<WakeQueue>>()};
             const std::weak_ptr<wallet::CWallet> weak_wallet{wallet};
-            auto process_attempt{[weak_wallet, node_context, wake_state, wake_mutex](
+            auto process_attempt{[weak_wallet, node_context, wake_state, wake_mutex, wake_queue_ref](
                 const wallet::CWallet::BeeKeeperAttempt& attempt,
                 const node::LatestTipWakeQueue<wallet::CWallet::BeeKeeperAttempt>::CancelFlag& cancellation,
                 bool early_out) {
@@ -264,10 +268,24 @@ void InstallBeeKeeperWakeCallbacks(wallet::WalletContext& context)
                                 }
                             }
                             if (retry_tip_height >= 0) {
-                                std::lock_guard lock{*wake_mutex};
-                                wake_state->RetryIfActive(
-                                    tip_hash, tip_height,
-                                    retry_tip_hash, retry_tip_height);
+                                bool retry_armed{false};
+                                {
+                                    std::lock_guard lock{*wake_mutex};
+                                    retry_armed = wake_state->RetryIfActive(
+                                        tip_hash, tip_height,
+                                        retry_tip_hash, retry_tip_height);
+                                }
+                                if (retry_armed) {
+                                    if (const auto queue{wake_queue_ref->lock()}) {
+                                        const int64_t delay_ms{node_context->args ?
+                                            node_context->args->GetIntArg("-hivecheckdelay", 1) : 1};
+                                        const bool retry_early_out{node_context->args ?
+                                            node_context->args->GetBoolArg("-hiveearlyout", true) : true};
+                                        queue->Enqueue(attempt,
+                                            node::NormalizeHiveCheckDelay(std::chrono::milliseconds{delay_ms}),
+                                            retry_early_out);
+                                    }
+                                }
                             }
                         }
                     } else if (early_abort.load(std::memory_order_relaxed)) {
@@ -296,17 +314,30 @@ void InstallBeeKeeperWakeCallbacks(wallet::WalletContext& context)
                              wallet ? wallet->GetName() : "unloaded");
                 }
             }};
-            const auto wake_queue{std::make_shared<node::LatestTipWakeQueue<wallet::CWallet::BeeKeeperAttempt>>(
+            const auto wake_queue{std::make_shared<WakeQueue>(
                 std::move(safe_process_attempt))};
-            wallet->SetBeeKeeperWakeCallback([node_context, wake_queue](
+            *wake_queue_ref = wake_queue;
+            wallet->SetBeeKeeperWakeCallbackIfUnset([node_context, wake_queue](
                 const wallet::CWallet::BeeKeeperAttempt& attempt) {
                 const int64_t delay_ms{node_context->args ?
                     node_context->args->GetIntArg("-hivecheckdelay", 1) : 1};
                 const bool early_out{node_context->args ?
                     node_context->args->GetBoolArg("-hiveearlyout", true) : true};
-                wake_queue->Enqueue(attempt, std::chrono::milliseconds{delay_ms}, early_out);
+                wake_queue->Enqueue(attempt,
+                                    node::NormalizeHiveCheckDelay(std::chrono::milliseconds{delay_ms}),
+                                    early_out);
             });
-        }
+        })};
+        context.beekeeper_wallet_added_handler = interfaces::MakeCleanupHandler(
+            [&context, registration = std::shared_ptr<interfaces::Handler>{wallet_added_handler.release()}]() mutable {
+                // Stop future wallet callbacks first, then clear callbacks
+                // already installed. Clearing outside cs_wallet drains queued
+                // work before the captured node context is torn down.
+                registration.reset();
+                for (const auto& loaded_wallet : wallet::GetWallets(context)) {
+                    loaded_wallet->SetBeeKeeperWakeCallback({});
+                }
+            });
     }
 }
 } // namespace node

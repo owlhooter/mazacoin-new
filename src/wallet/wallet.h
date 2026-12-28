@@ -113,6 +113,7 @@ std::shared_ptr<CWallet> LoadWallet(WalletContext& context, const std::string& n
 std::shared_ptr<CWallet> CreateWallet(WalletContext& context, const std::string& name, std::optional<bool> load_on_start, DatabaseOptions& options, DatabaseStatus& status, bilingual_str& error, std::vector<bilingual_str>& warnings);
 std::shared_ptr<CWallet> RestoreWallet(WalletContext& context, const fs::path& backup_file, const std::string& wallet_name, std::optional<bool> load_on_start, DatabaseStatus& status, bilingual_str& error, std::vector<bilingual_str>& warnings, bool load_after_restore = true, bool allow_unnamed = false);
 std::unique_ptr<interfaces::Handler> HandleLoadWallet(WalletContext& context, LoadWalletFn load_wallet);
+std::unique_ptr<interfaces::Handler> HandleWalletAdded(WalletContext& context, std::function<void(const std::shared_ptr<CWallet>& wallet)> wallet_added);
 void NotifyWalletLoaded(WalletContext& context, const std::shared_ptr<CWallet>& wallet);
 std::unique_ptr<WalletDatabase> MakeWalletDatabase(const std::string& name, const DatabaseOptions& options, DatabaseStatus& status, bilingual_str& error);
 
@@ -504,6 +505,7 @@ public:
 
     /** Install the node-owned continuation for a ready BeeKeeper wake. */
     void SetBeeKeeperWakeCallback(std::function<void(const BeeKeeperAttempt&)> callback);
+    bool SetBeeKeeperWakeCallbackIfUnset(std::function<void(const BeeKeeperAttempt&)> callback);
 
     /**
      * Main wallet lock.
@@ -665,9 +667,16 @@ public:
     Mutex m_unlock_mutex;
     // Used to prevent deleting the passphrase from memory when it is still in use.
     RecursiveMutex m_relock_mutex;
+    // Distinguishes scheduled relock requests that share the same timestamp.
+    uint64_t m_relock_generation GUARDED_BY(m_relock_mutex){0};
 
+    enum class PassphraseChangeResult {
+        SUCCESS,
+        INCORRECT_PASSPHRASE,
+        UPDATE_FAILED,
+    };
     bool Unlock(const SecureString& strWalletPassphrase);
-    bool ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase, const SecureString& strNewWalletPassphrase);
+    PassphraseChangeResult ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase, const SecureString& strNewWalletPassphrase);
     bool EncryptWallet(const SecureString& strWalletPassphrase);
 
     unsigned int ComputeTimeSmart(const CWalletTx& wtx, bool rescanning_old_block) const;
@@ -892,6 +901,7 @@ public:
     bool IsMine(const CTxOut& txout) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     bool IsMine(const CTransaction& tx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     bool IsMine(const COutPoint& outpoint) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool IsSpendable(const COutPoint& outpoint) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     /** should probably be renamed to IsRelevantToMe */
     bool IsFromMe(const CTransaction& tx) const;
     CAmount GetDebit(const CTransaction& tx) const;

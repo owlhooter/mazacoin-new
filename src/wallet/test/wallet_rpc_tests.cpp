@@ -43,6 +43,12 @@ BOOST_AUTO_TEST_CASE(ensure_unique_wallet_name)
 
 BOOST_AUTO_TEST_CASE(balance_change_checked_add_is_failure_atomic)
 {
+    const CAmount max_money{Params().GetConsensus().max_money};
+    CAmount cumulative{0};
+    BOOST_CHECK(wallet::AddBalanceChange(cumulative, max_money));
+    BOOST_CHECK(wallet::AddBalanceChange(cumulative, max_money));
+    BOOST_CHECK_EQUAL(cumulative, 2 * max_money);
+
     CAmount positive{std::numeric_limits<CAmount>::max() - 1};
     BOOST_CHECK(wallet::AddBalanceChange(positive, 1));
     BOOST_CHECK_EQUAL(positive, std::numeric_limits<CAmount>::max());
@@ -164,6 +170,38 @@ BOOST_AUTO_TEST_CASE(createbees_cost_preserves_high_maza_money_range)
     BOOST_CHECK_EQUAL(outputs->Total(), *gross);
     BOOST_CHECK_GT(outputs->bct + outputs->contribution, MAX_MONEY);
     BOOST_CHECK(HiveBctRequiredFunding(*gross, COIN));
+}
+
+BOOST_AUTO_TEST_CASE(createbees_cost_uses_parent_height_at_subsidy_boundary)
+{
+    Consensus::Params::Maza::HiveGate hive;
+    hive.bee_min_difficulty = true;
+    hive.bee_halving_interval = 1;
+    hive.bee_cost_factor = 2500;
+    hive.bee_min_cost = 1;
+
+    constexpr int inclusion_height{11};
+    const auto cost_height{LegacyHiveBctCostHeight(inclusion_height)};
+    BOOST_REQUIRE(cost_height);
+    BOOST_CHECK_EQUAL(*cost_height, inclusion_height - 1);
+    const auto legacy_cost{CalculateHiveBctCost(hive, *cost_height, 1, false)};
+    const auto inclusion_height_cost{CalculateHiveBctCost(hive, inclusion_height, 1, false)};
+    BOOST_REQUIRE(legacy_cost);
+    BOOST_REQUIRE(inclusion_height_cost);
+    BOOST_CHECK_NE(*legacy_cost, *inclusion_height_cost);
+    BOOST_CHECK(!LegacyHiveBctCostHeight(0));
+}
+
+BOOST_AUTO_TEST_CASE(network_hive_minotaurx_state_is_after_bct_block)
+{
+    const auto genesis_query_height{LegacyHiveNetworkMinotaurXStateHeight(0)};
+    BOOST_REQUIRE(genesis_query_height);
+    BOOST_CHECK_EQUAL(*genesis_query_height, 1);
+    const auto query_height{LegacyHiveNetworkMinotaurXStateHeight(1234)};
+    BOOST_REQUIRE(query_height);
+    BOOST_CHECK_EQUAL(*query_height, 1235);
+    BOOST_CHECK(!LegacyHiveNetworkMinotaurXStateHeight(-1));
+    BOOST_CHECK(!LegacyHiveNetworkMinotaurXStateHeight(std::numeric_limits<int>::max()));
 }
 
 BOOST_AUTO_TEST_CASE(network_hive_honey_pot_preserves_full_amount_range)
@@ -521,12 +559,19 @@ BOOST_AUTO_TEST_CASE(getbctinfo_infers_exact_hive_bee_count)
     BOOST_CHECK(wallet::InferHiveBeeCount(42'000'042, 42, bee_count));
     BOOST_CHECK_EQUAL(bee_count, 1'000'001);
 
-    BOOST_CHECK(!wallet::InferHiveBeeCount(421, 42, bee_count));
-    BOOST_CHECK_EQUAL(bee_count, 1'000'001);
+    // Legacy 0.16.4 reports the integer quotient for an existing BCT rather
+    // than requiring its gross amount to be an exact multiple of bee cost.
+    BOOST_CHECK(wallet::InferHiveBeeCount(421, 42, bee_count));
+    BOOST_CHECK_EQUAL(bee_count, 10);
     BOOST_CHECK(!wallet::InferHiveBeeCount(0, 42, bee_count));
     BOOST_CHECK(!wallet::InferHiveBeeCount(42, 0, bee_count));
     BOOST_CHECK(!wallet::InferHiveBeeCount(CAmount{std::numeric_limits<int>::max()} + 1, 1, bee_count));
-    BOOST_CHECK_EQUAL(bee_count, 1'000'001);
+    const CAmount max_money{Params().GetConsensus().max_money};
+    BOOST_CHECK(!wallet::InferHiveBeeCount(max_money + 1, 1, bee_count));
+    BOOST_CHECK(!wallet::InferHiveBeeCount(max_money, max_money + 1, bee_count));
+    BOOST_CHECK_EQUAL(bee_count, 10);
+    BOOST_CHECK(wallet::InferHiveBeeCount(max_money, max_money, bee_count));
+    BOOST_CHECK_EQUAL(bee_count, 1);
 }
 
 BOOST_AUTO_TEST_CASE(sendall_fee_boundary_uses_active_money_range)

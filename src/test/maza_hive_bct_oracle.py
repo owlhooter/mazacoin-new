@@ -851,9 +851,12 @@ def run_legacy_honey_payout_value_oracle(repo):
     port_validation = (SRC / 'validation.cpp').read_text()
     lookup_header = (SRC / 'consensus/maza_hive_bct_lookup.h').read_text()
     live_gate = port_validation[port_validation.index('static bool CheckLiveHiveGate'):]
-    pruned_check = live_gate.find('chainman.m_blockman.IsBlockPruned(*p)')
-    pruned_status = live_gate.find('result.status = maza::DiskStatus::PRUNED', pruned_check)
-    disk_read = live_gate.find('chainman.m_blockman.ReadBlock(disk_block, *p)', pruned_status)
+    block_reader_start = port_validation.index('maza::DiskBlock ReadLiveHiveBctBlock(')
+    block_reader_end = port_validation.index('static bool CheckLiveHiveGate', block_reader_start)
+    block_reader = port_validation[block_reader_start:block_reader_end]
+    pruned_check = block_reader.find('blockman.IsBlockPruned(index)')
+    pruned_status = block_reader.find('result.status = maza::DiskStatus::PRUNED', pruned_check)
+    disk_read = block_reader.find('blockman.ReadBlock(disk_block, index)', pruned_status)
     if min(pruned_check, pruned_status, disk_read) < 0:
         raise ValueError('live Hive gate must classify pruned history before attempting block I/O')
     if 'read_active(request.txid, BCT_OUTPUT_INDEX)' not in lookup_header:

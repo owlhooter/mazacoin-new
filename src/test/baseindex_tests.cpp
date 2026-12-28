@@ -130,7 +130,10 @@ BOOST_FIXTURE_TEST_CASE(index_unclean_shutdown, TestChain100Setup)
             std::shared_ptr<const CBlock> new_block;
             CBlockIndex* new_block_index = nullptr;
             {
-                const CScript script_pub_key{CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG};
+                // ConnectBlock updates the shared block index. Use a distinct
+                // coinbase script per index so each iteration connects a new
+                // candidate instead of replaying the prior iteration's block.
+                const CScript script_pub_key{CScript() << OP_RETURN << ToByteVector(index_name)};
                 const CBlock block = this->CreateBlock({}, script_pub_key);
 
                 new_block = std::make_shared<CBlock>(block);
@@ -140,7 +143,7 @@ BOOST_FIXTURE_TEST_CASE(index_unclean_shutdown, TestChain100Setup)
                 BOOST_CHECK(CheckBlock(block, state, params.GetConsensus()));
                 BOOST_CHECK(m_node.chainman->AcceptBlock(new_block, state, &new_block_index, true, nullptr, nullptr, true));
                 CCoinsViewCache view(&chainstate.CoinsTip());
-                BOOST_CHECK(chainstate.ConnectBlock(block, state, new_block_index, view));
+                BOOST_CHECK_MESSAGE(chainstate.ConnectBlock(block, state, new_block_index, view), state.ToString());
             }
             // Send block connected notification, then stop the index without
             // sending a chainstate flushed notification. Prior to #24138, this

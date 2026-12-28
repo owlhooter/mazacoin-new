@@ -40,8 +40,10 @@ RPCMethod walletpassphrase()
 
     int64_t nSleepTime;
     int64_t relock_time;
+    uint64_t relock_generation;
     // Prevent concurrent calls to walletpassphrase with the same wallet.
     LOCK(pwallet->m_unlock_mutex);
+    LOCK(pwallet->m_relock_mutex);
     {
         LOCK(pwallet->cs_wallet);
 
@@ -88,6 +90,7 @@ RPCMethod walletpassphrase()
 
         pwallet->nRelockTime = GetTime() + nSleepTime;
         relock_time = pwallet->nRelockTime;
+        relock_generation = ++pwallet->m_relock_generation;
     }
 
     // Get wallet scheduler to queue up the relock callback in the future.
@@ -99,13 +102,20 @@ RPCMethod walletpassphrase()
     // wallet before the following callback is called. If a valid shared pointer
     // is acquired in the callback then the wallet is still loaded.
     std::weak_ptr<CWallet> weak_wallet = wallet;
-    context.scheduler->scheduleFromNow([weak_wallet, relock_time] {
+    context.scheduler->scheduleFromNow([weak_wallet, relock_time, relock_generation] {
         if (auto shared_wallet = weak_wallet.lock()) {
-            LOCK2(shared_wallet->m_relock_mutex, shared_wallet->cs_wallet);
-            // Skip if this is not the most recent relock callback.
-            if (shared_wallet->nRelockTime != relock_time) return;
+            LOCK(shared_wallet->m_relock_mutex);
+            {
+                LOCK(shared_wallet->cs_wallet);
+                // Skip if this is not the most recent relock callback.
+                if (shared_wallet->nRelockTime != relock_time ||
+                    shared_wallet->m_relock_generation != relock_generation) return;
+            }
             shared_wallet->Lock();
-            shared_wallet->nRelockTime = 0;
+            {
+                LOCK(shared_wallet->cs_wallet);
+                shared_wallet->nRelockTime = 0;
+            }
         }
     }, std::chrono::seconds(nSleepTime));
 
@@ -142,8 +152,6 @@ RPCMethod walletpassphrasechange()
         throw JSONRPCError(RPC_WALLET_ERROR, "Error: the wallet is currently being used to rescan the blockchain for related transactions. Please call `abortrescan` before changing the passphrase.");
     }
 
-    LOCK2(pwallet->m_relock_mutex, pwallet->cs_wallet);
-
     SecureString strOldWalletPass;
     strOldWalletPass.reserve(100);
     strOldWalletPass = std::string_view{request.params[0].get_str()};
@@ -156,7 +164,11 @@ RPCMethod walletpassphrasechange()
         throw JSONRPCError(RPC_INVALID_PARAMETER, "passphrase cannot be empty");
     }
 
-    if (!pwallet->ChangeWalletPassphrase(strOldWalletPass, strNewWalletPass)) {
+    const auto change_result{pwallet->ChangeWalletPassphrase(strOldWalletPass, strNewWalletPass)};
+    if (change_result != CWallet::PassphraseChangeResult::SUCCESS) {
+        if (change_result == CWallet::PassphraseChangeResult::UPDATE_FAILED) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Error: Unable to update the wallet passphrase.");
+        }
         // Check if the old passphrase had a null character (see #27067 for details)
         if (strOldWalletPass.find('\0') == std::string::npos) {
             throw JSONRPCError(RPC_WALLET_PASSPHRASE_INCORRECT, "Error: The wallet passphrase entered was incorrect.");
@@ -207,10 +219,13 @@ RPCMethod walletlock()
         throw JSONRPCError(RPC_WALLET_ERROR, "Error: the wallet is currently being used to rescan the blockchain for related transactions. Please call `abortrescan` before locking the wallet.");
     }
 
-    LOCK2(pwallet->m_relock_mutex, pwallet->cs_wallet);
-
+    LOCK(pwallet->m_relock_mutex);
+    ++pwallet->m_relock_generation;
     pwallet->Lock();
-    pwallet->nRelockTime = 0;
+    {
+        LOCK(pwallet->cs_wallet);
+        pwallet->nRelockTime = 0;
+    }
 
     return UniValue::VNULL;
 },

@@ -19,6 +19,12 @@
 
 namespace node {
 
+/** Preserve the legacy BeeKeeper's one millisecond minimum poll interval. */
+inline std::chrono::milliseconds NormalizeHiveCheckDelay(std::chrono::milliseconds delay)
+{
+    return std::max(delay, std::chrono::milliseconds{1});
+}
+
 /**
  * Serialize Hive wake jobs on a dedicated worker. The newest pending tip
  * replaces older pending tips and restarts the configured delay. A running job

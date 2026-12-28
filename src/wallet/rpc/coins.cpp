@@ -5,6 +5,7 @@
 #include <core_io.h>
 #include <hash.h>
 #include <key_io.h>
+#include <consensus/maza_amount.h>
 #include <rpc/util.h>
 #include <script/script.h>
 #include <util/moneystr.h>
@@ -220,7 +221,40 @@ RPCMethod getbalance()
 
     const auto bal = GetBalanceForRPC(*pwallet, min_depth, avoid_reuse, /*include_nonmempool=*/false);
 
-    return ValueFromAmount(bal.m_mine_trusted);
+    CAmount result{bal.m_mine_trusted};
+    if (!maza::MazaMoneyRange(result)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Wallet balance exceeds the active Maza money range");
+    }
+    return ValueFromAmount(result);
+},
+    };
+}
+
+RPCMethod getunconfirmedbalance()
+{
+    return RPCMethod{
+        "getunconfirmedbalance",
+        "Returns the wallet's total unconfirmed spendable balance.\n",
+        {},
+        RPCResult{
+            RPCResult::Type::STR_AMOUNT, "amount", "The total unconfirmed amount in " + CURRENCY_UNIT + "."
+        },
+        RPCExamples{
+            HelpExampleCli("getunconfirmedbalance", "") +
+            HelpExampleRpc("getunconfirmedbalance", "")},
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
+{
+    const std::shared_ptr<const CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    if (!pwallet) return UniValue::VNULL;
+
+    pwallet->BlockUntilSyncedToCurrentChain();
+    LOCK(pwallet->cs_wallet);
+    const CAmount result{GetBalanceForRPC(*pwallet, /*min_depth=*/0, /*avoid_reuse=*/false,
+                                         /*include_nonmempool=*/false).m_mine_untrusted_pending};
+    if (!maza::MazaMoneyRange(result)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Unconfirmed wallet balance exceeds the active Maza money range");
+    }
+    return ValueFromAmount(result);
 },
     };
 }
@@ -448,6 +482,14 @@ RPCMethod getbalances()
     LOCK(wallet.cs_wallet);
 
     const auto bal = GetBalanceForRPC(wallet, /*min_depth=*/0, /*avoid_reuse=*/true, /*include_nonmempool=*/true);
+
+    if (!maza::MazaMoneyRange(bal.m_mine_trusted) ||
+        !maza::MazaMoneyRange(bal.m_mine_untrusted_pending) ||
+        !maza::MazaMoneyRange(bal.m_mine_immature) ||
+        !maza::MazaMoneyRange(bal.m_mine_nonmempool) ||
+        !maza::MazaMoneyRange(bal.m_mine_used)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Wallet balance component exceeds the active Maza money range");
+    }
 
     UniValue balances{UniValue::VOBJ};
     {

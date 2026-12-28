@@ -47,14 +47,36 @@ int main()
         DecodeHiveProofScript(*encoded, /*candidate_height=*/900000, HiveProofNetwork::TESTNET)->bct_txid_text == id);
     const std::string zero_prefixed_id{"0" + std::string(63, '1')};
     const auto zero_prefixed_hash{uint256::FromHex(zero_prefixed_id)};
-    check("legacy pre-fork SetHex keeps leading-space encoding of a zero-prefixed txid",
-          zero_prefixed_hash && ParseHiveBctTxid(" " + zero_prefixed_id.substr(1),
-              4519999, MAINNET) == zero_prefixed_hash);
+    const std::string leading_space_alias{" " + zero_prefixed_id.substr(1)};
+    check("legacy pre-fork SetHex leading-space alias parses but fails wallet exact-text match",
+          zero_prefixed_hash && ParseHiveBctTxid(leading_space_alias, 4519999, MAINNET) == zero_prefixed_hash &&
+          leading_space_alias != zero_prefixed_hash->GetHex());
+    auto leading_space_script{script};
+    for (std::size_t i{0}; i < leading_space_alias.size(); ++i) {
+        leading_space_script[14 + i] = static_cast<unsigned char>(leading_space_alias[i]);
+    }
+    const auto decoded_leading_space{DecodeHiveProofScript(leading_space_script, 4519999, MAINNET)};
+    check("pre-fork decoder preserves leading-space SetHex alias without wallet attribution",
+          decoded_leading_space && decoded_leading_space->bct_txid_text == leading_space_alias &&
+          decoded_leading_space->bct_txid_text != zero_prefixed_hash->GetHex());
+    check("leading-space SetHex alias rejected at canonicalization fork",
+          !DecodeHiveProofScript(leading_space_script, 4520000, MAINNET));
     const std::string two_zero_prefixed_id{"00" + std::string(62, '1')};
     const auto two_zero_prefixed_hash{uint256::FromHex(two_zero_prefixed_id)};
-    check("legacy pre-fork SetHex keeps 0x-prefixed txid encoding",
-          two_zero_prefixed_hash && ParseHiveBctTxid("0x" + two_zero_prefixed_id.substr(2),
-              4519999, MAINNET) == two_zero_prefixed_hash);
+    const std::string hex_prefix_alias{"0x" + two_zero_prefixed_id.substr(2)};
+    check("legacy pre-fork SetHex 0x alias parses but fails wallet exact-text match",
+          two_zero_prefixed_hash && ParseHiveBctTxid(hex_prefix_alias, 4519999, MAINNET) == two_zero_prefixed_hash &&
+          hex_prefix_alias != two_zero_prefixed_hash->GetHex());
+    auto hex_prefix_script{script};
+    for (std::size_t i{0}; i < hex_prefix_alias.size(); ++i) {
+        hex_prefix_script[14 + i] = static_cast<unsigned char>(hex_prefix_alias[i]);
+    }
+    const auto decoded_hex_prefix{DecodeHiveProofScript(hex_prefix_script, 4519999, MAINNET)};
+    check("pre-fork decoder preserves 0x SetHex alias without wallet attribution",
+          decoded_hex_prefix && decoded_hex_prefix->bct_txid_text == hex_prefix_alias &&
+          decoded_hex_prefix->bct_txid_text != two_zero_prefixed_hash->GetHex());
+    check("0x SetHex alias rejected at canonicalization fork",
+          !DecodeHiveProofScript(hex_prefix_script, 4520000, MAINNET));
     check("canonical txid gate rejects legacy alternate encoding",
           !ParseHiveBctTxid(" " + zero_prefixed_id.substr(1), 4520000, MAINNET));
     check("testnet keeps the legacy alias immediately before its fork",
@@ -109,7 +131,18 @@ int main()
             bad[24] = byte;
             auto historical = fields;
             historical.bct_txid_text[10] = byte;
-            if (boundary != 0) check("raw pre-fork ID bytes preserved", DecodeHiveProofScript(bad, boundary - 1, network) == historical);
+            if (boundary != 0) {
+                const auto decoded_pre_fork{DecodeHiveProofScript(bad, boundary - 1, network)};
+                check("raw pre-fork ID bytes preserved", decoded_pre_fork == historical);
+                if (byte == 'A') {
+                    const auto parsed_pre_fork{ParseHiveBctTxid(historical.bct_txid_text, boundary - 1, network)};
+                    const auto canonical_hash{uint256::FromHex(id)};
+                    check("legacy mixed-case proof resolves to canonical BCT hash before fork",
+                          parsed_pre_fork && canonical_hash && *parsed_pre_fork == *canonical_hash);
+                    check("legacy wallet exact string match does not attribute mixed-case proof",
+                          historical.bct_txid_text != id);
+                }
+            }
             check("noncanonical ID rejected at boundary", !DecodeHiveProofScript(bad, boundary, network));
             check("noncanonical ID rejected after boundary", !DecodeHiveProofScript(bad, boundary + 1, network));
         }

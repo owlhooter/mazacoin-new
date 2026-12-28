@@ -15,6 +15,7 @@
 #include <consensus/merkle.h>
 #include <consensus/params.h>
 #include <consensus/validation.h>
+#include <deploymentstatus.h>
 #include <external_signer.h>
 #include <httprpc.h>
 #include <index/blockfilterindex.h>
@@ -574,6 +575,16 @@ public:
     {
         LOCK(::cs_main);
         return Assert(chainman().ActiveChain()[height])->GetBlockHash();
+    }
+    std::optional<bool> mazaMinotaurXEnabledAt(int block_height) override
+    {
+        LOCK(::cs_main);
+        const CChain& active{chainman().ActiveChain()};
+        if (block_height <= 0 || block_height - 1 > active.Height()) return std::nullopt;
+        const CBlockIndex* parent{active[block_height - 1]};
+        if (!parent) return std::nullopt;
+        return MazaMinotaurXStateAfter(parent, chainman().GetConsensus(),
+                                       chainman().m_versionbitscache).active_for_child;
     }
     bool haveBlockOnDisk(int height) override
     {

@@ -68,7 +68,8 @@ bool AddSimulatedTransactionInput(CAmount& total_input_value, CAmount& balance_c
 
 bool InferHiveBeeCount(CAmount gross, CAmount cost_per_bee, int& bee_count)
 {
-    if (gross <= 0 || cost_per_bee <= 0 || gross % cost_per_bee != 0) return false;
+    const CAmount max_money{Params().GetConsensus().max_money};
+    if (gross <= 0 || gross > max_money || cost_per_bee <= 0 || cost_per_bee > max_money) return false;
     const CAmount count{gross / cost_per_bee};
     if (count > std::numeric_limits<int>::max()) return false;
     bee_count = static_cast<int>(count);

@@ -4,6 +4,7 @@
 
 #include <wallet/scriptpubkeyman.h>
 
+#include <chainparams.h>
 #include <coins.h>
 #include <consensus/maza_hive_bct_script.h>
 #include <hash.h>
@@ -47,6 +48,37 @@ enum class IsMineSigVersion
     P2SH = 1,       //!< P2SH redeemScript
     WITNESS_V0 = 2, //!< P2WSH witness script execution
 };
+
+template <typename HaveKey>
+bool DescriptorScriptIsSpendable(const CScript& script, const SigningProvider& provider, HaveKey&& have_key, int depth = 0)
+{
+    if (depth > 4) return false;
+    std::vector<valtype> solutions;
+    TxoutType type{Solver(script, solutions)};
+    switch (type) {
+    case TxoutType::PUBKEY:
+        return have_key(CPubKey{solutions[0]}.GetID());
+    case TxoutType::PUBKEYHASH:
+    case TxoutType::WITNESS_V0_KEYHASH:
+        return have_key(CKeyID{uint160{solutions[0]}});
+    case TxoutType::SCRIPTHASH: {
+        CScript redeem_script;
+        return provider.GetCScript(CScriptID{uint160{solutions[0]}}, redeem_script) &&
+               DescriptorScriptIsSpendable(redeem_script, provider, have_key, depth + 1);
+    }
+    case TxoutType::WITNESS_V0_SCRIPTHASH: {
+        CScript witness_script;
+        return provider.GetCScript(CScriptID{RIPEMD160(solutions[0])}, witness_script) &&
+               DescriptorScriptIsSpendable(witness_script, provider, have_key, depth + 1);
+    }
+    case TxoutType::MULTISIG:
+        return std::all_of(solutions.begin() + 1, solutions.end() - 1, [&](const valtype& pubkey) {
+            return have_key(CPubKey{pubkey}.GetID());
+        });
+    default:
+        return false;
+    }
+}
 
 /**
  * This is an internal representation of isminetype + invalidity.
@@ -92,9 +124,13 @@ IsMineResult LegacyWalletIsMineInnerDONOTUSE(const LegacyDataSPKM& keystore, con
     // legacy P2PKH creation script.  It is intentionally not passed to
     // Solver(): the trailing honey script makes the complete output
     // nonstandard, but the creation key still determines wallet ownership.
-    if (sigversion == IsMineSigVersion::TOP && maza::IsBctHoneyEnvelope(scriptPubKey)) {
-        CScript creation{scriptPubKey.begin(), scriptPubKey.begin() + 25};
-        return LegacyWalletIsMineInnerDONOTUSE(keystore, creation, sigversion, recurse_scripthash);
+    if (sigversion == IsMineSigVersion::TOP) {
+        const auto& hive{Params().GetConsensus().maza.hive_gate};
+        const CScript bct_creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+        if (maza::IsBctHoneyEnvelope(scriptPubKey, bct_creation)) {
+            CScript creation{scriptPubKey.begin(), scriptPubKey.begin() + 25};
+            return LegacyWalletIsMineInnerDONOTUSE(keystore, creation, sigversion, recurse_scripthash);
+        }
     }
 
     std::vector<valtype> vSolutions;
@@ -220,6 +256,11 @@ bool LegacyDataSPKM::IsMine(const CScript& script) const
         return true;
     }
     assert(false);
+}
+
+bool LegacyDataSPKM::IsSpendable(const CScript& script) const
+{
+    return LegacyWalletIsMineInnerDONOTUSE(*this, script, IsMineSigVersion::TOP) == IsMineResult::SPENDABLE;
 }
 
 bool LegacyDataSPKM::CheckDecryptionKey(const CKeyingMaterial& master_key)
@@ -987,7 +1028,9 @@ bool DescriptorScriptPubKeyMan::IsMine(const CScript& script) const
     // BCT outputs are fixed-width nonstandard envelopes.  Ownership is still
     // determined by the leading legacy P2PKH creation script, which is the
     // descriptor-derived script held by this manager.
-    if (maza::IsBctHoneyEnvelope(script)) {
+    const auto& hive{Params().GetConsensus().maza.hive_gate};
+    const CScript bct_creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+    if (maza::IsBctHoneyEnvelope(script, bct_creation)) {
         CScript creation{script.begin(), script.begin() + 25};
         if (m_map_script_pub_keys.contains(creation)) return true;
         std::vector<valtype> creation_solutions;
@@ -1000,6 +1043,59 @@ bool DescriptorScriptPubKeyMan::IsMine(const CScript& script) const
         }
     }
     return false;
+}
+
+bool DescriptorScriptPubKeyMan::IsSpendable(const CScript& script) const
+{
+    LOCK(cs_desc_man);
+    CScript lookup_script{script};
+    const auto& hive{Params().GetConsensus().maza.hive_gate};
+    const CScript bct_creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
+    if (maza::IsBctHoneyEnvelope(script, bct_creation)) {
+        lookup_script.assign(script.begin(), script.begin() + 25);
+    }
+
+    auto it{m_map_script_pub_keys.find(lookup_script)};
+    if (it == m_map_script_pub_keys.end() && maza::IsBctHoneyEnvelope(script, bct_creation)) {
+        std::vector<valtype> creation_solutions;
+        if (Solver(lookup_script, creation_solutions) == TxoutType::PUBKEYHASH && !creation_solutions.empty()) {
+            const uint160 key_hash{creation_solutions.front()};
+            it = std::find_if(m_map_script_pub_keys.begin(), m_map_script_pub_keys.end(), [&](const auto& entry) {
+                std::vector<valtype> solutions;
+                return Solver(entry.first, solutions) == TxoutType::WITNESS_V0_KEYHASH &&
+                       !solutions.empty() && uint160(solutions.front()) == key_hash;
+            });
+        }
+    }
+    if (it == m_map_script_pub_keys.end()) return false;
+
+    const auto provider{GetSigningProvider(it->second, true)};
+    if (!provider) return false;
+    std::set<KeyFingerprint> encrypted_root_fingerprints;
+    if (!m_map_crypted_keys.empty()) {
+        std::set<CPubKey> pubkeys;
+        std::set<CExtPubKey> ext_pubkeys;
+        m_wallet_descriptor.descriptor->GetPubKeys(pubkeys, ext_pubkeys);
+        for (const auto& ext_pubkey : ext_pubkeys) {
+            const CKeyID root_key_id{ext_pubkey.pubkey.GetID()};
+            if (m_map_crypted_keys.contains(root_key_id)) {
+                encrypted_root_fingerprints.insert(root_key_id.fingerprint());
+            }
+        }
+    }
+    return DescriptorScriptIsSpendable(it->first, *provider, [&](const CKeyID& key_id) {
+        if (provider->HaveKey(key_id) || m_map_keys.contains(key_id) ||
+            m_map_crypted_keys.contains(key_id)) {
+            return true;
+        }
+
+        // A locked descriptor wallet keeps its encrypted master key, not each
+        // derived child key. Match the child's origin only to an encrypted
+        // extended key that is an exact root pubkey in this descriptor.
+        KeyOriginInfo origin;
+        if (!provider->GetKeyOrigin(key_id, origin)) return false;
+        return encrypted_root_fingerprints.contains(origin.fingerprint);
+    });
 }
 
 bool DescriptorScriptPubKeyMan::CheckDecryptionKey(const CKeyingMaterial& master_key)

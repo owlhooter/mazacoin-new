@@ -57,6 +57,24 @@ inline CAmount CalculateHiveHoneyPot(int lifespan_blocks, CAmount hive_reward,
 util::Result<CAmount> CalculateHiveBctCost(const Consensus::Params::Maza::HiveGate& hive,
                                           int height, int bee_count, bool contribute);
 
+// Maza 0.16.4 createbees priced at the current tip, while a confirmed BCT's
+// legacy GetBCT height was tip minus confirmations. Both are the parent of the
+// block that includes the BCT; height zero has no representable parent.
+inline std::optional<int> LegacyHiveBctCostHeight(int inclusion_height)
+{
+    if (inclusion_height <= 0) return std::nullopt;
+    return inclusion_height - 1;
+}
+
+// Legacy GetNetworkHiveInfo calls IsMinotaurXEnabled(pindexPrev) with the BCT
+// block index itself. VersionBitsState is for that index's child, so the
+// candidate-height adapter must query one height after the BCT block.
+inline std::optional<int> LegacyHiveNetworkMinotaurXStateHeight(int bct_height)
+{
+    if (bct_height < 0 || bct_height == std::numeric_limits<int>::max()) return std::nullopt;
+    return bct_height + 1;
+}
+
 // The wallet must fund both the consensus outputs and the transaction fee.
 // Keep the addition checked so an overflowing amount cannot wrap into a
 // apparently affordable BCT transaction.

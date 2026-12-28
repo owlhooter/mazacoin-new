@@ -282,6 +282,10 @@ Balance GetBalance(const CWallet& wallet, const int min_depth, bool avoid_reuse,
         std::set<Txid> trusted_parents;
         for (const auto& [outpoint, txo] : wallet.GetTXOs()) {
             const CWalletTx& wtx = txo.GetWalletTx();
+            // Legacy GetBalance/GetUnconfirmedBalance credit spendable outputs
+            // only. Other reporting APIs apply their own watch-only ownership
+            // filters instead of including these outputs in the spendable buckets.
+            if (!wallet.IsSpendable(outpoint)) continue;
 
             const bool is_trusted{CachedTxIsTrusted(wallet, wtx, trusted_parents)};
             const int tx_depth{wallet.GetTxDepthInMainChain(wtx)};

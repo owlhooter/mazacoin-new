@@ -171,6 +171,11 @@ bool WalletBatch::WriteMasterKey(unsigned int nID, const CMasterKey& kMasterKey)
     return WriteIC(std::make_pair(DBKeys::MASTER_KEY, nID), kMasterKey, true);
 }
 
+bool WalletBatch::ReadMasterKey(unsigned int nID, CMasterKey& kMasterKey)
+{
+    return m_batch->Read(std::make_pair(DBKeys::MASTER_KEY, nID), kMasterKey);
+}
+
 bool WalletBatch::EraseMasterKey(unsigned int id)
 {
     return EraseIC(std::make_pair(DBKeys::MASTER_KEY, id));

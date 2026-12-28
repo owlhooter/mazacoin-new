@@ -1081,9 +1081,9 @@ int main()
 
     CMutableTransaction three_output_coinbase{
         *make_coinbase(digest, true, CREATION_HEIGHT, accept_nonce, false)};
-    three_output_coinbase.vout.emplace_back(0, CScript() << OP_RETURN << std::vector<unsigned char>{0x01});
+    three_output_coinbase.vout.emplace_back(COIN / 2, payout);
     result = gated(make_block(MakeTransactionRef(three_output_coinbase), bits, parent));
-    check("legacy three-output Hive coinbase remains accepted",
+    check("legacy third honey output remains accepted after indexed payout",
           result.status == HiveGateStatus::ACCEPT);
 
     CMutableTransaction four_output_coinbase{

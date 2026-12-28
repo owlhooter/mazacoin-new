@@ -86,6 +86,7 @@
 #include <ratio>
 #include <set>
 #include <span>
+#include <stdexcept>
 #include <typeinfo>
 #include <unordered_set>
 #include <utility>
@@ -3048,6 +3049,11 @@ bool PeerManagerImpl::TryLowWorkHeadersSync(Peer& peer, CNode& pfrom, const CBlo
                 // system clock + MAX_FUTURE_BLOCK_TIME.
                 // But if we have no pre-existing chain state we might get here.
                 const auto msg{strprintf("Failure when attempting to initiate headers sync: %s", e.what())};
+                std::cerr << msg << std::endl;
+                LogError("%s", msg);
+                std::abort();
+            } catch (const std::invalid_argument& e) {
+                const auto msg{strprintf("Invalid local headers sync parameters: %s", e.what())};
                 std::cerr << msg << std::endl;
                 LogError("%s", msg);
                 std::abort();

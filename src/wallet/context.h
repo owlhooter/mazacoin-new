@@ -16,12 +16,14 @@ class ArgsManager;
 class CScheduler;
 namespace interfaces {
 class Chain;
+class Handler;
 class Wallet;
 } // namespace interfaces
 
 namespace wallet {
 class CWallet;
 using LoadWalletFn = std::function<void(std::unique_ptr<interfaces::Wallet> wallet)>;
+using WalletAddedFn = std::function<void(const std::shared_ptr<CWallet>& wallet)>;
 
 //! WalletContext struct containing references to state shared between CWallet
 //! instances, like the reference to the chain interface, and the list of opened
@@ -42,6 +44,9 @@ struct WalletContext {
     Mutex wallets_mutex;
     std::vector<std::shared_ptr<CWallet>> wallets GUARDED_BY(wallets_mutex);
     std::list<LoadWalletFn> wallet_load_fns GUARDED_BY(wallets_mutex);
+    std::list<WalletAddedFn> wallet_added_fns GUARDED_BY(wallets_mutex);
+    //! Lifetime for node-owned callbacks installed on wallets in this context.
+    std::unique_ptr<interfaces::Handler> beekeeper_wallet_added_handler;
 
     //! Declare default constructor and destructor that are not inline, so code
     //! instantiating the WalletContext struct doesn't need to #include class

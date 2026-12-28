@@ -8,6 +8,7 @@
 #include <policy/policy.h>
 
 #include <coins.h>
+#include <chainparams.h>
 #include <consensus/amount.h>
 #include <consensus/maza_hive_bct_script.h>
 #include <consensus/consensus.h>
@@ -135,10 +136,12 @@ bool IsStandardTx(const CTransaction& tx, const std::optional<unsigned>& max_dat
         }
     }
 
+    const auto& hive{Params().GetConsensus().maza.hive_gate};
+    const CScript creation{hive.bee_creation_script.begin(), hive.bee_creation_script.end()};
     unsigned int datacarrier_bytes_left = max_datacarrier_bytes.value_or(0);
     TxoutType whichType;
     for (const CTxOut& txout : tx.vout) {
-        if (!::IsStandard(txout.scriptPubKey, whichType) && !maza::IsBctHoneyEnvelope(txout.scriptPubKey)) {
+        if (!::IsStandard(txout.scriptPubKey, whichType) && !maza::IsBctHoneyEnvelope(txout.scriptPubKey, creation)) {
             reason = "scriptpubkey";
             return false;
         }
