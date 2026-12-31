@@ -236,6 +236,18 @@ public:
     static CAmount TotalSubsidy(const CoinStatsIndex& index) { return index.m_total_subsidy; }
     static CAmount TotalAmount(const CoinStatsIndex& index) { return index.m_total_amount; }
     static CAmount TotalScriptUnspendables(const CoinStatsIndex& index) { return index.m_total_unspendables_scripts; }
+    static CAmount TotalUnclaimedRewards(const CoinStatsIndex& index)
+    {
+        return index.m_total_unspendables_unclaimed_rewards;
+    }
+    static CAmount TotalBIP30Unspendables(const CoinStatsIndex& index)
+    {
+        return index.m_total_unspendables_bip30;
+    }
+    static void SetTotalBIP30Unspendables(CoinStatsIndex& index, CAmount amount)
+    {
+        index.m_total_unspendables_bip30 = amount;
+    }
     static uint256 CurrentBlockHash(const CoinStatsIndex& index) { return index.m_current_block_hash; }
 };
 
@@ -377,6 +389,314 @@ BOOST_FIXTURE_TEST_CASE(coinstatsindex_cumulative_unspendables_may_exceed_maza_r
         BOOST_CHECK_EQUAL(restored->total_unspendables_unclaimed_rewards,
                           stats.total_unspendables_unclaimed_rewards);
         BOOST_CHECK(restored->total_coinbase_amount == stats.total_coinbase_amount);
+        BOOST_CHECK(IsValidCoinStatsIndexState(*restored));
+        reopened.Stop();
+    }
+}
+
+BOOST_FIXTURE_TEST_CASE(coinstatsindex_script_unspendables_camount_overflow_rolls_back, TestChain100Setup)
+{
+    const CBlockIndex* tip{m_node.chainman->ActiveChain().Tip()};
+    BOOST_REQUIRE(tip);
+    const uint256 parent_hash{tip->GetBlockHash()};
+    const CScript coinbase_script{CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG};
+    CBlock block{CreateBlock({}, coinbase_script)};
+    CMutableTransaction coinbase{*block.vtx.front()};
+    constexpr CAmount script_unspendable{2};
+    BOOST_REQUIRE_GT(coinbase.vout.front().nValue, script_unspendable);
+    coinbase.vout.front().nValue -= script_unspendable;
+    coinbase.vout.insert(coinbase.vout.begin(), CTxOut{script_unspendable, CScript{} << OP_RETURN});
+    block.vtx.front() = MakeTransactionRef(std::move(coinbase));
+    node::RegenerateCommitments(block, *Assert(m_node.chainman));
+
+    interfaces::BlockInfo block_info{block.GetHash()};
+    block_info.prev_hash = &parent_hash;
+    block_info.height = tip->nHeight + 1;
+    block_info.data = &block;
+
+    const CAmount parent_script_unspendables{std::numeric_limits<CAmount>::max() - 1};
+    CoinStatsIndex index{interfaces::MakeChain(m_node), 1_MiB, false, true};
+    BOOST_REQUIRE(index.Init());
+    CoinStatsIndexTestAccess::SeedParentWithCumulativeFlows(
+        index, tip->nHeight, parent_hash, 0, 0,
+        arith_uint256{static_cast<uint64_t>(parent_script_unspendables)}, arith_uint256{0}, arith_uint256{0}, 0,
+        parent_script_unspendables);
+    BOOST_REQUIRE(CoinStatsIndexTestAccess::HasValidState(index));
+
+    BOOST_CHECK(!CoinStatsIndexTestAccess::Append(index, block_info));
+    BOOST_CHECK_EQUAL(CoinStatsIndexTestAccess::TotalScriptUnspendables(index), parent_script_unspendables);
+    BOOST_CHECK(CoinStatsIndexTestAccess::CurrentBlockHash(index) == parent_hash);
+    BOOST_CHECK(CoinStatsIndexTestAccess::HasValidState(index));
+    index.Stop();
+}
+
+BOOST_FIXTURE_TEST_CASE(coinstatsindex_unclaimed_rewards_camount_overflow_rolls_back, TestChain100Setup)
+{
+    const CBlockIndex* tip{m_node.chainman->ActiveChain().Tip()};
+    BOOST_REQUIRE(tip);
+    const uint256 parent_hash{tip->GetBlockHash()};
+    const CScript coinbase_script{CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG};
+    CBlock block{CreateBlock({}, coinbase_script)};
+    CMutableTransaction coinbase{*block.vtx.front()};
+    constexpr CAmount unclaimed_reward{2};
+    BOOST_REQUIRE_GT(coinbase.vout.front().nValue, unclaimed_reward);
+    coinbase.vout.front().nValue -= unclaimed_reward;
+    block.vtx.front() = MakeTransactionRef(std::move(coinbase));
+    node::RegenerateCommitments(block, *Assert(m_node.chainman));
+
+    interfaces::BlockInfo block_info{block.GetHash()};
+    block_info.prev_hash = &parent_hash;
+    block_info.height = tip->nHeight + 1;
+    block_info.data = &block;
+
+    const CAmount parent_unclaimed_rewards{std::numeric_limits<CAmount>::max() - 1};
+    CoinStatsIndex index{interfaces::MakeChain(m_node), 1_MiB, false, true};
+    BOOST_REQUIRE(index.Init());
+    CoinStatsIndexTestAccess::SeedParentWithCumulativeFlows(
+        index, tip->nHeight, parent_hash, 0, 0,
+        arith_uint256{static_cast<uint64_t>(parent_unclaimed_rewards)}, arith_uint256{0}, arith_uint256{0},
+        parent_unclaimed_rewards);
+    BOOST_REQUIRE(CoinStatsIndexTestAccess::HasValidState(index));
+
+    BOOST_CHECK(!CoinStatsIndexTestAccess::Append(index, block_info));
+    BOOST_CHECK_EQUAL(CoinStatsIndexTestAccess::TotalUnclaimedRewards(index), parent_unclaimed_rewards);
+    BOOST_CHECK_EQUAL(CoinStatsIndexTestAccess::TotalSubsidy(index), 0);
+    BOOST_CHECK(CoinStatsIndexTestAccess::TotalCoinbase(index) == arith_uint256{0});
+    BOOST_CHECK(CoinStatsIndexTestAccess::CurrentBlockHash(index) == parent_hash);
+    BOOST_CHECK(CoinStatsIndexTestAccess::HasValidState(index));
+    index.Stop();
+}
+
+BOOST_FIXTURE_TEST_CASE(coinstatsindex_cumulative_coinbase_flow_exceeds_camount, TestChain100Setup)
+{
+    const CBlockIndex* tip{m_node.chainman->ActiveChain().Tip()};
+    BOOST_REQUIRE(tip);
+    const uint256 parent_hash{tip->GetBlockHash()};
+    const CScript coinbase_script{CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG};
+    const CBlock block{CreateBlock({}, coinbase_script)};
+    const CAmount subsidy{block.vtx.front()->vout.front().nValue};
+    BOOST_REQUIRE_GT(subsidy, 0);
+
+    interfaces::BlockInfo block_info{block.GetHash()};
+    block_info.prev_hash = &parent_hash;
+    block_info.height = tip->nHeight + 1;
+    block_info.data = &block;
+
+    const arith_uint256 max_camount{static_cast<uint64_t>(std::numeric_limits<CAmount>::max())};
+    const arith_uint256 parent_coinbase_flow{max_camount - 1};
+    CoinStatsIndex index{interfaces::MakeChain(m_node), 1_MiB, false, true};
+    BOOST_REQUIRE(index.Init());
+    CoinStatsIndexTestAccess::SeedParentWithCumulativeFlows(
+        index, tip->nHeight, parent_hash, 0, 0, parent_coinbase_flow, arith_uint256{0},
+        parent_coinbase_flow);
+    BOOST_REQUIRE(CoinStatsIndexTestAccess::HasValidState(index));
+
+    BOOST_REQUIRE(CoinStatsIndexTestAccess::Append(index, block_info));
+    const arith_uint256 expected_coinbase_flow{parent_coinbase_flow + arith_uint256{static_cast<uint64_t>(subsidy)}};
+    BOOST_CHECK(expected_coinbase_flow > max_camount);
+    BOOST_CHECK(CoinStatsIndexTestAccess::TotalCoinbase(index) == expected_coinbase_flow);
+    BOOST_CHECK_EQUAL(CoinStatsIndexTestAccess::TotalSubsidy(index), subsidy);
+    BOOST_CHECK_EQUAL(CoinStatsIndexTestAccess::TotalAmount(index), subsidy);
+    BOOST_CHECK(CoinStatsIndexTestAccess::CurrentBlockHash(index) == block.GetHash());
+    BOOST_CHECK(CoinStatsIndexTestAccess::HasValidState(index));
+    index.Stop();
+}
+
+BOOST_FIXTURE_TEST_CASE(coinstatsindex_cumulative_new_output_flow_exceeds_camount, TestChain100Setup)
+{
+    const CBlockIndex* tip{m_node.chainman->ActiveChain().Tip()};
+    BOOST_REQUIRE(tip);
+    const uint256 parent_hash{tip->GetBlockHash()};
+    const CScript coinbase_script{CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG};
+    CBlock block{CreateBlock({}, coinbase_script)};
+    const CAmount subsidy{block.vtx.front()->vout.front().nValue};
+    constexpr CAmount new_output_amount{2};
+    BOOST_REQUIRE_GT(subsidy, new_output_amount);
+    CMutableTransaction coinbase{*block.vtx.front()};
+    coinbase.vout.front().nValue -= new_output_amount;
+    block.vtx.front() = MakeTransactionRef(std::move(coinbase));
+
+    constexpr uint32_t parent_output_index{0};
+    COutPoint parent_outpoint;
+    parent_outpoint.n = parent_output_index;
+    const CScript parent_script{CScript{} << OP_TRUE};
+    CMutableTransaction spend;
+    spend.vin.emplace_back(parent_outpoint, CScript{}, /*nSequence=*/0);
+    spend.vout.emplace_back(new_output_amount, CScript{} << OP_TRUE);
+    block.vtx.push_back(MakeTransactionRef(std::move(spend)));
+    node::RegenerateCommitments(block, *Assert(m_node.chainman));
+
+    CBlockUndo undo;
+    CTxUndo tx_undo;
+    tx_undo.vprevout.emplace_back(CTxOut{0, parent_script}, tip->nHeight, /*coinbase=*/true);
+    undo.vtxundo.push_back(std::move(tx_undo));
+    interfaces::BlockInfo block_info{block.GetHash()};
+    block_info.prev_hash = &parent_hash;
+    block_info.height = tip->nHeight + 1;
+    block_info.data = &block;
+    block_info.undo_data = &undo;
+
+    const arith_uint256 max_camount{static_cast<uint64_t>(std::numeric_limits<CAmount>::max())};
+    const arith_uint256 parent_new_output_flow{max_camount - 1};
+    CoinStatsIndex index{interfaces::MakeChain(m_node), 1_MiB, false, true};
+    BOOST_REQUIRE(index.Init());
+    CoinStatsIndexTestAccess::SeedParentWithCumulativeFlows(
+        index, tip->nHeight, parent_hash, 0, 0, parent_new_output_flow, parent_new_output_flow,
+        arith_uint256{0});
+    BOOST_REQUIRE(CoinStatsIndexTestAccess::HasValidState(index));
+
+    BOOST_REQUIRE(CoinStatsIndexTestAccess::Append(index, block_info));
+    const arith_uint256 expected_new_output_flow{parent_new_output_flow + arith_uint256{new_output_amount}};
+    BOOST_CHECK(expected_new_output_flow > max_camount);
+    BOOST_CHECK(CoinStatsIndexTestAccess::TotalNewOutputs(index) == expected_new_output_flow);
+    BOOST_CHECK(CoinStatsIndexTestAccess::TotalCoinbase(index) ==
+                arith_uint256{static_cast<uint64_t>(subsidy - new_output_amount)});
+    BOOST_CHECK_EQUAL(CoinStatsIndexTestAccess::TotalSubsidy(index), subsidy);
+    BOOST_CHECK_EQUAL(CoinStatsIndexTestAccess::TotalAmount(index), subsidy);
+    BOOST_CHECK(CoinStatsIndexTestAccess::CurrentBlockHash(index) == block.GetHash());
+    BOOST_CHECK(CoinStatsIndexTestAccess::HasValidState(index));
+    index.Stop();
+}
+
+BOOST_FIXTURE_TEST_CASE(coinstatsindex_cumulative_prevout_flow_exceeds_camount, TestChain100Setup)
+{
+    const CBlockIndex* tip{m_node.chainman->ActiveChain().Tip()};
+    BOOST_REQUIRE(tip);
+    const uint256 parent_hash{tip->GetBlockHash()};
+    const CScript coinbase_script{CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG};
+    CBlock block{CreateBlock({}, coinbase_script)};
+    const CAmount subsidy{block.vtx.front()->vout.front().nValue};
+
+    const CScript parent_script{CScript{} << OP_TRUE};
+    COutPoint parent_outpoint;
+    parent_outpoint.n = 0;
+    CMutableTransaction spend;
+    spend.vin.emplace_back(parent_outpoint, CScript{}, /*nSequence=*/0);
+    spend.vout.emplace_back(2, CScript{} << OP_TRUE);
+    block.vtx.push_back(MakeTransactionRef(std::move(spend)));
+    node::RegenerateCommitments(block, *Assert(m_node.chainman));
+
+    CBlockUndo undo;
+    CTxUndo tx_undo;
+    tx_undo.vprevout.emplace_back(CTxOut{2, parent_script}, tip->nHeight, /*coinbase=*/true);
+    undo.vtxundo.push_back(std::move(tx_undo));
+    interfaces::BlockInfo block_info{block.GetHash()};
+    block_info.prev_hash = &parent_hash;
+    block_info.height = tip->nHeight + 1;
+    block_info.data = &block;
+    block_info.undo_data = &undo;
+
+    const arith_uint256 max_camount{static_cast<uint64_t>(std::numeric_limits<CAmount>::max())};
+    const arith_uint256 parent_prevout_flow{max_camount - 1};
+    const arith_uint256 parent_new_output_flow{max_camount - 3};
+    constexpr CAmount parent_unclaimed_rewards{2};
+    CoinStatsIndex index{interfaces::MakeChain(m_node), 1_MiB, false, true};
+    BOOST_REQUIRE(index.Init());
+    CoinStatsIndexTestAccess::SeedParentWithCumulativeFlows(
+        index, tip->nHeight, parent_hash, 2, 0, parent_prevout_flow, parent_new_output_flow,
+        arith_uint256{0}, parent_unclaimed_rewards);
+    BOOST_REQUIRE(CoinStatsIndexTestAccess::HasValidState(index));
+    const uint256 parent_muhash{CoinStatsIndexTestAccess::MuHash(index)};
+    const uint64_t parent_output_count{CoinStatsIndexTestAccess::OutputCount(index)};
+    const uint64_t parent_bogo_size{CoinStatsIndexTestAccess::BogoSize(index)};
+
+    BOOST_REQUIRE(CoinStatsIndexTestAccess::Append(index, block_info));
+    const arith_uint256 expected_prevout_flow{parent_prevout_flow + arith_uint256{2}};
+    BOOST_CHECK(expected_prevout_flow > max_camount);
+    BOOST_CHECK(CoinStatsIndexTestAccess::TotalPrevoutSpent(index) == expected_prevout_flow);
+    BOOST_CHECK(CoinStatsIndexTestAccess::TotalNewOutputs(index) == parent_new_output_flow + arith_uint256{2});
+    BOOST_CHECK(CoinStatsIndexTestAccess::TotalCoinbase(index) == arith_uint256{static_cast<uint64_t>(subsidy)});
+    BOOST_CHECK_EQUAL(CoinStatsIndexTestAccess::TotalSubsidy(index), subsidy);
+    BOOST_CHECK_EQUAL(CoinStatsIndexTestAccess::TotalAmount(index), subsidy + 2);
+    BOOST_CHECK(CoinStatsIndexTestAccess::CurrentBlockHash(index) == block.GetHash());
+    BOOST_CHECK(CoinStatsIndexTestAccess::HasValidState(index));
+
+    BOOST_REQUIRE(CoinStatsIndexTestAccess::Remove(index, block_info));
+    BOOST_CHECK(CoinStatsIndexTestAccess::TotalPrevoutSpent(index) == parent_prevout_flow);
+    BOOST_CHECK(CoinStatsIndexTestAccess::TotalNewOutputs(index) == parent_new_output_flow);
+    BOOST_CHECK(CoinStatsIndexTestAccess::TotalCoinbase(index) == arith_uint256{0});
+    BOOST_CHECK_EQUAL(CoinStatsIndexTestAccess::TotalSubsidy(index), 0);
+    BOOST_CHECK_EQUAL(CoinStatsIndexTestAccess::TotalUnclaimedRewards(index), parent_unclaimed_rewards);
+    BOOST_CHECK_EQUAL(CoinStatsIndexTestAccess::TotalAmount(index), 2);
+    BOOST_CHECK_EQUAL(CoinStatsIndexTestAccess::OutputCount(index), parent_output_count);
+    BOOST_CHECK_EQUAL(CoinStatsIndexTestAccess::BogoSize(index), parent_bogo_size);
+    BOOST_CHECK(CoinStatsIndexTestAccess::CurrentBlockHash(index) == parent_hash);
+    BOOST_CHECK(CoinStatsIndexTestAccess::MuHash(index) == parent_muhash);
+    BOOST_CHECK(CoinStatsIndexTestAccess::HasValidState(index));
+    index.Stop();
+}
+
+BOOST_FIXTURE_TEST_CASE(coinstatsindex_bip30_unspendables_camount_overflow_rolls_back, TestChain100Setup)
+{
+    const CBlockIndex* tip{m_node.chainman->ActiveChain().Tip()};
+    BOOST_REQUIRE(tip);
+    const uint256 parent_hash{tip->GetBlockHash()};
+    const CScript coinbase_script{CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG};
+    const CBlock block{CreateBlock({}, coinbase_script)};
+    static constexpr uint256 bip30_hash{"00000000000271a2dc26e7667f8419f2e15416dc6955e5a6c6cdf3f2574dd08e"};
+
+    interfaces::BlockInfo block_info{bip30_hash};
+    block_info.prev_hash = &parent_hash;
+    block_info.height = 91722;
+    block_info.data = &block;
+
+    const CAmount parent_bip30_unspendables{std::numeric_limits<CAmount>::max() - 1};
+    const arith_uint256 parent_prevout_flow{static_cast<uint64_t>(parent_bip30_unspendables)};
+    CoinStatsIndex index{interfaces::MakeChain(m_node), 1_MiB, false, true};
+    BOOST_REQUIRE(index.Init());
+    CoinStatsIndexTestAccess::SeedParentWithCumulativeFlows(
+        index, tip->nHeight, parent_hash, 0, 0, parent_prevout_flow, arith_uint256{0}, arith_uint256{0});
+    CoinStatsIndexTestAccess::SetTotalBIP30Unspendables(index, parent_bip30_unspendables);
+    BOOST_REQUIRE(CoinStatsIndexTestAccess::HasValidState(index));
+
+    BOOST_CHECK(!CoinStatsIndexTestAccess::Append(index, block_info));
+    BOOST_CHECK_EQUAL(CoinStatsIndexTestAccess::TotalBIP30Unspendables(index), parent_bip30_unspendables);
+    BOOST_CHECK_EQUAL(CoinStatsIndexTestAccess::TotalSubsidy(index), 0);
+    BOOST_CHECK(CoinStatsIndexTestAccess::TotalCoinbase(index) == arith_uint256{0});
+    BOOST_CHECK(CoinStatsIndexTestAccess::CurrentBlockHash(index) == parent_hash);
+    BOOST_CHECK(CoinStatsIndexTestAccess::HasValidState(index));
+    index.Stop();
+}
+
+BOOST_FIXTURE_TEST_CASE(coinstatsindex_cumulative_flows_above_camount_persist, TestChain100Setup)
+{
+    const CBlockIndex* tip{m_node.chainman->ActiveChain().Tip()};
+    BOOST_REQUIRE(tip);
+
+    kernel::CCoinsStats stats;
+    stats.total_amount = 0;
+    stats.nTransactionOutputs = 1;
+    stats.nBogoSize = kernel::GetBogoSize(CScript{});
+    const CAmount max_camount{std::numeric_limits<CAmount>::max()};
+    stats.total_subsidy = max_camount - 1;
+    const arith_uint256 max_wide{static_cast<uint64_t>(max_camount)};
+    const arith_uint256 expected_prevout_flow{max_wide + arith_uint256{3}};
+    const arith_uint256 expected_new_output_flow{max_wide + arith_uint256{1}};
+    const arith_uint256 expected_coinbase_flow{max_wide + arith_uint256{1}};
+    stats.total_prevout_spent_amount = expected_prevout_flow;
+    stats.total_new_outputs_ex_coinbase_amount = expected_new_output_flow;
+    stats.total_coinbase_amount = expected_coinbase_flow;
+    BOOST_REQUIRE(IsValidCoinStatsIndexState(stats));
+
+    const uint256 tip_hash{tip->GetBlockHash()};
+    {
+        CoinStatsIndex index{interfaces::MakeChain(m_node), 1_MiB, false, true};
+        BOOST_REQUIRE(index.Init());
+        CoinStatsIndexTestAccess::SeedParentWithHistoricalStats(index, tip->nHeight, tip_hash,
+                                                                MuHash3072{}, stats);
+        BOOST_REQUIRE(CoinStatsIndexTestAccess::HasValidState(index));
+        CoinStatsIndexTestAccess::CommitAt(index, *tip);
+        index.Stop();
+    }
+    {
+        CoinStatsIndex reopened{interfaces::MakeChain(m_node), 1_MiB, false, false};
+        BOOST_REQUIRE(reopened.Init());
+        const auto restored{reopened.LookUpStats(*tip)};
+        BOOST_REQUIRE(restored);
+        BOOST_CHECK_EQUAL(restored->total_subsidy, max_camount - 1);
+        BOOST_CHECK(restored->total_prevout_spent_amount == expected_prevout_flow);
+        BOOST_CHECK(restored->total_new_outputs_ex_coinbase_amount == expected_new_output_flow);
+        BOOST_CHECK(restored->total_coinbase_amount == expected_coinbase_flow);
         BOOST_CHECK(IsValidCoinStatsIndexState(*restored));
         reopened.Stop();
     }
@@ -625,6 +945,12 @@ BOOST_AUTO_TEST_CASE(coinstatsindex_hive_bonus_flow_identity)
     stats.total_coinbase_amount = arith_uint256{static_cast<uint64_t>(stats.total_subsidy)};
     BOOST_CHECK(IsValidCoinStatsIndexState(stats));
 
+    // The Hive bonus is part of lifetime subsidy and coinbase flow together;
+    // the identity must reject either side being accounted with base subsidy.
+    stats.total_subsidy = subsidy;
+    BOOST_CHECK(!IsValidCoinStatsIndexState(stats));
+
+    stats.total_subsidy = subsidy + subsidy / 2;
     stats.total_coinbase_amount = arith_uint256{static_cast<uint64_t>(subsidy)};
     BOOST_CHECK(!IsValidCoinStatsIndexState(stats));
 }

@@ -52,6 +52,7 @@ bool AccumulateIndexedBlockSubsidy(CAmount& total_subsidy, CAmount& indexed_subs
 class CoinStatsIndex final : public BaseIndex
 {
     friend class CoinStatsIndexTestAccess;
+    friend class CoinStatsIndexRPCTestAccess;
 
 private:
     std::unique_ptr<BaseIndex::DB> m_db;

@@ -6,6 +6,7 @@
 #include <addresstype.h>
 #include <consensus/maza_amount.h>
 #include <consensus/maza_hive_bct_lookup.h>
+#include <index/db_key.h>
 #include <interfaces/chain.h>
 #include <index/coinstatsindex.h>
 #include <key_io.h>
@@ -15,6 +16,7 @@
 #include <rpc/client.h>
 #include <rpc/server.h>
 #include <rpc/util.h>
+#include <serialize.h>
 #include <test/util/common.h>
 #include <test/util/setup_common.h>
 #include <test/util/time.h>
@@ -23,6 +25,7 @@
 #include <util/time.h>
 
 #include <any>
+#include <limits>
 #include <string_view>
 
 #include <boost/test/unit_test.hpp>
@@ -1205,6 +1208,63 @@ public:
     }
 };
 
+struct RPCTestDBVal {
+    uint256 muhash{uint256::ZERO};
+    uint64_t transaction_output_count{0};
+    uint64_t bogo_size{0};
+    CAmount total_amount{0};
+    CAmount total_subsidy{0};
+    uint256 total_prevout_spent_amount{};
+    uint256 total_new_outputs_ex_coinbase_amount{};
+    uint256 total_coinbase_amount{};
+    CAmount total_unspendables_genesis_block{0};
+    CAmount total_unspendables_bip30{0};
+    CAmount total_unspendables_scripts{0};
+    CAmount total_unspendables_unclaimed_rewards{0};
+
+    SERIALIZE_METHODS(RPCTestDBVal, obj)
+    {
+        READWRITE(obj.muhash, obj.transaction_output_count, obj.bogo_size, obj.total_amount, obj.total_subsidy,
+                  obj.total_prevout_spent_amount, obj.total_new_outputs_ex_coinbase_amount, obj.total_coinbase_amount,
+                  obj.total_unspendables_genesis_block, obj.total_unspendables_bip30, obj.total_unspendables_scripts,
+                  obj.total_unspendables_unclaimed_rewards);
+    }
+};
+
+class CoinStatsIndexRPCTestAccess {
+public:
+    static void SeedStats(CoinStatsIndex& index, const CBlockIndex& block, const kernel::CCoinsStats& stats)
+    {
+        RPCTestDBVal value;
+        value.muhash = stats.hashSerialized;
+        value.transaction_output_count = stats.nTransactionOutputs;
+        value.bogo_size = stats.nBogoSize;
+        value.total_amount = stats.total_amount.value();
+        value.total_subsidy = stats.total_subsidy;
+        value.total_prevout_spent_amount = ArithToUint256(stats.total_prevout_spent_amount);
+        value.total_new_outputs_ex_coinbase_amount = ArithToUint256(stats.total_new_outputs_ex_coinbase_amount);
+        value.total_coinbase_amount = ArithToUint256(stats.total_coinbase_amount);
+        value.total_unspendables_genesis_block = stats.total_unspendables_genesis_block;
+        value.total_unspendables_bip30 = stats.total_unspendables_bip30;
+        value.total_unspendables_scripts = stats.total_unspendables_scripts;
+        value.total_unspendables_unclaimed_rewards = stats.total_unspendables_unclaimed_rewards;
+        index.m_db->Write(index_util::DBHeightKey{block.nHeight}, std::pair{block.GetBlockHash(), value});
+    }
+
+    static kernel::CCoinsStats MakeValidStats(
+        arith_uint256 total_unspendables, CAmount script_unspendables, CAmount bip30_unspendables)
+    {
+        kernel::CCoinsStats stats;
+        stats.nTransactionOutputs = 1;
+        stats.nBogoSize = kernel::GetBogoSize(CScript{});
+        stats.total_amount = maza::MAX_OUTPUT_TOTAL;
+        stats.total_prevout_spent_amount = total_unspendables;
+        stats.total_unspendables_scripts = script_unspendables;
+        stats.total_unspendables_bip30 = bip30_unspendables;
+        return stats;
+    }
+};
+
 BOOST_FIXTURE_TEST_SUITE(rpc_coinstatsindex_tests, RPCIndexChainTestingSetup)
 
 BOOST_AUTO_TEST_CASE(rpc_gettxoutsetinfo_reports_non_genesis_indexed_block_flows)
@@ -1294,6 +1354,49 @@ BOOST_AUTO_TEST_CASE(rpc_gettxoutsetinfo_reports_non_genesis_indexed_block_flows
     BOOST_CHECK_EQUAL(block_info["unspendables"]["unclaimed_rewards"].write(),
                       ValueFromAmount(*rewards_unspendable).write());
     BOOST_CHECK_EQUAL(block_info["unspendable"].write(), ValueFromAmount(*unspendable_total).write());
+}
+
+BOOST_AUTO_TEST_CASE(rpc_gettxoutsetinfo_serializes_cumulative_unspendables_above_maza_range)
+{
+    struct ScopedCoinStatsIndex {
+        node::NodeContext& node;
+        ~ScopedCoinStatsIndex()
+        {
+            if (g_coin_stats_index) {
+                g_coin_stats_index->Stop();
+                node.chain->context()->validation_signals->SyncWithValidationInterfaceQueue();
+                g_coin_stats_index.reset();
+            }
+        }
+    } scoped_index{m_node};
+
+    BOOST_REQUIRE(!g_coin_stats_index);
+    g_coin_stats_index = std::make_unique<CoinStatsIndex>(interfaces::MakeChain(m_node), 1_MiB,
+                                                          /*f_memory=*/true, /*f_wipe=*/true);
+    BOOST_REQUIRE(g_coin_stats_index->Init());
+    g_coin_stats_index->Sync();
+    BOOST_REQUIRE(g_coin_stats_index->BlockUntilSyncedToCurrentChain());
+    const CBlockIndex* genesis{WITH_LOCK(cs_main, return m_node.chainman->ActiveChain().Genesis())};
+    BOOST_REQUIRE(genesis);
+    const CAmount cumulative_unspendables{m_node.chainman->GetConsensus().max_money + 1};
+    const auto stats_seed{CoinStatsIndexRPCTestAccess::MakeValidStats(
+        arith_uint256{static_cast<uint64_t>(cumulative_unspendables)},
+        cumulative_unspendables, 0)};
+    CoinStatsIndexRPCTestAccess::SeedStats(*g_coin_stats_index, *genesis, stats_seed);
+
+    const auto stats{g_coin_stats_index->LookUpStats(*genesis)};
+    BOOST_REQUIRE(stats);
+    BOOST_REQUIRE(IsValidCoinStatsIndexState(*stats));
+    const UniValue result{CallRPC("gettxoutsetinfo none 0")};
+    BOOST_CHECK_EQUAL(result["total_unspendable_amount"].write(), ValueFromAmount(cumulative_unspendables).write());
+    BOOST_CHECK_EQUAL(result["block_info"]["unspendable"].write(), ValueFromAmount(cumulative_unspendables).write());
+    const CAmount max_camount{std::numeric_limits<CAmount>::max()};
+    const auto max_stats{CoinStatsIndexRPCTestAccess::MakeValidStats(
+        arith_uint256{static_cast<uint64_t>(max_camount)}, max_camount, 0)};
+    CoinStatsIndexRPCTestAccess::SeedStats(*g_coin_stats_index, *genesis, max_stats);
+    const auto max_result{CallRPC("gettxoutsetinfo none 0")};
+    BOOST_CHECK_EQUAL(max_result["total_unspendable_amount"].write(), ValueFromAmount(max_camount).write());
+    BOOST_CHECK_EQUAL(max_result["block_info"]["unspendable"].write(), ValueFromAmount(max_camount).write());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
