@@ -3,6 +3,7 @@
 // file COPYING or https://www.opensource.org/licenses/mit-license.php.
 
 #include <chainparams.h>
+#include <consensus/maza_amount.h>
 #include <consensus/validation.h>
 #include <policy/policy.h>
 #include <primitives/transaction.h>
@@ -54,7 +55,14 @@ BOOST_AUTO_TEST_CASE(external_max_weight_test)
 
 BOOST_AUTO_TEST_CASE(amount_aggregation_obeys_active_money_range)
 {
-    const CAmount max_money{Params().GetConsensus().max_money};
+    auto& consensus{const_cast<Consensus::Params&>(Params().GetConsensus())};
+    struct RestoreMaxMoney {
+        Consensus::Params& params;
+        CAmount original;
+        ~RestoreMaxMoney() { params.max_money = original; }
+    } restore{consensus, consensus.max_money};
+    consensus.max_money = 1'000'000;
+    const CAmount max_money{consensus.max_money};
     CAmount total{max_money - 1};
 
     BOOST_CHECK(AddAmountInRange(total, 1));
@@ -76,6 +84,23 @@ BOOST_AUTO_TEST_CASE(fee_calculation_rejects_outputs_above_inputs)
     BOOST_CHECK_EQUAL(fee, max_money - 1);
     BOOST_CHECK(!CalculateFeeInRange(max_money + 1, 0, fee));
     BOOST_CHECK(!CalculateFeeInRange(-1, 0, fee));
+}
+
+BOOST_AUTO_TEST_CASE(maza_fee_calculation_preserves_high_value_change)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    constexpr CAmount high_value{30'000'000 * COIN};
+    constexpr CAmount fee_amount{10'000};
+    BOOST_REQUIRE_EQUAL(max_money, maza::MAX_OUTPUT_TOTAL);
+    BOOST_REQUIRE_GT(high_value, MAX_MONEY);
+
+    CAmount fee{-1};
+    BOOST_CHECK(CalculateFeeInRange(high_value, high_value - fee_amount, fee));
+    BOOST_CHECK_EQUAL(fee, fee_amount);
+
+    BOOST_CHECK(CalculateFeeInRange(max_money, high_value, fee));
+    BOOST_CHECK_EQUAL(fee, max_money - high_value);
+    BOOST_CHECK(!CalculateFeeInRange(max_money + 1, high_value, fee));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

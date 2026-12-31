@@ -25,8 +25,10 @@
 #include <test/util/setup_common.h>
 #include <test/util/transaction_utils.h>
 #include <tinyformat.h>
+#include <txmempool.h>
 #include <uint256.h>
 #include <util/check.h>
+#include <util/chaintype.h>
 #include <validation.h>
 
 #include <boost/test/unit_test.hpp>
@@ -38,6 +40,13 @@
 #include <vector>
 
 class CTxMemPool;
+
+struct MazaMempoolConsistencySetup : TestChain100Setup {
+    MazaMempoolConsistencySetup()
+        : TestChain100Setup{ChainType::REGTEST, {}}
+    {
+    }
+};
 
 BOOST_FIXTURE_TEST_SUITE(validation_chainstate_tests, ChainTestingSetup)
 
@@ -486,7 +495,7 @@ BOOST_FIXTURE_TEST_CASE(maza_accumulated_high_fees_at_money_limit_accepted, Test
     for (const COutPoint& outpoint : outpoints) BOOST_CHECK(!chainstate.CoinsTip().HaveCoin(outpoint));
 }
 
-BOOST_FIXTURE_TEST_CASE(maza_high_value_output_enters_mempool, TestChain100Setup)
+BOOST_FIXTURE_TEST_CASE(maza_high_value_output_enters_mempool, MazaMempoolConsistencySetup)
 {
     Chainstate& chainstate{Assert(m_node.chainman)->ActiveChainstate()};
     FillableSigningProvider keystore;
@@ -515,6 +524,12 @@ BOOST_FIXTURE_TEST_CASE(maza_high_value_output_enters_mempool, TestChain100Setup
                         strprintf("%s (mempool result %i)", result.m_state.ToString(), static_cast<int>(result.m_result_type)));
     BOOST_CHECK_GT(tx_ref->vout.front().nValue, MAX_MONEY);
     BOOST_CHECK(m_node.mempool->exists(tx_ref->GetHash()));
+    {
+        LOCK(cs_main);
+        BOOST_REQUIRE(m_node.chainman->GetParams().DefaultConsistencyChecks());
+        m_node.mempool->check(chainstate.CoinsTip(), chainstate.m_chain.Height() + 1,
+                              m_node.chainman->GetConsensus().max_money);
+    }
 }
 
 BOOST_FIXTURE_TEST_CASE(maza_max_value_output_enters_mempool, TestChain100Setup)

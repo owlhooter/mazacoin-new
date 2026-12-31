@@ -61,6 +61,8 @@ bool AddAmountInMoneyRange(CAmount& total, CAmount amount);
 bool AddHivePopulationCount(int& total, int increment);
 //! Add a signed balance delta without overflowing CAmount; failure leaves total unchanged.
 bool AddBalanceChange(CAmount& total, CAmount delta);
+//! Check a signed wallet balance change against the active Maza amount limit.
+bool BalanceChangeInMoneyRange(CAmount amount);
 //! Add an owned wallet output to a signed balance change after validating its amount.
 bool AddWalletOutputCredit(CAmount& total, CAmount credit);
 //! Apply a simulated transaction input's raw value and its distinct wallet debit atomically.

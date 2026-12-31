@@ -804,6 +804,10 @@ RPCMethod gettransaction()
     if (!AddBalanceChange(amount, -nFee)) {
         throw JSONRPCError(RPC_INTERNAL_ERROR, "Wallet transaction amount exceeds the CAmount range");
     }
+    if (!BalanceChangeInMoneyRange(nNet) || (from_me && !BalanceChangeInMoneyRange(nFee)) ||
+        !BalanceChangeInMoneyRange(amount)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Wallet transaction balance change exceeds the active Maza money range");
+    }
     entry.pushKV("amount", ValueFromAmount(amount));
     if (from_me)
         entry.pushKV("fee", ValueFromAmount(nFee));

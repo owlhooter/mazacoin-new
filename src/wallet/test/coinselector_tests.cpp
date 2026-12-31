@@ -29,7 +29,14 @@ BOOST_FIXTURE_TEST_SUITE(coinselector_tests, WalletTestingSetup)
 
 BOOST_AUTO_TEST_CASE(generate_change_target_stays_in_active_money_range)
 {
-    const CAmount max_money{Params().GetConsensus().max_money};
+    auto& consensus{const_cast<Consensus::Params&>(Params().GetConsensus())};
+    struct RestoreMaxMoney {
+        Consensus::Params& params;
+        CAmount original;
+        ~RestoreMaxMoney() { params.max_money = original; }
+    } restore{consensus, consensus.max_money};
+    consensus.max_money = 1'000'000;
+    const CAmount max_money{consensus.max_money};
     FastRandomContext rng;
     const auto large_payment_target{GenerateChangeTarget(max_money, 0, rng)};
     BOOST_REQUIRE(large_payment_target);

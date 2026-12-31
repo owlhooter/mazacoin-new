@@ -483,10 +483,11 @@ RPCMethod getbalances()
 
     const auto bal = GetBalanceForRPC(wallet, /*min_depth=*/0, /*avoid_reuse=*/true, /*include_nonmempool=*/true);
 
+    const CAmount max_money{Params().GetConsensus().max_money};
     if (!maza::MazaMoneyRange(bal.m_mine_trusted) ||
         !maza::MazaMoneyRange(bal.m_mine_untrusted_pending) ||
         !maza::MazaMoneyRange(bal.m_mine_immature) ||
-        !maza::MazaMoneyRange(bal.m_mine_nonmempool) ||
+        bal.m_mine_nonmempool > 0 || bal.m_mine_nonmempool < -max_money ||
         !maza::MazaMoneyRange(bal.m_mine_used)) {
         throw JSONRPCError(RPC_WALLET_ERROR, "Wallet balance component exceeds the active Maza money range");
     }

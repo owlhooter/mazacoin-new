@@ -65,14 +65,32 @@ BOOST_AUTO_TEST_CASE(maza_hive_pruning_retains_full_bct_age_window)
     consensus.maza.hive_gate.bee_gestation_blocks = 720;
     consensus.maza.hive_gate.bee_lifespan_blocks = 10080;
     BOOST_CHECK_EQUAL(GetMinimumBlocksToKeep(consensus), 11088);
+    BOOST_CHECK_EQUAL(GetMaxPruneHeight(20000, consensus), 8912);
+    BOOST_CHECK_EQUAL(GetMaxPruneHeight(11087, consensus), 0);
+    BOOST_CHECK_EQUAL(ClampManualPruneHeight(19000, 20000, consensus), 8912);
+    BOOST_CHECK_EQUAL(ClampManualPruneHeight(8000, 20000, consensus), 8000);
 
     consensus.maza.hive_gate.bee_gestation_blocks = 40;
     consensus.maza.hive_gate.bee_lifespan_blocks = 16128;
     BOOST_CHECK_EQUAL(GetMinimumBlocksToKeep(consensus), 16456);
+    BOOST_CHECK_EQUAL(GetMaxPruneHeight(20000, consensus), 3544);
+    BOOST_CHECK_EQUAL(GetMaxPruneHeight(1000, consensus), 0);
+    BOOST_CHECK_EQUAL(ClampManualPruneHeight(19000, 20000, consensus), 3544);
+    BOOST_CHECK_EQUAL(ClampManualPruneHeight(200, 1000, consensus), 0);
 
     consensus.maza.hive_gate.bee_gestation_blocks = -1;
     consensus.maza.hive_gate.bee_lifespan_blocks = -1;
     BOOST_CHECK_EQUAL(GetMinimumBlocksToKeep(consensus), MIN_BLOCKS_TO_KEEP);
+
+    consensus.maza.hive_gate.bee_gestation_blocks = std::numeric_limits<int>::max();
+    consensus.maza.hive_gate.bee_lifespan_blocks = std::numeric_limits<int>::max();
+    BOOST_CHECK_EQUAL(GetMinimumBlocksToKeep(consensus), std::numeric_limits<int>::max());
+
+    consensus.maza.hive_gate.bee_gestation_blocks = 0;
+    consensus.maza.hive_gate.bee_lifespan_blocks = 0;
+    BOOST_CHECK_EQUAL(GetMinimumBlocksToKeep(consensus), MIN_BLOCKS_TO_KEEP);
+    BOOST_CHECK_EQUAL(GetMaxPruneHeight(std::numeric_limits<int>::max(), consensus),
+                       std::numeric_limits<int>::max() - static_cast<int>(MIN_BLOCKS_TO_KEEP));
 }
 
 static void TestBlockSubsidyHalvings(const Consensus::Params& consensusParams)

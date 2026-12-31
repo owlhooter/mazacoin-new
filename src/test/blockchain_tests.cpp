@@ -245,6 +245,20 @@ BOOST_AUTO_TEST_CASE(maza_prune_target_shortfall_predicate)
     BOOST_CHECK(!MazaPruneTargetBlockedByRetention(true, 800, 500, 200, 100, 99));
 }
 
+BOOST_AUTO_TEST_CASE(maza_hive_prune_retention_floor_exact_boundaries)
+{
+    auto params{CChainParams::MazaPublic(ChainType::TESTNET)};
+    auto& consensus{const_cast<Consensus::Params&>(params->GetConsensus())};
+    consensus.maza.hive_gate.bee_gestation_blocks = 40;
+    consensus.maza.hive_gate.bee_lifespan_blocks = 100;
+
+    const int floor{GetMinimumBlocksToKeep(consensus)};
+    BOOST_CHECK_EQUAL(floor, 428);
+    BOOST_CHECK_EQUAL(GetMaxPruneHeight(1000, consensus), 572);
+    BOOST_CHECK_EQUAL(ClampManualPruneHeight(1000, 1000, consensus), 572);
+    BOOST_CHECK_EQUAL(ClampManualPruneHeight(571, 1000, consensus), 571);
+}
+
 BOOST_FIXTURE_TEST_CASE(maza_automatic_prune_logs_retention_limited_target, MazaPruningTestSetup)
 {
     auto& chainman{*Assert(m_node.chainman)};

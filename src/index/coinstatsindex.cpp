@@ -11,6 +11,7 @@
 #include <common/args.h>
 #include <consensus/amount.h>
 #include <consensus/maza_amount.h>
+#include <deploymentstatus.h>
 #include <crypto/muhash.h>
 #include <dbwrapper.h>
 #include <index/base.h>
@@ -56,15 +57,30 @@ bool AddMazaAmount(CAmount& total, CAmount amount, const char* field, const uint
     return true;
 }
 
-bool AddBlockOutputAmount(CAmount& total, CAmount amount, const uint256& block_hash)
+bool AddCumulativeAmount(CAmount& total, CAmount amount, const char* field, const uint256& block_hash)
+{
+    if (amount < 0) {
+        LogError("%s is negative while appending block %s", field, block_hash.ToString());
+        return false;
+    }
+    const auto updated{maza::CheckedCAmountAdd(total, amount)};
+    if (!updated) {
+        LogError("%s overflows its CAmount accumulator while appending block %s", field, block_hash.ToString());
+        return false;
+    }
+    total = *updated;
+    return true;
+}
+
+bool AddBlockOutputAmount(arith_uint256& total, CAmount amount, const uint256& block_hash)
 {
     if (!maza::MazaMoneyRange(amount)) {
         LogError("block output amount is outside the Maza money range while appending block %s", block_hash.ToString());
         return false;
     }
-    const auto updated{maza::CheckedCAmountAdd(total, amount)};
+    const auto updated{maza::CheckedArithAdd(total, arith_uint256{static_cast<uint64_t>(amount)})};
     if (!updated) {
-        LogError("temporary UTXO amount overflows CAmount while appending block %s", block_hash.ToString());
+        LogError("temporary UTXO amount overflows its wide accumulator while appending block %s", block_hash.ToString());
         return false;
     }
     total = *updated;
@@ -77,7 +93,7 @@ bool AddWideMazaAmount(arith_uint256& total, CAmount amount, const char* field, 
         LogError("%s contains an invalid Maza amount while appending block %s", field, block_hash.ToString());
         return false;
     }
-    const auto updated{maza::CheckedArithAdd(total, arith_uint256{static_cast<uint64_t>(amount)})};
+    const auto updated{maza::CheckedWideMazaAmountAdd(total, amount)};
     if (!updated) {
         LogError("%s overflows its wide accumulator while appending block %s", field, block_hash.ToString());
         return false;
@@ -128,32 +144,73 @@ struct DBVal {
 
 bool IsValidDBVal(const DBVal& entry)
 {
+    kernel::CCoinsStats stats;
+    stats.nTransactionOutputs = entry.transaction_output_count;
+    stats.nBogoSize = entry.bogo_size;
+    stats.total_amount = entry.total_amount;
+    stats.total_subsidy = entry.total_subsidy;
+    stats.total_prevout_spent_amount = entry.total_prevout_spent_amount;
+    stats.total_new_outputs_ex_coinbase_amount = entry.total_new_outputs_ex_coinbase_amount;
+    stats.total_coinbase_amount = entry.total_coinbase_amount;
+    stats.total_unspendables_genesis_block = entry.total_unspendables_genesis_block;
+    stats.total_unspendables_bip30 = entry.total_unspendables_bip30;
+    stats.total_unspendables_scripts = entry.total_unspendables_scripts;
+    stats.total_unspendables_unclaimed_rewards = entry.total_unspendables_unclaimed_rewards;
+    return IsValidCoinStatsIndexState(stats);
+}
+}; // namespace
+
+bool IsValidCoinStatsIndexState(const kernel::CCoinsStats& stats)
+{
     const uint64_t minimum_bogo_size{GetBogoSize(CScript{})};
-    if ((entry.transaction_output_count == 0) != (entry.bogo_size == 0) ||
-        entry.transaction_output_count > entry.bogo_size / minimum_bogo_size) {
+    if ((stats.nTransactionOutputs == 0) != (stats.nBogoSize == 0) ||
+        stats.nTransactionOutputs > stats.nBogoSize / minimum_bogo_size) {
         return false;
     }
-    if (!maza::MazaMoneyRange(entry.total_amount) || !maza::MazaMoneyRange(entry.total_subsidy)) return false;
+    if (!stats.total_amount || !maza::MazaMoneyRange(*stats.total_amount) || stats.total_subsidy < 0) return false;
 
-    CAmount total_unspendables{0};
-    for (const CAmount amount : std::array{entry.total_unspendables_genesis_block, entry.total_unspendables_bip30,
-                                           entry.total_unspendables_scripts, entry.total_unspendables_unclaimed_rewards}) {
-        const auto updated{maza::MazaAmountAdd(total_unspendables, amount)};
+    arith_uint256 total_unspendables{0};
+    for (const CAmount amount : std::array{stats.total_unspendables_genesis_block, stats.total_unspendables_bip30,
+                                           stats.total_unspendables_scripts, stats.total_unspendables_unclaimed_rewards}) {
+        if (amount < 0) return false;
+        const auto updated{maza::CheckedArithAdd(total_unspendables, arith_uint256{static_cast<uint64_t>(amount)})};
         if (!updated) return false;
         total_unspendables = *updated;
     }
 
-    const auto total_available{maza::CheckedArithAdd(entry.total_prevout_spent_amount,
-                                                     arith_uint256{static_cast<uint64_t>(entry.total_subsidy)})};
-    const auto accounted_flows{maza::CheckedArithAdd(entry.total_new_outputs_ex_coinbase_amount,
-                                                     entry.total_coinbase_amount)};
+    const auto total_available{maza::CheckedArithAdd(stats.total_prevout_spent_amount,
+                                                     arith_uint256{static_cast<uint64_t>(stats.total_subsidy)})};
+    const auto accounted_flows{maza::CheckedArithAdd(stats.total_new_outputs_ex_coinbase_amount,
+                                                     stats.total_coinbase_amount)};
     if (!total_available || !accounted_flows) return false;
-    const auto total_accounted{maza::CheckedArithAdd(*accounted_flows, arith_uint256{static_cast<uint64_t>(total_unspendables)})};
+    const auto total_accounted{maza::CheckedArithAdd(*accounted_flows, total_unspendables)};
     if (!total_accounted) return false;
     const auto remainder{maza::CheckedArithSubtractToCAmount(*total_available, *total_accounted)};
     return remainder && *remainder == 0;
 }
-}; // namespace
+
+CAmount GetIndexedBlockSubsidy(int height, const CBlock& block,
+                               const Consensus::Params& params, bool hive_active)
+{
+    const CAmount subsidy{GetBlockSubsidy(height, params)};
+    const CAmount bonus{hive_active && IsMazaHiveBlock(block, params) ? subsidy / 2 : 0};
+    return subsidy + bonus;
+}
+
+CAmount GetIndexedBlockSubsidy(const CBlockIndex* parent, int height, const CBlock& block,
+                               const Consensus::Params& params, VersionBitsCache& cache)
+{
+    const bool hive_active{MazaMinotaurXStateAfter(parent, params, cache).active_for_child};
+    return GetIndexedBlockSubsidy(height, block, params, hive_active);
+}
+
+bool AccumulateIndexedBlockSubsidy(CAmount& total_subsidy, CAmount& indexed_subsidy,
+                                   const CBlockIndex* parent, int height, const CBlock& block,
+                                   const Consensus::Params& params, VersionBitsCache& cache)
+{
+    indexed_subsidy = GetIndexedBlockSubsidy(parent, height, block, params, cache);
+    return AddCumulativeAmount(total_subsidy, indexed_subsidy, "total subsidy", block.GetHash());
+}
 
 std::unique_ptr<CoinStatsIndex> g_coin_stats_index;
 
@@ -178,8 +235,66 @@ CoinStatsIndex::CoinStatsIndex(std::unique_ptr<interfaces::Chain> chain, size_t 
 
 bool CoinStatsIndex::CustomAppend(const interfaces::BlockInfo& block)
 {
-    const CAmount block_subsidy{GetBlockSubsidy(block.height, Params().GetConsensus())};
-    if (!AddMazaAmount(m_total_subsidy, block_subsidy, "total subsidy", block.hash)) return false;
+    // Appending updates the in-memory index as it walks a block. If a later
+    // range/accounting check fails, restore the complete parent state so a
+    // caller can safely retry or unwind the failed append.
+    struct StateRollback {
+        CoinStatsIndex& index;
+        MuHash3072 muhash{index.m_muhash};
+        uint64_t transaction_output_count{index.m_transaction_output_count};
+        uint64_t bogo_size{index.m_bogo_size};
+        CAmount total_amount{index.m_total_amount};
+        CAmount total_subsidy{index.m_total_subsidy};
+        arith_uint256 total_prevout_spent_amount{index.m_total_prevout_spent_amount};
+        arith_uint256 total_new_outputs_ex_coinbase_amount{index.m_total_new_outputs_ex_coinbase_amount};
+        arith_uint256 total_coinbase_amount{index.m_total_coinbase_amount};
+        CAmount total_unspendables_genesis_block{index.m_total_unspendables_genesis_block};
+        CAmount total_unspendables_bip30{index.m_total_unspendables_bip30};
+        CAmount total_unspendables_scripts{index.m_total_unspendables_scripts};
+        CAmount total_unspendables_unclaimed_rewards{index.m_total_unspendables_unclaimed_rewards};
+        uint256 current_block_hash{index.m_current_block_hash};
+        bool committed{false};
+
+        ~StateRollback()
+        {
+            if (committed) return;
+            index.m_muhash = std::move(muhash);
+            index.m_transaction_output_count = transaction_output_count;
+            index.m_bogo_size = bogo_size;
+            index.m_total_amount = total_amount;
+            index.m_total_subsidy = total_subsidy;
+            index.m_total_prevout_spent_amount = total_prevout_spent_amount;
+            index.m_total_new_outputs_ex_coinbase_amount = total_new_outputs_ex_coinbase_amount;
+            index.m_total_coinbase_amount = total_coinbase_amount;
+            index.m_total_unspendables_genesis_block = total_unspendables_genesis_block;
+            index.m_total_unspendables_bip30 = total_unspendables_bip30;
+            index.m_total_unspendables_scripts = total_unspendables_scripts;
+            index.m_total_unspendables_unclaimed_rewards = total_unspendables_unclaimed_rewards;
+            index.m_current_block_hash = current_block_hash;
+        }
+    } rollback{*this};
+
+    const auto& consensus{Params().GetConsensus()};
+    CAmount indexed_subsidy{0};
+    if (block.data && block.height > 0 && IsMazaHiveBlock(*block.data, consensus)) {
+        LOCK(cs_main);
+        const CBlockIndex* index{m_chainstate->m_blockman.LookupBlockIndex(block.hash)};
+        if (!index || !index->pprev) {
+            LogError("Cannot determine Hive activation parent while appending block %s", block.hash.ToString());
+            return false;
+        }
+        if (!AccumulateIndexedBlockSubsidy(m_total_subsidy, indexed_subsidy, index->pprev, block.height,
+                                           *block.data, consensus, m_chainstate->m_chainman.m_versionbitscache)) return false;
+    } else {
+        indexed_subsidy = block.data
+                              ? GetIndexedBlockSubsidy(block.height, *block.data, consensus, false)
+                              : GetBlockSubsidy(block.height, consensus);
+        if (!AddCumulativeAmount(m_total_subsidy, indexed_subsidy, "total subsidy", block.hash)) return false;
+    }
+
+    // New outputs can precede spends in block order, so the transient sum may
+    // exceed the Maza UTXO cap even when the final post-block total is valid.
+    arith_uint256 temporary_total_amount{static_cast<uint64_t>(m_total_amount)};
 
     // Ignore genesis block
     if (block.height > 0) {
@@ -190,15 +305,18 @@ bool CoinStatsIndex::CustomAppend(const interfaces::BlockInfo& block)
             return false;
         }
 
-        // Add the new utxos created from the block
-        assert(block.data);
+        // A missing body cannot contribute UTXOs, even when its header is Hive.
+        if (!block.data) {
+            LogError("Cannot append block %s to CoinStatsIndex without block data", block.hash.ToString());
+            return false;
+        }
         for (size_t i = 0; i < block.data->vtx.size(); ++i) {
             const auto& tx{block.data->vtx.at(i)};
             const bool is_coinbase{tx->IsCoinBase()};
 
             // Skip duplicate txid coinbase transactions (BIP30).
             if (is_coinbase && IsBIP30Unspendable(block.hash, block.height)) {
-                if (!AddMazaAmount(m_total_unspendables_bip30, block_subsidy, "BIP30 unspendables", block.hash)) return false;
+                if (!AddCumulativeAmount(m_total_unspendables_bip30, indexed_subsidy, "BIP30 unspendables", block.hash)) return false;
                 continue;
             }
 
@@ -209,7 +327,7 @@ bool CoinStatsIndex::CustomAppend(const interfaces::BlockInfo& block)
 
                 // Skip unspendable coins
                 if (coin.out.scriptPubKey.IsUnspendable()) {
-                    if (!AddMazaAmount(m_total_unspendables_scripts, coin.out.nValue, "script unspendables", block.hash)) return false;
+                    if (!AddCumulativeAmount(m_total_unspendables_scripts, coin.out.nValue, "script unspendables", block.hash)) return false;
                     continue;
                 }
 
@@ -228,7 +346,7 @@ bool CoinStatsIndex::CustomAppend(const interfaces::BlockInfo& block)
                     return false;
                 }
                 ++m_transaction_output_count;
-                if (!AddBlockOutputAmount(m_total_amount, coin.out.nValue, block.hash)) return false;
+                if (!AddBlockOutputAmount(temporary_total_amount, coin.out.nValue, block.hash)) return false;
                 m_bogo_size += output_bogo_size;
             }
 
@@ -244,7 +362,8 @@ bool CoinStatsIndex::CustomAppend(const interfaces::BlockInfo& block)
 
                     if (!AddWideMazaAmount(m_total_prevout_spent_amount, coin.out.nValue, "spent-prevout flow total", block.hash)) return false;
 
-                    if (!maza::MazaMoneyRange(coin.out.nValue) || coin.out.nValue > m_total_amount) {
+                    if (!maza::MazaMoneyRange(coin.out.nValue) ||
+                        arith_uint256{static_cast<uint64_t>(coin.out.nValue)} > temporary_total_amount) {
                         LogError("spent output amount exceeds the indexed UTXO total while appending block %s", block.hash.ToString());
                         return false;
                     }
@@ -254,31 +373,38 @@ bool CoinStatsIndex::CustomAppend(const interfaces::BlockInfo& block)
                         return false;
                     }
                     --m_transaction_output_count;
-                    m_total_amount -= coin.out.nValue;
+                    temporary_total_amount -= arith_uint256{static_cast<uint64_t>(coin.out.nValue)};
                     m_bogo_size -= spent_bogo_size;
                 }
             }
         }
     } else {
         // genesis block
-        if (!AddMazaAmount(m_total_unspendables_genesis_block, block_subsidy, "genesis unspendables", block.hash)) return false;
+        if (!AddMazaAmount(m_total_unspendables_genesis_block, indexed_subsidy, "genesis unspendables", block.hash)) return false;
     }
 
-    if (!maza::MazaMoneyRange(m_total_amount)) {
+    const auto updated_total_amount{maza::CheckedArithToMazaAmount(temporary_total_amount)};
+    if (!updated_total_amount) {
         LogError("indexed UTXO amount exceeds the Maza money range after block %s", block.hash.ToString());
         return false;
     }
+    m_total_amount = *updated_total_amount;
 
     // If spent prevouts + block subsidy are still a higher amount than
     // new outputs + coinbase + current unspendable amount this means
     // the miner did not claim the full block reward. Unclaimed block
     // rewards are also unspendable.
-    CAmount temp_total_unspendable_amount{0};
+    arith_uint256 temp_total_unspendable_amount{0};
     for (const CAmount component : std::array{m_total_unspendables_genesis_block, m_total_unspendables_bip30,
                                                m_total_unspendables_scripts, m_total_unspendables_unclaimed_rewards}) {
-        const auto updated_total{maza::MazaAmountAdd(temp_total_unspendable_amount, component)};
+        if (component < 0) {
+            LogError("unspendable amount total contains a negative component while appending block %s", block.hash.ToString());
+            return false;
+        }
+        const auto updated_total{maza::CheckedArithAdd(temp_total_unspendable_amount,
+                                                       arith_uint256{static_cast<uint64_t>(component)})};
         if (!updated_total) {
-            LogError("unspendable amount total exceeds the Maza money range while appending block %s", block.hash.ToString());
+            LogError("unspendable amount total overflows its wide accumulator while appending block %s", block.hash.ToString());
             return false;
         }
         temp_total_unspendable_amount = *updated_total;
@@ -292,8 +418,7 @@ bool CoinStatsIndex::CustomAppend(const interfaces::BlockInfo& block)
         LogError("coin statistics wide flow total overflows while appending block %s", block.hash.ToString());
         return false;
     }
-    const auto total_accounted{maza::CheckedArithAdd(*accounted_flows,
-                                                      arith_uint256{static_cast<uint64_t>(temp_total_unspendable_amount)})};
+    const auto total_accounted{maza::CheckedArithAdd(*accounted_flows, temp_total_unspendable_amount)};
     if (!total_accounted) {
         LogError("coin statistics accounted amount overflows while appending block %s", block.hash.ToString());
         return false;
@@ -303,9 +428,9 @@ bool CoinStatsIndex::CustomAppend(const interfaces::BlockInfo& block)
         LogError("coin statistics amount accounting underflow or overflow while appending block %s", block.hash.ToString());
         return false;
     }
-    const auto updated_unspendables{maza::MazaAmountAdd(m_total_unspendables_unclaimed_rewards, *unclaimed_rewards)};
+    const auto updated_unspendables{maza::CheckedCAmountAdd(m_total_unspendables_unclaimed_rewards, *unclaimed_rewards)};
     if (!updated_unspendables) {
-        LogError("unclaimed reward total exceeds the Maza money range while appending block %s", block.hash.ToString());
+        LogError("unclaimed reward total overflows its CAmount accumulator while appending block %s", block.hash.ToString());
         return false;
     }
     m_total_unspendables_unclaimed_rewards = *updated_unspendables;
@@ -337,6 +462,7 @@ bool CoinStatsIndex::CustomAppend(const interfaces::BlockInfo& block)
     // Intentionally do not update DB_MUHASH here so it stays in sync with
     // DB_BEST_BLOCK, and the index is not corrupted if there is an unclean shutdown.
     m_db->Write(index_util::DBHeightKey(block.height), value);
+    rollback.committed = true;
     return true;
 }
 

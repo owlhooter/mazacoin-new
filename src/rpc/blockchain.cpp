@@ -995,11 +995,12 @@ static RPCMethod pruneblockchain()
         throw JSONRPCError(RPC_MISC_ERROR, "Blockchain is too short for pruning.");
     } else if (height > chainHeight) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Blockchain is shorter than the attempted prune height.");
-    } else if (height > static_cast<unsigned int>(std::max(
-                   0, active_chain.Height() - GetMinimumBlocksToKeep(chainman.GetConsensus())))) {
-        LogDebug(BCLog::RPC, "Attempt to prune blocks close to the tip.  Retaining the minimum number of blocks.\n");
-        height = static_cast<unsigned int>(std::max(
-            0, active_chain.Height() - GetMinimumBlocksToKeep(chainman.GetConsensus())));
+    } else {
+        const int clamped_height{ClampManualPruneHeight(heightParam, active_chain.Height(), chainman.GetConsensus())};
+        if (static_cast<unsigned int>(clamped_height) < height) {
+            LogDebug(BCLog::RPC, "Attempt to prune blocks close to the tip.  Retaining the minimum number of blocks.\n");
+            height = static_cast<unsigned int>(clamped_height);
+        }
     }
 
     PruneBlockFilesManual(active_chainstate, height);
@@ -1177,35 +1178,51 @@ static RPCMethod gettxoutsetinfo()
                 prev_stats = maybe_prev_stats.value();
             }
 
-            CAmount block_total_unspendable_amount = stats.total_unspendables_genesis_block +
-                                                     stats.total_unspendables_bip30 +
-                                                     stats.total_unspendables_scripts +
-                                                     stats.total_unspendables_unclaimed_rewards;
-            CAmount prev_block_total_unspendable_amount = prev_stats.total_unspendables_genesis_block +
-                                                          prev_stats.total_unspendables_bip30 +
-                                                          prev_stats.total_unspendables_scripts +
-                                                          prev_stats.total_unspendables_unclaimed_rewards;
+            const auto genesis_unspendable{maza::CheckedCAmountDifference(
+                stats.total_unspendables_genesis_block, prev_stats.total_unspendables_genesis_block)};
+            const auto bip30_unspendable{maza::CheckedCAmountDifference(
+                stats.total_unspendables_bip30, prev_stats.total_unspendables_bip30)};
+            const auto scripts_unspendable{maza::CheckedCAmountDifference(
+                stats.total_unspendables_scripts, prev_stats.total_unspendables_scripts)};
+            const auto rewards_unspendable{maza::CheckedCAmountDifference(
+                stats.total_unspendables_unclaimed_rewards, prev_stats.total_unspendables_unclaimed_rewards)};
+            if (!genesis_unspendable || !bip30_unspendable || !scripts_unspendable || !rewards_unspendable) {
+                throw JSONRPCError(RPC_INTERNAL_ERROR, "CoinStatsIndex cumulative unspendable counters are inconsistent");
+            }
+            const auto block_total_unspendable_amount{maza::CheckedCAmountSum(
+                {*genesis_unspendable, *bip30_unspendable, *scripts_unspendable, *rewards_unspendable})};
+            if (!block_total_unspendable_amount) {
+                throw JSONRPCError(RPC_INTERNAL_ERROR, "CoinStatsIndex per-block unspendable total overflows CAmount");
+            }
 
-            ret.pushKV("total_unspendable_amount", ValueFromAmount(block_total_unspendable_amount));
+            const auto total_unspendable_amount{maza::CheckedCAmountSum(
+                {stats.total_unspendables_genesis_block, stats.total_unspendables_bip30,
+                 stats.total_unspendables_scripts, stats.total_unspendables_unclaimed_rewards})};
+            if (!total_unspendable_amount) {
+                throw JSONRPCError(RPC_INTERNAL_ERROR, "CoinStatsIndex cumulative unspendable total overflows CAmount");
+            }
+            ret.pushKV("total_unspendable_amount", ValueFromAmount(*total_unspendable_amount));
 
             UniValue block_info(UniValue::VOBJ);
-            // These per-block values should fit uint64 under normal circumstances
-            arith_uint256 diff_prevout = stats.total_prevout_spent_amount - prev_stats.total_prevout_spent_amount;
-            arith_uint256 diff_coinbase = stats.total_coinbase_amount - prev_stats.total_coinbase_amount;
-            arith_uint256 diff_outputs = stats.total_new_outputs_ex_coinbase_amount - prev_stats.total_new_outputs_ex_coinbase_amount;
-            CAmount prevout_amount = static_cast<CAmount>(diff_prevout.GetLow64());
-            CAmount coinbase_amount = static_cast<CAmount>(diff_coinbase.GetLow64());
-            CAmount outputs_amount = static_cast<CAmount>(diff_outputs.GetLow64());
-            block_info.pushKV("prevout_spent", ValueFromAmount(prevout_amount));
-            block_info.pushKV("coinbase", ValueFromAmount(coinbase_amount));
-            block_info.pushKV("new_outputs_ex_coinbase", ValueFromAmount(outputs_amount));
-            block_info.pushKV("unspendable", ValueFromAmount(block_total_unspendable_amount - prev_block_total_unspendable_amount));
+            const auto prevout_amount{maza::CheckedArithDifferenceToCAmount(
+                stats.total_prevout_spent_amount, prev_stats.total_prevout_spent_amount)};
+            const auto coinbase_amount{maza::CheckedArithDifferenceToCAmount(
+                stats.total_coinbase_amount, prev_stats.total_coinbase_amount)};
+            const auto outputs_amount{maza::CheckedArithDifferenceToCAmount(
+                stats.total_new_outputs_ex_coinbase_amount, prev_stats.total_new_outputs_ex_coinbase_amount)};
+            if (!prevout_amount || !coinbase_amount || !outputs_amount) {
+                throw JSONRPCError(RPC_INTERNAL_ERROR, "CoinStatsIndex cumulative flow counters are inconsistent");
+            }
+            block_info.pushKV("prevout_spent", ValueFromAmount(*prevout_amount));
+            block_info.pushKV("coinbase", ValueFromAmount(*coinbase_amount));
+            block_info.pushKV("new_outputs_ex_coinbase", ValueFromAmount(*outputs_amount));
+            block_info.pushKV("unspendable", ValueFromAmount(*block_total_unspendable_amount));
 
             UniValue unspendables(UniValue::VOBJ);
-            unspendables.pushKV("genesis_block", ValueFromAmount(stats.total_unspendables_genesis_block - prev_stats.total_unspendables_genesis_block));
-            unspendables.pushKV("bip30", ValueFromAmount(stats.total_unspendables_bip30 - prev_stats.total_unspendables_bip30));
-            unspendables.pushKV("scripts", ValueFromAmount(stats.total_unspendables_scripts - prev_stats.total_unspendables_scripts));
-            unspendables.pushKV("unclaimed_rewards", ValueFromAmount(stats.total_unspendables_unclaimed_rewards - prev_stats.total_unspendables_unclaimed_rewards));
+            unspendables.pushKV("genesis_block", ValueFromAmount(*genesis_unspendable));
+            unspendables.pushKV("bip30", ValueFromAmount(*bip30_unspendable));
+            unspendables.pushKV("scripts", ValueFromAmount(*scripts_unspendable));
+            unspendables.pushKV("unclaimed_rewards", ValueFromAmount(*rewards_unspendable));
             block_info.pushKV("unspendables", std::move(unspendables));
 
             ret.pushKV("block_info", std::move(block_info));

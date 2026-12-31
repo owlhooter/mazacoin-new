@@ -475,9 +475,15 @@ private:
     //! Update mempool conflicts for TRUC sibling transactions
     void UpdateTrucSiblingConflicts(const CWalletTx& parent_wtx, const Txid& child_txid, bool add_conflict) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
+    // Internal temporary unlocks (e.g. during encryption) must not wake
+    // wallet-owned Hive work before the enclosing operation's final state.
+    bool Unlock(const SecureString& strWalletPassphrase, bool wake_beekeeper);
+
 public:
     /** Wake the wallet-owned BeeKeeper once for each distinct active tip. */
     maza::BeeKeeperWakeState::GateResult WakeBeeKeeperForTip();
+    /** Reserve the one-shot same-tip wake after a solver cancels for wallet lock. */
+    bool ReserveBeeKeeperRetryForTip(const uint256& tip_hash, int tip_height);
     void SetBeeKeeperEnabled(bool enabled);
     bool IsBeeKeeperEnabled() const { return m_beekeeper_enabled.load(std::memory_order_relaxed); }
 
@@ -506,6 +512,8 @@ public:
     /** Install the node-owned continuation for a ready BeeKeeper wake. */
     void SetBeeKeeperWakeCallback(std::function<void(const BeeKeeperAttempt&)> callback);
     bool SetBeeKeeperWakeCallbackIfUnset(std::function<void(const BeeKeeperAttempt&)> callback);
+    /** Copy the installed continuation under cs_wallet and invoke it unlocked. */
+    void DispatchBeeKeeperWakeCallback(const BeeKeeperAttempt& attempt);
 
     /**
      * Main wallet lock.

@@ -173,7 +173,16 @@ public:
                        const uint256& active_hash, int active_height)
     {
         return RetryBelongsToTip(solved_hash, solved_height, active_hash, active_height) &&
+               m_tip && *m_tip == solved_hash && m_height == solved_height &&
                RetryCurrentTip();
+    }
+
+    /** Check retry eligibility without consuming the one-shot retry budget. */
+    bool CanRetryIfActive(const uint256& solved_hash, int solved_height,
+                          const uint256& active_hash, int active_height) const
+    {
+        return RetryBelongsToTip(solved_hash, solved_height, active_hash, active_height) &&
+               m_tip && *m_tip == solved_hash && m_height == solved_height && !m_retry_used;
     }
 
     /** Clear state during shutdown or chain reset. */

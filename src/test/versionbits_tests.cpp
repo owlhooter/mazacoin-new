@@ -7,6 +7,7 @@
 #include <consensus/params.h>
 #include <consensus/maza_header_context.h>
 #include <deploymentstatus.h>
+#include <index/coinstatsindex.h>
 #include <test/util/random.h>
 #include <test/util/common.h>
 #include <test/util/maza_legacy_script_flags.h>
@@ -204,6 +205,18 @@ BOOST_AUTO_TEST_CASE(maza_testnet_minotaurx_activation_follows_parent_branch)
     BOOST_CHECK(!inactive_branch);
     BOOST_CHECK(active_state.active_for_child);
     BOOST_CHECK(!inactive_state.active_for_child);
+    const int candidate_height{active_lockin.back().nHeight + 1};
+    const CAmount base_subsidy{GetBlockSubsidy(candidate_height, consensus)};
+    CBlock hive_marker;
+    hive_marker.nNonce = consensus.maza.hive_nonce_marker;
+    BOOST_CHECK(IsMazaHiveBlock(hive_marker, consensus));
+    BOOST_CHECK_EQUAL(GetIndexedBlockSubsidy(&inactive_followup.back(), candidate_height, hive_marker,
+                                             consensus, cache), base_subsidy);
+    BOOST_CHECK_EQUAL(GetIndexedBlockSubsidy(&active_lockin.back(), candidate_height, hive_marker,
+                                             consensus, cache), base_subsidy + base_subsidy / 2);
+    CBlock ordinary_block;
+    BOOST_CHECK_EQUAL(GetIndexedBlockSubsidy(candidate_height, ordinary_block, consensus,
+                                             active_state.active_for_child), base_subsidy);
     // The final lock-in block remains inactive itself, but legacy
     // GetNetworkHiveInfo passes that BCT block as pindexPrev and therefore
     // checks activation for its next child.

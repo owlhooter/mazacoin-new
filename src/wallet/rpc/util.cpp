@@ -45,6 +45,12 @@ bool AddBalanceChange(CAmount& total, CAmount delta)
     return true;
 }
 
+bool BalanceChangeInMoneyRange(CAmount amount)
+{
+    const CAmount max_money{Params().GetConsensus().max_money};
+    return max_money >= 0 && amount >= -max_money && amount <= max_money;
+}
+
 bool AddWalletOutputCredit(CAmount& total, CAmount credit)
 {
     if (credit < 0 || credit > Params().GetConsensus().max_money) return false;

@@ -8,6 +8,7 @@
 #include <primitives/transaction.h>
 
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <span>
@@ -49,6 +50,14 @@ inline std::optional<arith_uint256> CheckedArithAdd(const arith_uint256& total, 
     return total + amount;
 }
 
+// Add one individually valid block amount to a lifetime aggregate. The
+// accumulator is intentionally not capped at MAX_OUTPUT_TOTAL.
+inline std::optional<arith_uint256> CheckedWideMazaAmountAdd(const arith_uint256& total, CAmount amount)
+{
+    if (!MazaMoneyRange(amount)) return std::nullopt;
+    return CheckedArithAdd(total, arith_uint256{static_cast<uint64_t>(amount)});
+}
+
 // Convert a wide cumulative remainder only when subtraction is nonnegative
 // and the result fits the signed amount type.
 inline std::optional<CAmount> CheckedArithSubtractToCAmount(const arith_uint256& total, const arith_uint256& amount)
@@ -57,6 +66,43 @@ inline std::optional<CAmount> CheckedArithSubtractToCAmount(const arith_uint256&
     const arith_uint256 difference{total - amount};
     if (difference > arith_uint256{static_cast<uint64_t>(std::numeric_limits<CAmount>::max())}) return std::nullopt;
     return static_cast<CAmount>(difference.GetLow64());
+}
+
+inline std::optional<CAmount> CheckedArithToMazaAmount(const arith_uint256& amount)
+{
+    const auto converted{CheckedArithSubtractToCAmount(amount, arith_uint256{0})};
+    if (!converted || !MazaMoneyRange(*converted)) return std::nullopt;
+    return converted;
+}
+
+// Convert a monotonic lifetime-counter difference only when the stored
+// counters are ordered and the per-block delta fits the RPC amount type.
+inline std::optional<CAmount> CheckedArithDifferenceToCAmount(const arith_uint256& current,
+                                                               const arith_uint256& previous)
+{
+    if (current < previous) return std::nullopt;
+    return CheckedArithSubtractToCAmount(current, previous);
+}
+
+// Convert a signed cumulative-counter difference only when both counters are
+// nonnegative and monotonic, avoiding signed overflow on inconsistent state.
+inline std::optional<CAmount> CheckedCAmountDifference(CAmount current, CAmount previous)
+{
+    if (current < 0 || previous < 0 || current < previous) return std::nullopt;
+    return current - previous;
+}
+
+// Sum nonnegative amount components without signed overflow.
+inline std::optional<CAmount> CheckedCAmountSum(std::initializer_list<CAmount> amounts)
+{
+    CAmount total{0};
+    for (const CAmount amount : amounts) {
+        if (amount < 0) return std::nullopt;
+        const auto next{CheckedCAmountAdd(total, amount)};
+        if (!next) return std::nullopt;
+        total = *next;
+    }
+    return total;
 }
 
 // Checked product for Maza amount-bearing paths. Divide before multiplying so

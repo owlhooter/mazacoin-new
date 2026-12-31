@@ -53,6 +53,8 @@ struct ConstevalFormatString;
  */
 class BaseIndex : public CValidationInterface
 {
+    friend class CoinStatsIndexTestAccess;
+
 protected:
     /**
      * The database stores a block locator of the chain the database is synced to

@@ -6866,6 +6866,17 @@ int GetMinimumBlocksToKeep(const Consensus::Params& consensus)
         std::numeric_limits<int>::max(), bct_window + MIN_BLOCKS_TO_KEEP));
 }
 
+int GetMaxPruneHeight(int active_height, const Consensus::Params& consensus)
+{
+    const int64_t max_prune_height{int64_t{active_height} - GetMinimumBlocksToKeep(consensus)};
+    return static_cast<int>(std::max<int64_t>(0, max_prune_height));
+}
+
+int ClampManualPruneHeight(int requested_height, int active_height, const Consensus::Params& consensus)
+{
+    return std::min(requested_height, GetMaxPruneHeight(active_height, consensus));
+}
+
 std::pair<int, int> Chainstate::GetPruneRange(int last_height_can_prune) const
 {
     if (m_chain.Height() <= 0) {

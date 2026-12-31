@@ -27,9 +27,12 @@
 #include <validation.h>
 
 #include <cstdint>
+#include <atomic>
+#include <chrono>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 BOOST_FIXTURE_TEST_SUITE(maza_hive_template_tests, RegTestingSetup)
 
@@ -158,7 +161,93 @@ BOOST_AUTO_TEST_CASE(beekeeper_stale_solution_is_cancelled_before_processing)
     const uint256 current{uint8_t{2}};
     BOOST_CHECK(node::IsHiveTipStale(expected, 100, current, 100));
     BOOST_CHECK(node::IsHiveTipStale(expected, 100, expected, 101));
+    BOOST_CHECK(node::IsHiveTipStale(expected, 100, uint256{}, -1));
     BOOST_CHECK(!node::IsHiveTipStale(expected, 100, expected, 100));
+    BOOST_CHECK(node::ShouldAbortBeeKeeperSolver(false, true, true, true,
+                                                  expected, 100, current, 100));
+    BOOST_CHECK(!node::ShouldAbortBeeKeeperSolver(false, true, true, false,
+                                                   expected, 100, current, 100));
+    BOOST_CHECK(node::ShouldAbortBeeKeeperSolver(false, false, true, false,
+                                                  expected, 100, expected, 100));
+    BOOST_CHECK(node::ShouldAbortBeeKeeperSolver(false, true, false, false,
+                                                  expected, 100, expected, 100));
+    BOOST_CHECK(node::ShouldAbortBeeKeeperSolver(true, true, true, false,
+                                                  expected, 100, expected, 100));
+
+    std::atomic<bool> wallet_unlocked{true};
+    std::atomic<bool> callback_entered{false};
+    std::atomic<bool> release_callback{false};
+    std::atomic<bool> callback_aborted{false};
+    std::thread active_callback([&] {
+        callback_entered.store(true, std::memory_order_release);
+        while (!release_callback.load(std::memory_order_acquire)) std::this_thread::yield();
+        callback_aborted.store(node::ShouldAbortBeeKeeperSolver(
+            false, true, wallet_unlocked.load(std::memory_order_acquire), false,
+            expected, 100, expected, 100), std::memory_order_release);
+    });
+    const auto callback_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{2}};
+    while (!callback_entered.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < callback_deadline) {
+        std::this_thread::yield();
+    }
+    const bool callback_started{callback_entered.load(std::memory_order_acquire)};
+    wallet_unlocked.store(false, std::memory_order_release);
+    release_callback.store(true, std::memory_order_release);
+    active_callback.join();
+    BOOST_CHECK(callback_started);
+    BOOST_CHECK(callback_aborted.load(std::memory_order_acquire));
+
+    unsigned int submit_calls{0};
+    const auto locked_submit{node::SubmitBeeKeeperSolutionIfCurrent(
+        false, true, false, expected, 100, expected, 100,
+        [&] { ++submit_calls; return true; })};
+    BOOST_CHECK(!locked_submit.has_value());
+    BOOST_CHECK_EQUAL(submit_calls, 0U);
+    const auto stale_submit{node::SubmitBeeKeeperSolutionIfCurrent(
+        false, true, true, expected, 100, current, 100,
+        [&] { ++submit_calls; return true; })};
+    BOOST_CHECK(!stale_submit.has_value());
+    BOOST_CHECK_EQUAL(submit_calls, 0U);
+    const auto disabled_submit{node::SubmitBeeKeeperSolutionIfCurrent(
+        false, false, true, expected, 100, expected, 100,
+        [&] { ++submit_calls; return true; })};
+    BOOST_CHECK(!disabled_submit.has_value());
+    BOOST_CHECK_EQUAL(submit_calls, 0U);
+    const auto cancelled_submit{node::SubmitBeeKeeperSolutionIfCurrent(
+        true, true, true, expected, 100, expected, 100,
+        [&] { ++submit_calls; return true; })};
+    BOOST_CHECK(!cancelled_submit.has_value());
+    BOOST_CHECK_EQUAL(submit_calls, 0U);
+    const auto valid_submit{node::SubmitBeeKeeperSolutionIfCurrent(
+        false, true, true, expected, 100, expected, 100,
+        [&] { ++submit_calls; return true; })};
+    BOOST_REQUIRE(valid_submit.has_value());
+    BOOST_CHECK(*valid_submit);
+    BOOST_CHECK_EQUAL(submit_calls, 1U);
+
+    unsigned int snapshot_calls{0};
+    const auto failed_internal_submit{node::SubmitBeeKeeperSolutionIfCurrent(
+        expected, 100,
+        [&] {
+            ++snapshot_calls;
+            return node::BeeKeeperSubmitSnapshot{false, true, true, expected, 100};
+        },
+        [&] { ++submit_calls; return false; })};
+    BOOST_REQUIRE(failed_internal_submit.has_value());
+    BOOST_CHECK(!*failed_internal_submit);
+    BOOST_CHECK_EQUAL(snapshot_calls, 1U);
+    BOOST_CHECK_EQUAL(submit_calls, 2U);
+
+    const auto locked_snapshot_submit{node::SubmitBeeKeeperSolutionIfCurrent(
+        expected, 100,
+        [&] {
+            ++snapshot_calls;
+            return node::BeeKeeperSubmitSnapshot{false, true, false, expected, 100};
+        },
+        [&] { ++submit_calls; return true; })};
+    BOOST_CHECK(!locked_snapshot_submit.has_value());
+    BOOST_CHECK_EQUAL(snapshot_calls, 2U);
+    BOOST_CHECK_EQUAL(submit_calls, 2U);
 }
 
 // The non-Hive template path must be unchanged on a non-Maza chain

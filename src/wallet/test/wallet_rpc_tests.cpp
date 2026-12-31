@@ -64,7 +64,14 @@ BOOST_AUTO_TEST_CASE(balance_change_checked_add_is_failure_atomic)
 
 BOOST_AUTO_TEST_CASE(wallet_output_credit_uses_active_money_range)
 {
-    const CAmount max_money{Params().GetConsensus().max_money};
+    auto& consensus{const_cast<Consensus::Params&>(Params().GetConsensus())};
+    struct RestoreMaxMoney {
+        Consensus::Params& params;
+        CAmount original;
+        ~RestoreMaxMoney() { params.max_money = original; }
+    } restore{consensus, consensus.max_money};
+    consensus.max_money = 2 * COIN;
+    const CAmount max_money{consensus.max_money};
     CAmount change{-COIN};
     BOOST_CHECK(wallet::AddWalletOutputCredit(change, COIN));
     BOOST_CHECK_EQUAL(change, 0);
@@ -78,7 +85,18 @@ BOOST_AUTO_TEST_CASE(wallet_output_credit_uses_active_money_range)
 
 BOOST_AUTO_TEST_CASE(gettransaction_amount_and_fee_use_checked_balance_deltas)
 {
-    const CAmount max_money{Params().GetConsensus().max_money};
+    auto& consensus{const_cast<Consensus::Params&>(Params().GetConsensus())};
+    struct RestoreMaxMoney {
+        Consensus::Params& params;
+        CAmount original;
+        ~RestoreMaxMoney() { params.max_money = original; }
+    } restore{consensus, consensus.max_money};
+    consensus.max_money = 2 * COIN;
+    const CAmount max_money{consensus.max_money};
+    BOOST_CHECK(wallet::BalanceChangeInMoneyRange(max_money));
+    BOOST_CHECK(wallet::BalanceChangeInMoneyRange(-max_money));
+    BOOST_CHECK(!wallet::BalanceChangeInMoneyRange(max_money + 1));
+    BOOST_CHECK(!wallet::BalanceChangeInMoneyRange(-max_money - 1));
     CAmount net{max_money};
     BOOST_CHECK(wallet::AddBalanceChange(net, -max_money));
     BOOST_CHECK_EQUAL(net, 0);
@@ -471,7 +489,14 @@ BOOST_AUTO_TEST_CASE(add_amount_in_money_range_uses_active_consensus_limit)
 
 BOOST_AUTO_TEST_CASE(simulated_transaction_output_total_uses_active_money_range)
 {
-    const CAmount max_money{Params().GetConsensus().max_money};
+    auto& consensus{const_cast<Consensus::Params&>(Params().GetConsensus())};
+    struct RestoreMaxMoney {
+        Consensus::Params& params;
+        CAmount original;
+        ~RestoreMaxMoney() { params.max_money = original; }
+    } restore{consensus, consensus.max_money};
+    consensus.max_money = 1'000'000;
+    const CAmount max_money{consensus.max_money};
     CAmount output_total{0};
     BOOST_CHECK(AddAmountInMoneyRange(output_total, max_money));
     BOOST_CHECK_EQUAL(output_total, max_money);
@@ -486,7 +511,14 @@ BOOST_AUTO_TEST_CASE(simulated_transaction_output_total_uses_active_money_range)
 
 BOOST_AUTO_TEST_CASE(simulated_transaction_input_total_uses_active_money_range)
 {
-    const CAmount max_money{Params().GetConsensus().max_money};
+    auto& consensus{const_cast<Consensus::Params&>(Params().GetConsensus())};
+    struct RestoreMaxMoney {
+        Consensus::Params& params;
+        CAmount original;
+        ~RestoreMaxMoney() { params.max_money = original; }
+    } restore{consensus, consensus.max_money};
+    consensus.max_money = 1'000'000;
+    const CAmount max_money{consensus.max_money};
     CAmount input_total{0};
     BOOST_CHECK(AddAmountInMoneyRange(input_total, max_money - 1));
     BOOST_CHECK(!AddAmountInMoneyRange(input_total, 2));
@@ -526,7 +558,14 @@ BOOST_AUTO_TEST_CASE(add_hive_population_count_checks_integer_bounds)
 
 BOOST_AUTO_TEST_CASE(getbctinfo_reward_totals_use_active_money_range)
 {
-    const CAmount max_money{Params().GetConsensus().max_money};
+    auto& consensus{const_cast<Consensus::Params&>(Params().GetConsensus())};
+    struct RestoreMaxMoney {
+        Consensus::Params& params;
+        CAmount original;
+        ~RestoreMaxMoney() { params.max_money = original; }
+    } restore{consensus, consensus.max_money};
+    consensus.max_money = 1'000'000;
+    const CAmount max_money{consensus.max_money};
     CAmount one_block_reward{0};
     BOOST_CHECK(AddAmountInMoneyRange(one_block_reward, max_money / 2));
     BOOST_CHECK(AddAmountInMoneyRange(one_block_reward, max_money - max_money / 2));
@@ -600,7 +639,14 @@ BOOST_AUTO_TEST_CASE(sendall_fee_boundary_uses_active_money_range)
 
 BOOST_AUTO_TEST_CASE(sendall_remainder_shares_sum_to_active_money_cap)
 {
-    const CAmount max_money{Params().GetConsensus().max_money};
+    auto& consensus{const_cast<Consensus::Params&>(Params().GetConsensus())};
+    struct RestoreMaxMoney {
+        Consensus::Params& params;
+        CAmount original;
+        ~RestoreMaxMoney() { params.max_money = original; }
+    } restore{consensus, consensus.max_money};
+    consensus.max_money = 1'000'000;
+    const CAmount max_money{consensus.max_money};
     CAmount total{0};
     for (size_t index{0}; index < 3; ++index) {
         CAmount share{0};

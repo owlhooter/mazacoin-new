@@ -60,13 +60,9 @@
 #include <vector>
 
 namespace node {
-bool IsHiveTipStale(const uint256& expected_hash, int expected_height,
-                    const uint256& current_hash, int current_height)
-{
-    return expected_hash != current_hash || expected_height != current_height;
-}
-
-void InstallBeeKeeperWakeCallbacks(wallet::WalletContext& context)
+void InstallBeeKeeperWakeCallbacks(
+    wallet::WalletContext& context,
+    std::shared_ptr<const BeeKeeperWakeContinuationHooks> continuation_hooks)
 {
     if (!context.chain) return;
     // The bee target is the parent-derived compact nBits, which lives only
@@ -77,18 +73,26 @@ void InstallBeeKeeperWakeCallbacks(wallet::WalletContext& context)
         if (context.beekeeper_wallet_added_handler) return;
         LogInfo("Maza BeeKeeper registering wallet-added wake callback\n");
         auto wallet_added_handler{wallet::HandleWalletAdded(
-            context, [node_context](const std::shared_ptr<wallet::CWallet>& wallet) {
+            context, [node_context, continuation_hooks](
+                         const std::shared_ptr<wallet::CWallet>& wallet) {
             const auto wake_state{std::make_shared<maza::BeeKeeperWakeState>()};
             const auto wake_mutex{std::make_shared<std::mutex>()};
             using WakeQueue = node::LatestTipWakeQueue<wallet::CWallet::BeeKeeperAttempt>;
             const auto wake_queue_ref{std::make_shared<std::weak_ptr<WakeQueue>>()};
             const std::weak_ptr<wallet::CWallet> weak_wallet{wallet};
-            auto process_attempt{[weak_wallet, node_context, wake_state, wake_mutex, wake_queue_ref](
+            auto process_attempt{[weak_wallet, node_context, wake_state, wake_mutex, wake_queue_ref,
+                                 continuation_hooks](
                 const wallet::CWallet::BeeKeeperAttempt& attempt,
                 const node::LatestTipWakeQueue<wallet::CWallet::BeeKeeperAttempt>::CancelFlag& cancellation,
                 bool early_out) {
                 const auto wallet{weak_wallet.lock()};
-                if (!wallet || !wallet->IsBeeKeeperEnabled() ||
+                if (!wallet) return;
+                if (continuation_hooks && continuation_hooks->on_attempt_started) {
+                    continuation_hooks->on_attempt_started(wallet->GetName());
+                }
+                if (ShouldCancelBeeKeeperAttempt(
+                                   cancellation->load(std::memory_order_relaxed),
+                                   wallet->IsBeeKeeperEnabled(), !wallet->IsLocked()) ||
                     !node_context->chainman || !node_context->mempool) return;
                 LogInfo("Maza BeeKeeper wake callback entered wallet=%s tip=%s\n",
                         wallet->GetName(), attempt.tip_hash);
@@ -142,8 +146,8 @@ void InstallBeeKeeperWakeCallbacks(wallet::WalletContext& context)
                         return;
                     }
                     const auto attempt_tip{uint256::FromHex(attempt.tip_hash)};
-                    if (!attempt_tip || IsHiveTipStale(*attempt_tip, tip_height,
-                                                       tip_hash, tip_height)) {
+                    if (!attempt_tip || !IsBeeKeeperAttemptCurrent(
+                                            *attempt_tip, tip_height, tip_hash, tip_height)) {
                         LogInfo("Maza BeeKeeper wake rejected attempt bound to stale tip height=%d\n",
                                 tip_height);
                         return;
@@ -177,21 +181,38 @@ void InstallBeeKeeperWakeCallbacks(wallet::WalletContext& context)
                     const auto bins{maza::BinHiveBees(mature_bcts, thread_count)};
                     std::atomic<bool> early_abort{false};
                     const std::function<bool()> abort_requested{[&] {
-                        if (cancellation->load(std::memory_order_relaxed) ||
-                            !wallet->IsBeeKeeperEnabled()) {
+                        if (ShouldCancelBeeKeeperAttempt(
+                                cancellation->load(std::memory_order_relaxed),
+                                wallet->IsBeeKeeperEnabled(), !wallet->IsLocked())) {
                             early_abort.store(true, std::memory_order_relaxed);
                             return true;
                         }
                         if (!early_out) return false;
-                        LOCK(cs_main);
-                        const auto* current_tip{node_context->chainman->ActiveChainstate().m_chain.Tip()};
-                        const bool stale{!current_tip || IsHiveTipStale(
-                            tip_hash, tip_height, current_tip->GetBlockHash(), current_tip->nHeight)};
-                        if (stale) {
-                            early_abort.store(true, std::memory_order_relaxed);
-                            cancellation->store(true, std::memory_order_relaxed);
+                        uint256 current_hash;
+                        int current_height{-1};
+                        {
+                            LOCK(cs_main);
+                            const auto* current_tip{
+                                node_context->chainman->ActiveChainstate().m_chain.Tip()};
+                            if (current_tip) {
+                                current_hash = current_tip->GetBlockHash();
+                                current_height = current_tip->nHeight;
+                            }
                         }
-                        return stale;
+                        const bool stale{!IsBeeKeeperAttemptCurrent(
+                            tip_hash, tip_height, current_hash, current_height)};
+                        // Read wallet gates only after releasing cs_main. This
+                        // avoids lock inversion and uses the freshest safe snapshot.
+                        const bool beekeeper_enabled{wallet->IsBeeKeeperEnabled()};
+                        const bool wallet_unlocked{!wallet->IsLocked()};
+                        if (ShouldAbortBeeKeeperSolver(
+                                cancellation->load(std::memory_order_relaxed),
+                                beekeeper_enabled, wallet_unlocked, early_out,
+                                tip_hash, tip_height, current_hash, current_height)) {
+                            early_abort.store(true, std::memory_order_relaxed);
+                            if (stale) cancellation->store(true, std::memory_order_relaxed);
+                        }
+                        return early_abort.load(std::memory_order_relaxed);
                     }};
                     LogInfo("Maza BeeKeeper candidate tip=%d eligible_bcts=%u first_bct=%s target_bits=%08x\n",
                             tip_height, static_cast<unsigned int>(attempt.eligible_bcts.size()),
@@ -220,6 +241,9 @@ void InstallBeeKeeperWakeCallbacks(wallet::WalletContext& context)
                             return;
                         }
                         const auto& winner{*winner_it};
+                        if (continuation_hooks && continuation_hooks->after_solver_before_submit) {
+                            continuation_hooks->after_solver_before_submit();
+                        }
                         // Solving can span a tip notification. Never submit a
                         // proof solved for the old parent against a newer
                         // active chain tip; the newer wake will build its own
@@ -234,59 +258,124 @@ void InstallBeeKeeperWakeCallbacks(wallet::WalletContext& context)
                                 current_tip_height = current_tip->nHeight;
                             }
                         }
-                        if (IsHiveTipStale(tip_hash, tip_height,
-                                           current_tip_hash, current_tip_height)) {
-                            LogInfo("Maza BeeKeeper wake cancelled stale solution old_height=%d new_height=%d\n",
-                                    tip_height, current_tip_height);
+                        const bool stale_solution{!IsBeeKeeperAttemptCurrent(
+                            tip_hash, tip_height, current_tip_hash, current_tip_height)};
+                        const bool beekeeper_enabled{wallet->IsBeeKeeperEnabled()};
+                        const bool wallet_unlocked{!wallet->IsLocked()};
+                        const bool cancellation_requested{
+                            cancellation->load(std::memory_order_relaxed)};
+                        if (cancellation_requested || !beekeeper_enabled || stale_solution) {
+                            if (stale_solution) {
+                                LogInfo("Maza BeeKeeper wake cancelled stale solution old_height=%d new_height=%d\n",
+                                        tip_height, current_tip_height);
+                            } else {
+                                LogInfo("Maza BeeKeeper wake cancelled after solving because mining was disabled or cancellation was requested\n");
+                            }
                             return;
                         }
-                        if (!wallet->IsBeeKeeperEnabled()) {
-                            LogInfo("Maza BeeKeeper wake cancelled after solving because wallet mining was disabled\n");
-                            return;
+                        if (!wallet_unlocked) {
+                            // Keep the solved attempt on the submission path so
+                            // the final gate can reserve the one unlock retry.
+                            LogInfo("Maza BeeKeeper wallet locked after solving; deferring to final submit gate\n");
                         }
                         bee_nonce = solution->bee;
                         LogInfo("Maza BeeKeeper selected BCT=%s bee=%u range=%u\n",
                                 winner.bct_txid, bee_nonce,
                                 static_cast<unsigned int>(solution->range));
-                        processed = wallet->ProcessHiveBlock(
-                            *node_context->chainman, node_context->mempool.get(),
-                            winner.honey_destination, bee_nonce, winner.bct_height,
-                            winner.community_contribution, winner.bct_txid,
-                            *challenge, &new_block, &state);
-                        if (!processed) {
-                            // A failed submission may race a tip advance inside
-                            // ProcessHiveBlock. Do not arm a retry for the old
-                            // tip; the next tip notification owns its budget.
-                            uint256 retry_tip_hash;
-                            int retry_tip_height{-1};
-                            {
+                        const int64_t delay_ms{node_context->args ?
+                            node_context->args->GetIntArg("-hivecheckdelay", 1) : 1};
+                        const bool retry_early_out{node_context->args ?
+                            node_context->args->GetBoolArg("-hiveearlyout", true) : true};
+                        bool wallet_retry_reserved{false};
+                        const auto submission{node::ProcessHiveBlockWithActiveTipRetry(
+                            [&] {
+                                node::BeeKeeperSubmitSnapshot final_gate_snapshot;
+                                const auto submit_result{node::SubmitBeeKeeperSolutionIfCurrent(
+                                    tip_hash, tip_height,
+                                    [&] {
+                                        {
+                                            LOCK(cs_main);
+                                            const auto* submit_tip{
+                                                node_context->chainman->ActiveChainstate().m_chain.Tip()};
+                                            if (submit_tip) {
+                                                final_gate_snapshot.current_hash = submit_tip->GetBlockHash();
+                                                final_gate_snapshot.current_height = submit_tip->nHeight;
+                                            }
+                                        }
+                                        final_gate_snapshot.cancellation_requested =
+                                            cancellation->load(std::memory_order_relaxed);
+                                        final_gate_snapshot.beekeeper_enabled = wallet->IsBeeKeeperEnabled();
+                                        final_gate_snapshot.wallet_unlocked = !wallet->IsLocked();
+                                        return final_gate_snapshot;
+                                    },
+                                    [&] {
+                                        return wallet->ProcessHiveBlock(
+                                            *node_context->chainman, node_context->mempool.get(),
+                                            winner.honey_destination, bee_nonce, winner.bct_height,
+                                            winner.community_contribution, winner.bct_txid,
+                                            *challenge, &new_block, &state);
+                                    })};
+                                if (!submit_result && !final_gate_snapshot.cancellation_requested &&
+                                    final_gate_snapshot.beekeeper_enabled &&
+                                    !final_gate_snapshot.wallet_unlocked &&
+                                    node::IsBeeKeeperAttemptCurrent(
+                                        tip_hash, tip_height, final_gate_snapshot.current_hash,
+                                        final_gate_snapshot.current_height)) {
+                                    wallet_retry_reserved = wallet->ReserveBeeKeeperRetryForTip(
+                                        tip_hash, tip_height);
+                                }
+                                return submit_result;
+                            },
+                            [&] {
+                                uint256 retry_tip_hash;
+                                int retry_tip_height{-1};
                                 LOCK(cs_main);
                                 const auto* retry_tip{node_context->chainman->ActiveChainstate().m_chain.Tip()};
                                 if (retry_tip) {
                                     retry_tip_hash = retry_tip->GetBlockHash();
                                     retry_tip_height = retry_tip->nHeight;
                                 }
-                            }
-                            if (retry_tip_height >= 0) {
-                                bool retry_armed{false};
-                                {
-                                    std::lock_guard lock{*wake_mutex};
-                                    retry_armed = wake_state->RetryIfActive(
-                                        tip_hash, tip_height,
-                                        retry_tip_hash, retry_tip_height);
+                                return std::pair{retry_tip_hash, retry_tip_height};
+                            },
+                            [&] { return wake_queue_ref->lock(); },
+                            *wake_state, *wake_mutex,
+                            tip_hash, tip_height, attempt,
+                            node::NormalizeHiveCheckDelay(std::chrono::milliseconds{delay_ms}),
+                            retry_early_out)};
+                        processed = submission.processed;
+                        if (submission.cancelled) {
+                            if (wallet_retry_reserved) {
+                                const bool worker_retry_armed{
+                                    node::ArmBeeKeeperWorkerRetryForWalletUnlock(
+                                        *wake_state, *wake_mutex, tip_hash, tip_height, [&] {
+                                            uint256 retry_active_hash;
+                                            int retry_active_height{-1};
+                                            {
+                                                LOCK(cs_main);
+                                                const auto* retry_active_tip{
+                                                    node_context->chainman->ActiveChainstate().m_chain.Tip()};
+                                                if (retry_active_tip) {
+                                                    retry_active_hash = retry_active_tip->GetBlockHash();
+                                                    retry_active_height = retry_active_tip->nHeight;
+                                                }
+                                            }
+                                            return std::pair{retry_active_hash, retry_active_height};
+                                        })};
+                                if (!worker_retry_armed) {
+                                    LogInfo("Maza BeeKeeper unlock retry superseded before worker re-arm height=%d\n",
+                                            tip_height);
                                 }
-                                if (retry_armed) {
-                                    if (const auto queue{wake_queue_ref->lock()}) {
-                                        const int64_t delay_ms{node_context->args ?
-                                            node_context->args->GetIntArg("-hivecheckdelay", 1) : 1};
-                                        const bool retry_early_out{node_context->args ?
-                                            node_context->args->GetBoolArg("-hiveearlyout", true) : true};
-                                        queue->Enqueue(attempt,
-                                            node::NormalizeHiveCheckDelay(std::chrono::milliseconds{delay_ms}),
-                                            retry_early_out);
-                                    }
-                                }
                             }
+                            LogInfo("Maza BeeKeeper submission cancelled before ProcessHiveBlock; wallet_retry_reserved=%d\n",
+                                    wallet_retry_reserved);
+                        }
+                        if (continuation_hooks && continuation_hooks->after_submission) {
+                            continuation_hooks->after_submission(submission, wallet_retry_reserved);
+                        }
+                        if (!submission.cancelled && !submission.processed &&
+                            !submission.retry_queued) {
+                            LogInfo("Maza BeeKeeper submission retry suppressed for stale tip or stopped queue height=%d\n",
+                                    tip_height);
                         }
                     } else if (early_abort.load(std::memory_order_relaxed)) {
                         LogInfo("Maza BeeKeeper wake cancelled early after active tip changed height=%d\n",

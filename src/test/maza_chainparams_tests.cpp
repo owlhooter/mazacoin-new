@@ -45,6 +45,7 @@ void CheckMazaChain(ChainType type, const uint256& expected_hash, const MessageS
     Check(params->Base58Prefix(CChainParams::SCRIPT_ADDRESS) == std::vector<uint8_t>{p2sh}, "Base58 script prefix");
     Check(params->Base58Prefix(CChainParams::SECRET_KEY) == std::vector<uint8_t>{secret}, "Base58 secret prefix");
     Check(consensus.nSubsidyHalvingInterval == 950000 && consensus.maza_subsidy_reduction_height == subsidy_reduction, "legacy subsidy parameters");
+    Check(consensus.max_money == 2'400'000'000 * COIN, "legacy Maza 2.4-billion-coin money limit");
     Check(consensus.BIP34Height == bip34_height && consensus.BIP65Height == bip65_height && consensus.BIP66Height == bip66_height, "legacy buried deployment heights");
     Check(consensus.nPowTargetSpacing == 120 && consensus.nPowTargetTimespan == 480, "legacy difficulty timing");
     // Audit-pinned Maza consensus parameters.
@@ -192,6 +193,12 @@ int main()
         Check(!CChainParams::Main()->GetConsensus().maza.enabled, "upstream main Maza struct inert");
         Check(!CChainParams::TestNet()->GetConsensus().maza.enabled, "upstream test Maza struct inert");
         Check(CChainParams::RegTest()->GetConsensus().maza.enabled, "regtest runs Maza consensus by default");
+        Check(CChainParams::RegTest()->GetConsensus().max_money == 2'400'000'000 * COIN,
+              "Maza regtest uses the legacy 2.4-billion-coin money limit");
+        Check(CChainParams::Main()->GetConsensus().max_money == MAX_MONEY,
+              "upstream main retains the Bitcoin money limit");
+        Check(CChainParams::TestNet()->GetConsensus().max_money == MAX_MONEY,
+              "upstream test retains the Bitcoin money limit");
         Check(CChainParams::RegTest()->GetConsensus().hashGenesisBlock ==
                   uint256{"57939ce0a96bf42965fee5956528a456d0edfb879b8bd699bcbb4786d27b979d"},
               "regtest genesis is legacy Maza 0.16.4 regtest genesis");

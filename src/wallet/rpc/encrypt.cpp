@@ -41,6 +41,7 @@ RPCMethod walletpassphrase()
     int64_t nSleepTime;
     int64_t relock_time;
     uint64_t relock_generation;
+    SecureString strWalletPass;
     // Prevent concurrent calls to walletpassphrase with the same wallet.
     LOCK(pwallet->m_unlock_mutex);
     LOCK(pwallet->m_relock_mutex);
@@ -52,7 +53,6 @@ RPCMethod walletpassphrase()
         }
 
         // Note that the walletpassphrase is stored in request.params[0] which is not mlock()ed
-        SecureString strWalletPass;
         strWalletPass.reserve(100);
         strWalletPass = std::string_view{request.params[0].get_str()};
 
@@ -72,22 +72,28 @@ RPCMethod walletpassphrase()
             throw JSONRPCError(RPC_INVALID_PARAMETER, "passphrase cannot be empty");
         }
 
-        if (!pwallet->Unlock(strWalletPass)) {
-            // Check if the passphrase has a null character (see #27067 for details)
-            if (strWalletPass.find('\0') == std::string::npos) {
-                throw JSONRPCError(RPC_WALLET_PASSPHRASE_INCORRECT, "Error: The wallet passphrase entered was incorrect.");
-            } else {
-                throw JSONRPCError(RPC_WALLET_PASSPHRASE_INCORRECT, "Error: The wallet passphrase entered is incorrect. "
-                                                                    "It contains a null character (ie - a zero byte). "
-                                                                    "If the passphrase was set with a version of this software prior to 25.0, "
-                                                                    "please try again with only the characters up to — but not including — "
-                                                                    "the first null character. If this is successful, please set a new "
-                                                                    "passphrase to avoid this issue in the future.");
-            }
+    }
+
+    // Unlock can wake BeeKeeper. Do not hold cs_wallet here: its node-owned
+    // continuation may wait for the BeeKeeper processing guard, whose owner can
+    // need cs_wallet before releasing that guard. m_relock_mutex still
+    // serializes this unlock with walletlock and scheduled relock callbacks.
+    if (!pwallet->Unlock(strWalletPass)) {
+        // Check if the passphrase has a null character (see #27067 for details)
+        if (strWalletPass.find('\0') == std::string::npos) {
+            throw JSONRPCError(RPC_WALLET_PASSPHRASE_INCORRECT, "Error: The wallet passphrase entered is incorrect.");
+        } else {
+            throw JSONRPCError(RPC_WALLET_PASSPHRASE_INCORRECT, "Error: The wallet passphrase entered is incorrect. "
+                                                                "It contains a null character (ie - a zero byte). "
+                                                                "If the passphrase was set with a version of this software prior to 25.0, "
+                                                                "please try again with only the characters up to — but not including — "
+                                                                "the first null character. If this is successful, please set a new "
+                                                                "passphrase to avoid this issue in the future.");
         }
-
-        pwallet->TopUpKeyPool();
-
+    }
+    pwallet->TopUpKeyPool();
+    {
+        LOCK(pwallet->cs_wallet);
         pwallet->nRelockTime = GetTime() + nSleepTime;
         relock_time = pwallet->nRelockTime;
         relock_generation = ++pwallet->m_relock_generation;

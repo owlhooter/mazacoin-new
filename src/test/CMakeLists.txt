@@ -294,6 +294,10 @@ target_json_data_sources(test_maza
 )
 target_raw_data_sources(test_maza NAMESPACE test::data
   data/asmap.raw
+  data/maza_first_hive_activation_window.raw
+  data/maza_first_hive_parent_header.raw
+  data/maza_first_hive_parent_muhash.raw
+  data/maza_first_hive_block.raw
 )
 
 add_windows_application_manifest(test_maza)
@@ -355,6 +359,15 @@ endif()
 if(ENABLE_IPC)
   add_subdirectory(${PROJECT_SOURCE_DIR}/src/ipc/test ipc)
 endif()
+
+set(MAZA_P017_REPLAY_UTXO_EXPORT "" CACHE FILEPATH "Optional pinned P0-17 historical UTXO TSV export")
+add_test(NAME coinstatsindex_historical_parent_replay
+  COMMAND test_maza --run_test=coinstatsindex_tests/coinstatsindex_historical_parent_replay_coinsdb --log_level=test_suite
+)
+set_tests_properties(coinstatsindex_historical_parent_replay PROPERTIES
+  ENVIRONMENT "MAZA_P017_REPLAY_UTXO_EXPORT=${MAZA_P017_REPLAY_UTXO_EXPORT}"
+  SKIP_REGULAR_EXPRESSION "MAZA_P017_REPLAY_UTXO_EXPORT unset - skipping optional historical replay test"
+)
 
 add_all_test_targets()
 

@@ -719,6 +719,11 @@ static bool DecryptMasterKey(const SecureString& wallet_passphrase, const CMaste
 
 bool CWallet::Unlock(const SecureString& strWalletPassphrase)
 {
+    return Unlock(strWalletPassphrase, /*wake_beekeeper=*/true);
+}
+
+bool CWallet::Unlock(const SecureString& strWalletPassphrase, bool wake_beekeeper)
+{
     LOCK(m_relock_mutex);
     CKeyingMaterial plain_master_key;
     bool unlocked{false};
@@ -738,7 +743,7 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase)
             }
         }
     }
-    if (unlocked) {
+    if (unlocked && wake_beekeeper) {
         // Unlock can make a previously gated Hive attempt eligible without a
         // new block arriving. Wake outside cs_wallet: the continuation may
         // inspect wallet state and enqueue work.
@@ -778,7 +783,14 @@ CWallet::PassphraseChangeResult CWallet::ChangeWalletPassphrase(const SecureStri
         }
     }
 
-    if (result != PassphraseChangeResult::SUCCESS || fWasLocked) Lock();
+    if (result != PassphraseChangeResult::SUCCESS || fWasLocked) {
+        Lock();
+    } else {
+        // Lock() reopened the same-tip retry before the passphrase was rotated.
+        // A successful in-memory unlock must wake BeeKeeper just like the normal
+        // Unlock path, even when no new chain tip arrives during the rotation.
+        WakeBeeKeeperForTip();
+    }
     return result;
 }
 
@@ -1015,7 +1027,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
     }
 
     Lock();
-    if (!Unlock(strWalletPassphrase)) return false;
+    if (!Unlock(strWalletPassphrase, /*wake_beekeeper=*/false)) return false;
     {
         LOCK(cs_wallet);
         SetupWalletGeneration();
@@ -1800,6 +1812,16 @@ bool CWallet::SetBeeKeeperWakeCallbackIfUnset(std::function<void(const BeeKeeper
     return true;
 }
 
+void CWallet::DispatchBeeKeeperWakeCallback(const BeeKeeperAttempt& attempt)
+{
+    std::function<void(const BeeKeeperAttempt&)> callback;
+    {
+        LOCK(cs_wallet);
+        callback = m_beekeeper_wake_callback;
+    }
+    if (callback) callback(attempt);
+}
+
 void CWallet::SetBeeKeeperEnabled(bool enabled)
 {
     std::lock_guard toggle_lock{m_beekeeper_toggle_mutex};
@@ -1830,9 +1852,48 @@ void CWallet::SetBeeKeeperEnabled(bool enabled)
     }
 }
 
+bool CWallet::ReserveBeeKeeperRetryForTip(const uint256& tip_hash, int tip_height)
+{
+    AssertLockNotHeld(cs_wallet);
+    if (tip_hash.IsNull() || tip_height < 0 || !m_chain) return false;
+    const auto* node_context{chain().context()};
+    if (!node_context || !node_context->chainman) return false;
+    {
+        LOCK(cs_main);
+        const auto* active_tip{node_context->chainman->ActiveChainstate().m_chain.Tip()};
+        if (!active_tip || active_tip->GetBlockHash() != tip_hash ||
+            active_tip->nHeight != tip_height) {
+            return false;
+        }
+    }
+    bool reserved{false};
+    {
+        std::lock_guard lock{m_beekeeper_state_mutex};
+        if (!m_beekeeper_enabled.load(std::memory_order_relaxed)) return false;
+        if (m_beekeeper_wake_state.LastTip() != tip_hash ||
+            m_beekeeper_wake_state.LastHeight() != tip_height) {
+            // CWallet::Lock resets the wallet wake state while cancelling a
+            // running solver. Re-bind that cancelled attempt to the still-live
+            // active tip before reserving its one unlock retry.
+            m_beekeeper_wake_state.Reset();
+            if (!m_beekeeper_wake_state.ShouldAttempt(tip_hash, tip_height)) return false;
+        }
+        reserved = m_beekeeper_wake_state.RetryIfActive(
+            tip_hash, tip_height, tip_hash, tip_height);
+    }
+    // Close the unlock race: Unlock may have dispatched its wake after the
+    // node observed the lock but before this reservation was installed.
+    if (reserved && !IsLocked()) WakeBeeKeeperForTip();
+    return reserved;
+}
+
 maza::BeeKeeperWakeState::GateResult CWallet::WakeBeeKeeperForTip()
 {
+    // The node continuation may acquire m_beekeeper_state_mutex and then read
+    // cs_wallet. Callers must release cs_wallet before entering this boundary.
+    AssertLockNotHeld(cs_wallet);
     if (!IsBeeKeeperEnabled()) return maza::BeeKeeperWakeState::GateResult::DISABLED;
+    if (!m_chain) return maza::BeeKeeperWakeState::GateResult::WAIT_CHAIN;
     // Wallets can be opened or manipulated before a node chainstate is
     // attached (notably during shutdown/unload and standalone wallet tests).
     // Do not call ChainImpl::getHeight() until its ChainstateManager exists.
@@ -1966,12 +2027,7 @@ maza::BeeKeeperWakeState::GateResult CWallet::WakeBeeKeeperForTip()
                                  selected.community_contribution, selected.bct_txid,
                                  selected.window_offset, selected.window_count,
                                  {}, tip_hash.ToString(), std::move(eligible_bcts)};
-        std::function<void(const BeeKeeperAttempt&)> callback;
-        {
-            LOCK(cs_wallet);
-            callback = m_beekeeper_wake_callback;
-        }
-        if (callback) callback(attempt);
+        DispatchBeeKeeperWakeCallback(attempt);
     } else {
         if (result == maza::BeeKeeperWakeState::GateResult::WAIT_WALLET) {
             // A locked wallet is a temporary lifecycle gate. Reserve the

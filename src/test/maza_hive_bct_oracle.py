@@ -1364,6 +1364,137 @@ def run_legacy_bct_height_domain_oracle(repo):
     print('Pinned 0.16.4 signed BCT-height narrowing is guarded by a full-gate UINT32_MAX no-lookup regression')
 
 
+def run_legacy_subsidy_oracle(repo, output):
+    validation = source(repo, 'validation.cpp')
+    start = validation.index('CAmount GetBlockSubsidy(')
+    end = validation.index('\n// Maza: Hive:', start)
+    legacy_function = validation[start:end]
+    reward_start = validation.index('    CAmount blockReward = GetBlockSubsidy(pindex->nHeight, chainparams.GetConsensus());')
+    reward_end = validation.index('    if (block.vtx[0]->GetValueOut() > blockReward)', reward_start)
+    legacy_reward = validation[reward_start:reward_end]
+    harness = r'''#include <cstdint>
+#include <cstdio>
+using CAmount = int64_t;
+constexpr CAmount COIN = 100000000;
+namespace legacy_oracle {
+namespace Consensus { struct Params { int nSubsidyHalvingInterval; bool fPowAllowMinDifficultyBlocks; }; }
+struct Index { int nHeight; const Index* pprev; bool minotaur_active; };
+struct ChainParams { Consensus::Params consensus; const Consensus::Params& GetConsensus() const { return consensus; } };
+struct Block { bool hive; bool IsHiveMined(const Consensus::Params&) const { return hive; } };
+inline bool IsMinotaurXEnabled(const Index* parent, const Consensus::Params&) { return parent && parent->minotaur_active; }
+'''
+    suffix = r'''
+CAmount LegacyBlockReward(const Index* pindex, const Block& block,
+                          const ChainParams& chainparams, CAmount nFees)
+{
+'''
+    suffix += legacy_reward + r'''
+    return blockReward;
+}
+}
+int main()
+{
+    using namespace legacy_oracle;
+    const ChainParams chainparams{{950000, false}};
+    const struct MainnetCase { int height; CAmount expected; } mainnet_cases[] = {
+        {100000, 1000 * COIN}, {1050000, 500 * COIN},
+        {2000000, 250 * COIN}, {2129674, 250 * COIN},
+        {2950000, 125 * COIN},
+        {3900000, 625 * COIN / 10}, {4850000, 3125 * COIN / 100},
+        {5800000, 15625 * COIN / 1000},
+    };
+    int failures = 0;
+    for (const auto& c : mainnet_cases) {
+        if (GetBlockSubsidy(c.height, chainparams.consensus) != c.expected) {
+            std::fprintf(stderr, "FAIL legacy mainnet subsidy at %d\\n", c.height);
+            ++failures;
+        }
+    }
+    if (!failures) std::puts("8 pinned Maza 0.16.4 mainnet subsidy vectors passed");
+    const Index active_parent{3900000, nullptr, true};
+    const Index inactive_parent{3900000, nullptr, false};
+    const CAmount subsidy{625 * COIN / 10};
+    const CAmount fees{3 * COIN};
+    const struct Case { const char* name; const Index* parent; bool hive; CAmount expected; } cases[] = {
+        {"active Hive", &active_parent, true, subsidy + (subsidy >> 1) + fees},
+        {"inactive Hive", &inactive_parent, true, subsidy + fees},
+        {"active ordinary PoW", &active_parent, false, subsidy + fees},
+    };
+    for (const auto& c : cases) {
+        const Block block{c.hive};
+        const Index child{active_parent.nHeight + 1, c.parent, false};
+        const CAmount actual = LegacyBlockReward(&child, block, chainparams, fees);
+        if (actual != c.expected) {
+            std::fprintf(stderr, "FAIL legacy reward %s: got %lld expected %lld\\n",
+                         c.name, static_cast<long long>(actual),
+                         static_cast<long long>(c.expected));
+            ++failures;
+        }
+    }
+    const Index first_hive_active_parent{2129673, nullptr, true};
+    const Index first_hive_inactive_parent{2129673, nullptr, false};
+    const CAmount first_hive_subsidy{250 * COIN};
+    const struct HistoricalRewardCase {
+        const char* name;
+        const Index* parent;
+        CAmount expected;
+    } historical_cases[] = {
+        {"first historical Hive", &first_hive_active_parent,
+         first_hive_subsidy + (first_hive_subsidy >> 1)},
+        {"first historical Hive with inactive parent", &first_hive_inactive_parent,
+         first_hive_subsidy},
+    };
+    for (const auto& c : historical_cases) {
+        const Block block{true};
+        const Index child{c.parent->nHeight + 1, c.parent, false};
+        if (LegacyBlockReward(&child, block, chainparams, 0) != c.expected) {
+            std::fprintf(stderr, "FAIL legacy %s subsidy\\n", c.name);
+            ++failures;
+        }
+    }
+    const Consensus::Params testnet_params{950000, true};
+    const struct TestnetCase { int height; CAmount expected; } testnet_cases[] = {
+        {10, 1000 * COIN}, {950010, 500 * COIN}, {1900010, 250 * COIN},
+    };
+    for (const auto& c : testnet_cases) {
+        if (GetBlockSubsidy(c.height, testnet_params) != c.expected) {
+            std::fprintf(stderr, "FAIL legacy testnet subsidy at %d\\n", c.height);
+            ++failures;
+        }
+    }
+    const ChainParams testnet_chainparams{{950000, true}};
+    const Index testnet_active_parent{950010, nullptr, true};
+    const Index testnet_inactive_parent{950010, nullptr, false};
+    const CAmount testnet_subsidy{500 * COIN};
+    const struct TestnetRewardCase { const char* name; const Index* parent; bool hive; CAmount expected; } testnet_reward_cases[] = {
+        {"testnet active Hive", &testnet_active_parent, true,
+         testnet_subsidy + (testnet_subsidy >> 1) + fees},
+        {"testnet inactive Hive", &testnet_inactive_parent, true, testnet_subsidy + fees},
+        {"testnet active ordinary PoW", &testnet_active_parent, false, testnet_subsidy + fees},
+    };
+    for (const auto& c : testnet_reward_cases) {
+        const Block block{c.hive};
+        const Index child{testnet_active_parent.nHeight + 1, c.parent, false};
+        if (LegacyBlockReward(&child, block, testnet_chainparams, fees) != c.expected) {
+            std::fprintf(stderr, "FAIL legacy %s reward\\n", c.name);
+            ++failures;
+        }
+    }
+    if (!failures) std::puts("3 pinned Maza 0.16.4 Hive/PoW activation and fee reward rows passed");
+    if (!failures) std::puts("2 pinned Maza 0.16.4 first-Hive historical reward rows passed");
+    if (!failures) std::puts("3 pinned Maza 0.16.4 testnet subsidy vectors passed");
+    if (!failures) std::puts("3 pinned Maza 0.16.4 testnet reward-composition rows passed");
+    return failures != 0;
+}
+'''
+    harness_path = output / 'legacy_maza_subsidy_oracle.cpp'
+    harness_path.write_text(harness + legacy_function + suffix)
+    executable = output / 'legacy_maza_subsidy_oracle'
+    subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++17', '-O2',
+                    str(harness_path), '-o', str(executable)], check=True)
+    print(subprocess.check_output([str(executable)], text=True), end='')
+
+
 def main(repo, output):
     output.mkdir(parents=True, exist_ok=True)
     subprocess.run(['git', '-C', repo, 'cat-file', '-e', f'{PIN}^{{commit}}'], check=True)
@@ -1495,6 +1626,7 @@ inline Result Evaluate(int blockHeight, uint32_t bctClaimedHeight, uint32_t beeN
     print(f'{len(shared[0].splitlines())} native/legacy/UBSan matches')
     run_legacy_follower_oracle(repo, output)
     run_legacy_age_oracle(repo, output)
+    run_legacy_subsidy_oracle(repo, output)
     run_legacy_proof_decode_oracle(repo, output)
     run_legacy_challenge_hash_oracle(repo, output)
     run_legacy_challenge_ancestry_oracle(repo, output)

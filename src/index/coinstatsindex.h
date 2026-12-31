@@ -10,6 +10,7 @@
 #include <crypto/muhash.h>
 #include <index/base.h>
 #include <interfaces/chain.h>
+#include <kernel/coinstats.h>
 #include <uint256.h>
 
 #include <cstddef>
@@ -18,17 +19,40 @@
 #include <optional>
 
 class CBlockIndex;
+class CBlock;
+class VersionBitsCache;
+namespace Consensus {
+struct Params;
+}
 namespace kernel {
 struct CCoinsStats;
 }
 
 inline constexpr bool DEFAULT_COINSTATSINDEX{false};
 
+/** Validate the range and flow identities carried by a CoinStatsIndex result. */
+bool IsValidCoinStatsIndexState(const kernel::CCoinsStats& stats);
+
+/** Return indexed block subsidy, including an active Maza Hive bonus when marked. */
+CAmount GetIndexedBlockSubsidy(int height, const CBlock& block,
+                               const Consensus::Params& params, bool hive_active);
+
+/** Return indexed subsidy using MinotaurX activation derived from the parent branch. */
+CAmount GetIndexedBlockSubsidy(const CBlockIndex* parent, int height, const CBlock& block,
+                               const Consensus::Params& params, VersionBitsCache& cache);
+
+/** Add a parent-derived block subsidy to the cumulative CoinStatsIndex subsidy total. */
+bool AccumulateIndexedBlockSubsidy(CAmount& total_subsidy, CAmount& indexed_subsidy,
+                                   const CBlockIndex* parent, int height, const CBlock& block,
+                                   const Consensus::Params& params, VersionBitsCache& cache);
+
 /**
  * CoinStatsIndex maintains statistics on the UTXO set.
  */
 class CoinStatsIndex final : public BaseIndex
 {
+    friend class CoinStatsIndexTestAccess;
+
 private:
     std::unique_ptr<BaseIndex::DB> m_db;
 

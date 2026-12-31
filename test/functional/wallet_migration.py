@@ -14,6 +14,7 @@ import time
 from decimal import Decimal
 
 from test_framework.address import (
+    base58_to_byte,
     key_to_p2pkh,
     key_to_p2wpkh,
     script_to_p2sh,
@@ -31,6 +32,7 @@ from test_framework.util import (
     assert_raises_rpc_error,
     find_vout_for_address,
     sha256sum_file,
+    wait_until,
 )
 from test_framework.wallet_util import (
     get_generate_key,
@@ -577,6 +579,68 @@ class WalletMigrationTest(BitcoinTestFramework):
         wallet.gettransaction(txid)
 
         assert_equal(bals, wallet.getbalances())
+
+    def test_migrate_mature_hive_bct(self):
+        self.log.info("Test migration discovers and mines a mature wallet-owned Hive BCT")
+        self.master_node = self.nodes[0]
+        self.old_node = self.nodes[1]
+        default_wallet = self.master_node.get_wallet_rpc(self.default_wallet_name)
+        miner_address = default_wallet.getnewaddress()
+        current_height = self.master_node.getblockcount()
+        if current_height < 1500:
+            self.master_node.generatetoaddress(1500 - current_height, miner_address)
+
+        wallet_name = "migrate_mature_hive_bct"
+        legacy_wallet = self.create_legacy_wallet(wallet_name)
+        honey_wif = legacy_wallet.dumpprivkey(legacy_wallet.getnewaddress("", "legacy"))
+        change_wif = legacy_wallet.dumpprivkey(legacy_wallet.getnewaddress("", "legacy"))
+        assert_equal(base58_to_byte(honey_wif)[1], 239)
+        assert_equal(base58_to_byte(change_wif)[1], 239)
+
+        source_name = "mature_hive_bct_source"
+        self.master_node.createwallet(source_name)
+        source_wallet = self.master_node.get_wallet_rpc(source_name)
+        hive_addresses = []
+        for private_key in (honey_wif, change_wif):
+            info = self.master_node.getdescriptorinfo(f"pkh({private_key})")
+            descriptor = f"{info['descriptor']}#{info['checksum']}"
+            imported = source_wallet.importdescriptors([{
+                "desc": descriptor,
+                "timestamp": "now",
+                "active": False,
+            }])[0]
+            assert_equal(imported["success"], True)
+            address = self.master_node.deriveaddresses(descriptor)[0]
+            assert_equal(source_wallet.getaddressinfo(address)["ismine"], True)
+            hive_addresses.append(address)
+
+        default_wallet.sendtoaddress(source_wallet.getnewaddress(), 10000)
+        self.master_node.generatetoaddress(1, miner_address)
+        bct_txid = source_wallet.createbees(128, False, hive_addresses[0], hive_addresses[1])
+        self.master_node.generatetoaddress(1, miner_address)
+        source_wallet.unloadwallet()
+
+        legacy_wallet.unloadwallet()
+        wallet_dat = self.old_node.wallets_path / wallet_name / "wallet.dat"
+        self.erase_bdb_record(wallet_dat, b"bestblock_nomerkle")
+        self.erase_bdb_record(wallet_dat, b"bestblock")
+        shutil.copytree(
+            self.old_node.wallets_path / wallet_name,
+            self.master_node.wallets_path / wallet_name,
+            dirs_exist_ok=True,
+        )
+
+        self.master_node.generatetoaddress(41, miner_address)
+        tip_before_migration = self.master_node.getblockcount()
+        with self.master_node.assert_debug_log(expected_msgs=["Rescanning"], unexpected_msgs=[]):
+            self.master_node.migratewallet(wallet_name)
+
+        migrated_wallet = self.master_node.get_wallet_rpc(wallet_name)
+        bct_info = migrated_wallet.getbctinfo(bct_txid)
+        assert_equal(bct_info["bee_count"], 128)
+        assert_equal(bct_info["bee_status"], "mature")
+        wait_until(lambda: self.master_node.getblockcount() > tip_before_migration, timeout=60)
+        assert_greater_than(self.master_node.getblockcount(), tip_before_migration)
 
     def test_nonexistent(self):
         self.log.info("Check migratewallet errors for nonexistent wallets")
@@ -1800,6 +1864,7 @@ class WalletMigrationTest(BitcoinTestFramework):
         self.test_solvable_no_privs()
         self.test_loading_failure_after_migration()
         self.test_missing_bestblock()
+        self.test_migrate_mature_hive_bct()
 
         # Note: After this test the first 250 blocks of 'master_node' are pruned
         self.unsynced_wallet_on_pruned_node_fails()

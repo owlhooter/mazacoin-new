@@ -8,6 +8,7 @@
 #include <consensus/validation.h>
 #include <policy/feerate.h>
 #include <primitives/transaction.h>
+#include <test/util/random.h>
 
 #include <limits>
 #include <utility>
@@ -33,6 +34,14 @@ BOOST_AUTO_TEST_CASE(MazaMoneyRangeTest)
     BOOST_CHECK(maza::MazaMoneyRange(CAmount{22'000'000} * COIN));
     BOOST_CHECK(maza::MazaMoneyRange(maza::MAX_OUTPUT_TOTAL));
     BOOST_CHECK(!maza::MazaMoneyRange(maza::MAX_OUTPUT_TOTAL + 1));
+}
+
+BOOST_AUTO_TEST_CASE(RandMoneyUsesMazaOutputRange)
+{
+    struct MaxOutputRandom : RandomMixin<MaxOutputRandom> {
+        uint64_t rand64() noexcept { return static_cast<uint64_t>(maza::MAX_OUTPUT_TOTAL); }
+    } rng;
+    BOOST_CHECK_EQUAL(RandMoney(rng), maza::MAX_OUTPUT_TOTAL);
 }
 
 BOOST_AUTO_TEST_CASE(MazaAmountAddTest)
@@ -66,6 +75,52 @@ BOOST_AUTO_TEST_CASE(CheckedArithAddTest)
     BOOST_CHECK(!maza::CheckedArithAdd(max_value, arith_uint256{1}));
 }
 
+BOOST_AUTO_TEST_CASE(CheckedWideMazaAmountAddTest)
+{
+    arith_uint256 total{0};
+    for (int i{0}; i < 3; ++i) {
+        const auto updated{maza::CheckedWideMazaAmountAdd(total, maza::MAX_OUTPUT_TOTAL)};
+        const bool update_succeeded{updated.has_value()};
+        BOOST_REQUIRE(update_succeeded);
+        total = *updated;
+    }
+    const bool exceeds_money_range{total > arith_uint256{static_cast<uint64_t>(maza::MAX_OUTPUT_TOTAL)}};
+    const bool has_expected_total{total == arith_uint256{static_cast<uint64_t>(maza::MAX_OUTPUT_TOTAL)} * 3};
+    BOOST_CHECK(exceeds_money_range);
+    BOOST_CHECK(has_expected_total);
+
+    const auto before_invalid{total};
+    const bool rejects_negative{!maza::CheckedWideMazaAmountAdd(total, -1).has_value()};
+    const bool rejects_over_range{!maza::CheckedWideMazaAmountAdd(total, maza::MAX_OUTPUT_TOTAL + 1).has_value()};
+    BOOST_CHECK(rejects_negative);
+    BOOST_CHECK(rejects_over_range);
+    const bool total_unchanged{total == before_invalid};
+    BOOST_CHECK(total_unchanged);
+
+    const arith_uint256 max_value{~arith_uint256{0}};
+    const bool rejects_wide_overflow{!maza::CheckedWideMazaAmountAdd(max_value, 1).has_value()};
+    BOOST_CHECK(rejects_wide_overflow);
+    const bool max_value_unchanged{max_value == ~arith_uint256{0}};
+    BOOST_CHECK(max_value_unchanged);
+}
+
+BOOST_AUTO_TEST_CASE(CheckedWideMazaCumulativeVolumeBoundaryTest)
+{
+    arith_uint256 volume{0};
+    const arith_uint256 per_value{static_cast<uint64_t>(maza::MAX_OUTPUT_TOTAL)};
+    for (int i{0}; i < 3; ++i) {
+        const auto updated{maza::CheckedArithAdd(volume, per_value)};
+        BOOST_REQUIRE(updated.has_value());
+        volume = *updated;
+    }
+    const bool exact_total{volume == per_value * 3};
+    BOOST_CHECK(exact_total);
+    const bool exceeds_limit{volume > per_value};
+    BOOST_CHECK(exceeds_limit);
+    const bool rejects_overflow{!maza::CheckedArithAdd(~arith_uint256{0}, per_value).has_value()};
+    BOOST_CHECK(rejects_overflow);
+}
+
 BOOST_AUTO_TEST_CASE(CheckedArithSubtractToCAmountTest)
 {
     BOOST_CHECK_EQUAL(*maza::CheckedArithSubtractToCAmount(arith_uint256{10}, arith_uint256{4}), 6);
@@ -75,6 +130,61 @@ BOOST_AUTO_TEST_CASE(CheckedArithSubtractToCAmountTest)
     BOOST_CHECK_EQUAL(*maza::CheckedArithSubtractToCAmount(max_camount, arith_uint256{0}),
                       std::numeric_limits<CAmount>::max());
     BOOST_CHECK(!maza::CheckedArithSubtractToCAmount(max_camount + 1, arith_uint256{0}));
+}
+
+BOOST_AUTO_TEST_CASE(CheckedArithDifferenceToCAmountTest)
+{
+    const auto positive_delta{maza::CheckedArithDifferenceToCAmount(arith_uint256{10}, arith_uint256{4})};
+    BOOST_REQUIRE(positive_delta);
+    BOOST_CHECK_EQUAL(*positive_delta, 6);
+    const auto reversed_delta{maza::CheckedArithDifferenceToCAmount(arith_uint256{4}, arith_uint256{5})};
+    BOOST_CHECK(!reversed_delta);
+    const arith_uint256 max_camount{static_cast<uint64_t>(std::numeric_limits<CAmount>::max())};
+    const auto max_delta{maza::CheckedArithDifferenceToCAmount(max_camount, arith_uint256{0})};
+    BOOST_REQUIRE(max_delta);
+    BOOST_CHECK_EQUAL(*max_delta, std::numeric_limits<CAmount>::max());
+    const auto overflowing_delta{maza::CheckedArithDifferenceToCAmount(max_camount + 1, arith_uint256{0})};
+    BOOST_CHECK(!overflowing_delta);
+    const arith_uint256 beyond_signed_range{(arith_uint256{1} << 64) + 7};
+    const auto wide_remainder{maza::CheckedArithDifferenceToCAmount(beyond_signed_range, arith_uint256{3})};
+    BOOST_CHECK(!wide_remainder);
+}
+
+BOOST_AUTO_TEST_CASE(CheckedCAmountDifferenceTest)
+{
+    const auto positive_delta{maza::CheckedCAmountDifference(10, 4)};
+    BOOST_REQUIRE(positive_delta);
+    BOOST_CHECK_EQUAL(*positive_delta, 6);
+    BOOST_CHECK_EQUAL(*maza::CheckedCAmountDifference(std::numeric_limits<CAmount>::max(), 0),
+                      std::numeric_limits<CAmount>::max());
+    BOOST_CHECK(!maza::CheckedCAmountDifference(4, 5));
+    BOOST_CHECK(!maza::CheckedCAmountDifference(-1, 0));
+    BOOST_CHECK(!maza::CheckedCAmountDifference(5, -1));
+}
+
+BOOST_AUTO_TEST_CASE(CheckedCAmountSumTest)
+{
+    const auto empty{maza::CheckedCAmountSum({})};
+    BOOST_REQUIRE(empty);
+    BOOST_CHECK_EQUAL(*empty, 0);
+    const auto valid{maza::CheckedCAmountSum({3, 4, 5})};
+    BOOST_REQUIRE(valid);
+    BOOST_CHECK_EQUAL(*valid, 12);
+    const auto maximum{maza::CheckedCAmountSum({std::numeric_limits<CAmount>::max(), 0})};
+    BOOST_REQUIRE(maximum);
+    BOOST_CHECK_EQUAL(*maximum, std::numeric_limits<CAmount>::max());
+    BOOST_CHECK(!maza::CheckedCAmountSum({std::numeric_limits<CAmount>::max(), 1}));
+    BOOST_CHECK(!maza::CheckedCAmountSum({5, -1}));
+}
+
+BOOST_AUTO_TEST_CASE(CheckedArithToMazaAmountTest)
+{
+    BOOST_CHECK_EQUAL(*maza::CheckedArithToMazaAmount(arith_uint256{0}), 0);
+    BOOST_CHECK_EQUAL(*maza::CheckedArithToMazaAmount(arith_uint256{static_cast<uint64_t>(maza::MAX_OUTPUT_TOTAL)}),
+                      maza::MAX_OUTPUT_TOTAL);
+    BOOST_CHECK(!maza::CheckedArithToMazaAmount(arith_uint256{static_cast<uint64_t>(maza::MAX_OUTPUT_TOTAL)} + 1));
+    BOOST_CHECK(!maza::CheckedArithToMazaAmount(
+        arith_uint256{static_cast<uint64_t>(std::numeric_limits<CAmount>::max())}));
 }
 
 BOOST_AUTO_TEST_CASE(MazaCheckTransactionOutputBoundary)
@@ -95,6 +205,23 @@ BOOST_AUTO_TEST_CASE(MazaCheckTransactionOutputBoundary)
     const auto [over_limit, over_limit_reason] = check_transaction(maza::MAX_OUTPUT_TOTAL + 1, maza::MAX_OUTPUT_TOTAL);
     BOOST_CHECK(!over_limit);
     BOOST_CHECK_EQUAL(over_limit_reason, "bad-txns-vout-toolarge");
+
+    CMutableTransaction exact_total_tx;
+    exact_total_tx.vin.emplace_back();
+    exact_total_tx.vin.front().scriptSig = CScript() << OP_1 << OP_1;
+    exact_total_tx.vout.emplace_back(maza::MAX_OUTPUT_TOTAL - 1, CScript{});
+    exact_total_tx.vout.emplace_back(1, CScript{});
+    TxValidationState exact_total_state;
+    BOOST_CHECK(CheckTransaction(CTransaction{exact_total_tx}, exact_total_state, maza::MAX_OUTPUT_TOTAL));
+
+    CMutableTransaction over_total_tx;
+    over_total_tx.vin.emplace_back();
+    over_total_tx.vin.front().scriptSig = CScript() << OP_1 << OP_1;
+    over_total_tx.vout.emplace_back(maza::MAX_OUTPUT_TOTAL, CScript{});
+    over_total_tx.vout.emplace_back(1, CScript{});
+    TxValidationState over_total_state;
+    BOOST_CHECK(!CheckTransaction(CTransaction{over_total_tx}, over_total_state, maza::MAX_OUTPUT_TOTAL));
+    BOOST_CHECK_EQUAL(over_total_state.GetRejectReason(), "bad-txns-txouttotal-toolarge");
 }
 
 BOOST_AUTO_TEST_CASE(CheckTransactionRejectsWideCapOutputOverflow)

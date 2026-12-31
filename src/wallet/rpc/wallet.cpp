@@ -8,8 +8,10 @@
 #include <wallet/rpc/wallet.h>
 
 #include <limits>
+#include <stdexcept>
 
 #include <coins.h>
+#include <consensus/maza_amount.h>
 #include <consensus/maza_hive_bct_script.h>
 #include <consensus/maza_hive_proof_decode.h>
 #include <deploymentstatus.h>
@@ -668,8 +670,19 @@ static RPCMethod getwalletinfo()
     obj.pushKV("walletname", pwallet->GetName());
     obj.pushKV("walletversion", latest_legacy_wallet_minversion);
     obj.pushKV("format", pwallet->GetDatabase().Format());
-    const auto balances{GetBalance(*pwallet, /*min_depth=*/0, /*avoid_reuse=*/false,
-                                   /*include_nonmempool=*/false)};
+    const auto balances{[&] {
+        try {
+            return GetBalance(*pwallet, /*min_depth=*/0, /*avoid_reuse=*/false,
+                              /*include_nonmempool=*/false);
+        } catch (const std::overflow_error& e) {
+            throw JSONRPCError(RPC_WALLET_ERROR, e.what());
+        }
+    }()};
+    if (!maza::MazaMoneyRange(balances.m_mine_trusted) ||
+        !maza::MazaMoneyRange(balances.m_mine_untrusted_pending) ||
+        !maza::MazaMoneyRange(balances.m_mine_immature)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Wallet balance component exceeds the active Maza money range");
+    }
     obj.pushKV("balance", ValueFromAmount(balances.m_mine_trusted));
     obj.pushKV("unconfirmed_balance", ValueFromAmount(balances.m_mine_untrusted_pending));
     obj.pushKV("immature_balance", ValueFromAmount(balances.m_mine_immature));

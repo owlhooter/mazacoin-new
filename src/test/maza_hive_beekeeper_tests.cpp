@@ -1,5 +1,6 @@
 // Distributed under the MIT software license, see COPYING.
 #include <consensus/maza_hive_beekeeper.h>
+#include <node/maza_hive_beekeeper.h>
 #include <node/maza_hive_wake_queue.h>
 #include <uint256.h>
 
@@ -52,6 +53,14 @@ int main()
           !maza::BeeKeeperWakeState::RetryBelongsToTip(tip_b, 104, tip_a, 105));
     check("same hash at a different height cannot inherit retry",
           !maza::BeeKeeperWakeState::RetryBelongsToTip(tip_b, 104, tip_b, 105));
+    check("active enabled unlocked wallet does not cancel BeeKeeper attempt",
+          !node::ShouldCancelBeeKeeperAttempt(false, true, true));
+    check("explicit queue cancellation stops BeeKeeper attempt",
+          node::ShouldCancelBeeKeeperAttempt(true, true, true));
+    check("disabled BeeKeeper stops BeeKeeper attempt",
+          node::ShouldCancelBeeKeeperAttempt(false, false, true));
+    check("wallet lock stops BeeKeeper attempt",
+          node::ShouldCancelBeeKeeperAttempt(false, true, false));
     state.Reset();
     check("active tip is recorded before failed submission",
           state.ShouldAttempt(tip_b, 104));
@@ -61,7 +70,344 @@ int main()
           state.ShouldAttempt(tip_b, 104));
     check("stale failed submission cannot arm retry",
           !state.RetryIfActive(tip_b, 104, tip_a, 105));
+    std::mutex submission_mutex;
     state.Reset();
+    unsigned int submission_calls{0};
+    const auto retry_result{node::ProcessHiveBlockWithActiveTipRetry(
+        [&] { ++submission_calls; return false; },
+        [&] { return std::pair{tip_b, 104}; },
+        [&] { return std::shared_ptr<node::LatestTipWakeQueue<int>>{}; },
+        state, submission_mutex, tip_b, 104, 7, std::chrono::milliseconds{1}, true)};
+    check("production submission helper invokes submit once and suppresses retry without a live queue",
+          submission_calls == 1 && !retry_result.processed && !retry_result.retry_queued);
+    check("submission helper arms retry only against the current active tip",
+          state.ShouldAttempt(tip_b, 104));
+    state.Reset();
+    unsigned int guarded_submission_calls{0};
+    unsigned int active_tip_reads{0};
+    unsigned int queue_reads{0};
+    const auto cancelled_result{node::ProcessHiveBlockWithActiveTipRetry(
+        [&] {
+            return node::SubmitBeeKeeperSolutionIfCurrent(
+                false, true, false, tip_b, 104, tip_b, 104,
+                [&] { ++guarded_submission_calls; return true; });
+        },
+        [&] { ++active_tip_reads; return std::pair{tip_b, 104}; },
+        [&] { ++queue_reads; return std::shared_ptr<node::LatestTipWakeQueue<int>>{}; },
+        state, submission_mutex, tip_b, 104, 8, std::chrono::milliseconds{1}, true)};
+    check("cancelled pre-submit gate suppresses side effect and retry resolution",
+          cancelled_result.cancelled && !cancelled_result.processed &&
+          !cancelled_result.retry_queued && guarded_submission_calls == 0 &&
+          active_tip_reads == 0 && queue_reads == 0);
+    std::mutex wake_result_mutex;
+    std::condition_variable wake_result_ready;
+    std::vector<node::BeeKeeperSubmissionResult> wake_results;
+    std::atomic<bool> wallet_unlocked{false};
+    unsigned int wake_side_effects{0};
+    state.Reset();
+    {
+        node::LatestTipWakeQueue<int> queue{[&](const int&, const auto&, bool) {
+            const auto result{node::ProcessHiveBlockWithActiveTipRetry(
+                [&] {
+                    return node::SubmitBeeKeeperSolutionIfCurrent(
+                        false, true, wallet_unlocked.load(std::memory_order_acquire),
+                        tip_b, 104, tip_b, 104,
+                        [&] { ++wake_side_effects; return true; });
+                },
+                [&] { return std::pair{tip_b, 104}; },
+                [&] { return std::shared_ptr<node::LatestTipWakeQueue<int>>{}; },
+                state, submission_mutex, tip_b, 104, 9,
+                std::chrono::milliseconds{1}, true)};
+            {
+                std::lock_guard lock{wake_result_mutex};
+                wake_results.push_back(result);
+            }
+            wake_result_ready.notify_all();
+        }};
+        queue.Enqueue(1, std::chrono::milliseconds{1}, true);
+        {
+            std::unique_lock lock{wake_result_mutex};
+            wake_result_ready.wait_for(lock, std::chrono::seconds{2}, [&] {
+                return wake_results.size() >= 1;
+            });
+        }
+        wallet_unlocked.store(true, std::memory_order_release);
+        queue.Enqueue(1, std::chrono::milliseconds{1}, true);
+        {
+            std::unique_lock lock{wake_result_mutex};
+            wake_result_ready.wait_for(lock, std::chrono::seconds{2}, [&] {
+                return wake_results.size() >= 2;
+            });
+        }
+    }
+    check("later unlock wake retries cancelled work without duplicate retry",
+          wake_results.size() == 2 && wake_results[0].cancelled &&
+          !wake_results[0].processed && !wake_results[0].retry_queued &&
+          !wake_results[1].cancelled && wake_results[1].processed &&
+          !wake_results[1].retry_queued && wake_side_effects == 1);
+    maza::BeeKeeperWakeState worker_retry_state;
+    std::mutex worker_retry_mutex;
+    worker_retry_state.ShouldAttempt(tip_b, 104);
+    const bool worker_retry_armed{node::ArmBeeKeeperWorkerRetryForWalletUnlock(
+        worker_retry_state, worker_retry_mutex, tip_b, 104,
+        [&] { return std::pair{tip_b, 104}; })};
+    const bool worker_retry_delivered{worker_retry_state.ShouldAttempt(tip_b, 104)};
+    check("wallet unlock re-arms the node worker for exactly one same-tip continuation",
+          worker_retry_armed && worker_retry_delivered &&
+              !worker_retry_state.ShouldAttempt(tip_b, 104));
+    maza::BeeKeeperWakeState pending_retry_state;
+    std::mutex pending_retry_mutex;
+    pending_retry_state.ShouldAttempt(tip_b, 104);
+    const bool stale_retry_armed{node::ArmBeeKeeperWorkerRetryForWalletUnlock(
+        pending_retry_state, pending_retry_mutex, tip_b, 104,
+        [&] { return std::pair{tip_a, 105}; })};
+    const bool stale_callback_rejected{node::IsHiveTipStale(tip_b, 104, tip_a, 105)};
+    const bool new_tip_supersedes_retry{pending_retry_state.ShouldAttempt(tip_a, 105)};
+    check("new active tip supersedes pending unlock retry before worker state changes",
+          !stale_retry_armed && stale_callback_rejected && new_tip_supersedes_retry &&
+              !pending_retry_state.ShouldAttempt(tip_a, 105));
+    unsigned int stale_solver_entries{0};
+    if (node::IsBeeKeeperAttemptCurrent(tip_b, 104, tip_a, 105)) ++stale_solver_entries;
+    check("stale unlock callback is rejected before solver entry", stale_solver_entries == 0);
+    maza::BeeKeeperWakeState concurrent_retry_state;
+    std::mutex concurrent_wake_mutex;
+    std::mutex active_tip_mutex;
+    concurrent_retry_state.ShouldAttempt(tip_b, 104);
+    std::mutex retry_barrier_mutex;
+    std::condition_variable retry_barrier_changed;
+    bool new_tip_notification_holds_wake{false};
+    bool release_new_tip_notification{false};
+    bool active_tip_reader_completed{false};
+    std::thread new_tip_notification{[&] {
+        std::unique_lock wake_lock{concurrent_wake_mutex};
+        concurrent_retry_state.ShouldAttempt(tip_a, 105);
+        std::unique_lock barrier_lock{retry_barrier_mutex};
+        new_tip_notification_holds_wake = true;
+        retry_barrier_changed.notify_all();
+        retry_barrier_changed.wait(barrier_lock, [&] { return release_new_tip_notification; });
+    }};
+    bool notification_holds_wake{false};
+    {
+        std::unique_lock barrier_lock{retry_barrier_mutex};
+        notification_holds_wake = retry_barrier_changed.wait_for(barrier_lock, std::chrono::seconds{2}, [&] {
+            return new_tip_notification_holds_wake;
+        });
+    }
+    std::atomic<bool> concurrent_retry_armed{true};
+    std::thread retry_arm{[&] {
+        concurrent_retry_armed.store(node::ArmBeeKeeperWorkerRetryForWalletUnlock(
+            concurrent_retry_state, concurrent_wake_mutex, tip_b, 104, [&] {
+                std::lock_guard tip_lock{active_tip_mutex};
+                {
+                    std::lock_guard barrier_lock{retry_barrier_mutex};
+                    active_tip_reader_completed = true;
+                }
+                retry_barrier_changed.notify_all();
+                return std::pair{tip_a, 105};
+            }), std::memory_order_release);
+    }};
+    bool reader_completed_before_wake_release{false};
+    {
+        std::unique_lock barrier_lock{retry_barrier_mutex};
+        reader_completed_before_wake_release = retry_barrier_changed.wait_for(
+            barrier_lock, std::chrono::seconds{2}, [&] { return active_tip_reader_completed; });
+        release_new_tip_notification = true;
+    }
+    retry_barrier_changed.notify_all();
+    new_tip_notification.join();
+    retry_arm.join();
+    check("fresh-tip reader completes before contended wake lock and stale retry stays disarmed",
+          notification_holds_wake && reader_completed_before_wake_release &&
+              !concurrent_retry_armed.load(std::memory_order_acquire) &&
+              !concurrent_retry_state.ShouldAttempt(tip_a, 105));
+    using TipAttempt = std::pair<uint256, int>;
+    maza::BeeKeeperWakeState queued_retry_state;
+    std::mutex queued_retry_mutex;
+    std::mutex queued_tip_mutex;
+    std::mutex queued_barrier_mutex;
+    std::condition_variable queued_barrier_changed;
+    uint256 queued_active_hash{tip_b};
+    int queued_active_height{104};
+    bool old_attempt_started{false};
+    bool retry_tip_reader_started{false};
+    bool release_retry_tip_reader{false};
+    bool old_attempt_cancelled{false};
+    bool stale_retry_rearmed{true};
+    bool new_tip_processed{false};
+    std::atomic<unsigned int> old_solver_entries{0};
+    std::atomic<unsigned int> new_solver_entries{0};
+    {
+        node::LatestTipWakeQueue<TipAttempt> queue{[&](
+            const TipAttempt& attempt, const auto& cancellation, bool) {
+            uint256 active_hash;
+            int active_height{-1};
+            {
+                std::lock_guard tip_lock{queued_tip_mutex};
+                active_hash = queued_active_hash;
+                active_height = queued_active_height;
+            }
+            if (!node::IsBeeKeeperAttemptCurrent(
+                    attempt.first, attempt.second, active_hash, active_height)) return;
+            {
+                std::lock_guard retry_lock{queued_retry_mutex};
+                if (!queued_retry_state.ShouldAttempt(attempt.first, attempt.second)) return;
+            }
+            if (attempt.first == tip_b) {
+                ++old_solver_entries;
+                {
+                    std::lock_guard barrier_lock{queued_barrier_mutex};
+                    old_attempt_started = true;
+                }
+                queued_barrier_changed.notify_all();
+                const bool armed{node::ArmBeeKeeperWorkerRetryForWalletUnlock(
+                    queued_retry_state, queued_retry_mutex, tip_b, 104, [&] {
+                        std::unique_lock barrier_lock{queued_barrier_mutex};
+                        retry_tip_reader_started = true;
+                        queued_barrier_changed.notify_all();
+                        queued_barrier_changed.wait(
+                            barrier_lock, [&] { return release_retry_tip_reader; });
+                        barrier_lock.unlock();
+                        std::lock_guard tip_lock{queued_tip_mutex};
+                        return std::pair{queued_active_hash, queued_active_height};
+                    })};
+                std::lock_guard barrier_lock2{queued_barrier_mutex};
+                old_attempt_cancelled = cancellation->load(std::memory_order_relaxed);
+                stale_retry_rearmed = armed;
+                queued_barrier_changed.notify_all();
+            } else {
+                ++new_solver_entries;
+                std::lock_guard barrier_lock{queued_barrier_mutex};
+                new_tip_processed = !cancellation->load(std::memory_order_relaxed);
+                queued_barrier_changed.notify_all();
+            }
+        }};
+        queue.Enqueue(TipAttempt{tip_b, 104}, std::chrono::milliseconds{1}, true);
+        {
+            std::unique_lock barrier_lock{queued_barrier_mutex};
+            queued_barrier_changed.wait_for(barrier_lock, std::chrono::seconds{2}, [&] {
+                return retry_tip_reader_started;
+            });
+        }
+        {
+            std::lock_guard tip_lock{queued_tip_mutex};
+            queued_active_hash = tip_a;
+            queued_active_height = 105;
+        }
+        queue.Enqueue(TipAttempt{tip_a, 105}, std::chrono::milliseconds{1}, true);
+        {
+            std::lock_guard barrier_lock{queued_barrier_mutex};
+            release_retry_tip_reader = true;
+        }
+        queued_barrier_changed.notify_all();
+        std::unique_lock barrier_lock{queued_barrier_mutex};
+        queued_barrier_changed.wait_for(barrier_lock, std::chrono::seconds{2}, [&] {
+            return old_attempt_cancelled && new_tip_processed;
+        });
+        check("queued new tip cancels stale retry and processes only one current-tip wake",
+              old_attempt_started && old_attempt_cancelled && !stale_retry_rearmed &&
+                  new_tip_processed && old_solver_entries.load() == 1 &&
+                  new_solver_entries.load() == 1);
+    }
+    maza::BeeKeeperWakeState shutdown_retry_state;
+    std::mutex shutdown_retry_mutex;
+    std::mutex shutdown_tip_mutex;
+    std::mutex shutdown_barrier_mutex;
+    std::condition_variable shutdown_barrier_changed;
+    uint256 shutdown_active_hash{tip_b};
+    int shutdown_active_height{104};
+    bool shutdown_reader_started{false};
+    bool release_shutdown_reader{false};
+    bool shutdown_callback_cancelled{false};
+    bool shutdown_retry_rearmed{true};
+    std::atomic<unsigned int> shutdown_new_tip_runs{0};
+    std::atomic<bool> queue_shutdown_finished{false};
+    node::LatestTipWakeQueue<TipAttempt>::CancelFlag shutdown_cancel;
+    auto shutdown_queue{std::make_unique<node::LatestTipWakeQueue<TipAttempt>>(
+        [&](const TipAttempt& attempt, const auto& cancellation, bool) {
+            uint256 active_hash;
+            int active_height{-1};
+            {
+                std::lock_guard tip_lock{shutdown_tip_mutex};
+                active_hash = shutdown_active_hash;
+                active_height = shutdown_active_height;
+            }
+            if (!node::IsBeeKeeperAttemptCurrent(
+                    attempt.first, attempt.second, active_hash, active_height)) return;
+            {
+                std::lock_guard retry_lock{shutdown_retry_mutex};
+                if (!shutdown_retry_state.ShouldAttempt(attempt.first, attempt.second)) return;
+            }
+            if (attempt.first == tip_b) {
+                {
+                    std::lock_guard barrier_lock{shutdown_barrier_mutex};
+                    shutdown_cancel = cancellation;
+                }
+                const bool armed{node::ArmBeeKeeperWorkerRetryForWalletUnlock(
+                    shutdown_retry_state, shutdown_retry_mutex, tip_b, 104, [&] {
+                        std::unique_lock barrier_lock{shutdown_barrier_mutex};
+                        shutdown_reader_started = true;
+                        shutdown_barrier_changed.notify_all();
+                        shutdown_barrier_changed.wait(
+                            barrier_lock, [&] { return release_shutdown_reader; });
+                        barrier_lock.unlock();
+                        std::lock_guard tip_lock{shutdown_tip_mutex};
+                        return std::pair{shutdown_active_hash, shutdown_active_height};
+                    })};
+                std::lock_guard barrier_lock{shutdown_barrier_mutex};
+                shutdown_retry_rearmed = armed;
+                shutdown_callback_cancelled = cancellation->load(std::memory_order_relaxed);
+                shutdown_barrier_changed.notify_all();
+            } else {
+                ++shutdown_new_tip_runs;
+            }
+        })};
+    shutdown_queue->Enqueue(TipAttempt{tip_b, 104}, std::chrono::milliseconds{1}, true);
+    {
+        std::unique_lock barrier_lock{shutdown_barrier_mutex};
+        shutdown_barrier_changed.wait_for(barrier_lock, std::chrono::seconds{2}, [&] {
+            return shutdown_reader_started;
+        });
+    }
+    {
+        std::lock_guard tip_lock{shutdown_tip_mutex};
+        shutdown_active_hash = tip_a;
+        shutdown_active_height = 105;
+    }
+    shutdown_queue->Enqueue(TipAttempt{tip_a, 105}, std::chrono::milliseconds{1}, true);
+    auto queue_to_stop{std::move(shutdown_queue)};
+    std::thread shutdown_thread{[queue = std::move(queue_to_stop), &queue_shutdown_finished]() mutable {
+        queue.reset();
+        queue_shutdown_finished.store(true, std::memory_order_release);
+    }};
+    node::LatestTipWakeQueue<TipAttempt>::CancelFlag running_shutdown_cancel;
+    {
+        std::lock_guard barrier_lock{shutdown_barrier_mutex};
+        running_shutdown_cancel = shutdown_cancel;
+    }
+    for (int retry{0}; retry < 200 && running_shutdown_cancel &&
+         !running_shutdown_cancel->load(std::memory_order_relaxed); ++retry) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    const bool shutdown_requested{running_shutdown_cancel &&
+        running_shutdown_cancel->load(std::memory_order_relaxed)};
+    {
+        std::lock_guard barrier_lock{shutdown_barrier_mutex};
+        release_shutdown_reader = true;
+    }
+    shutdown_barrier_changed.notify_all();
+    shutdown_thread.join();
+    check("queue shutdown cancels stale retry and drops coalesced new-tip wake",
+          shutdown_reader_started && shutdown_requested && shutdown_callback_cancelled &&
+              !shutdown_retry_rearmed && shutdown_new_tip_runs.load() == 0 &&
+              queue_shutdown_finished.load(std::memory_order_acquire));
+    state.Reset();
+    const auto success_result{node::ProcessHiveBlockWithActiveTipRetry(
+        [&] { ++submission_calls; return true; },
+        [&] { return std::pair{tip_a, 105}; },
+        [&] { return std::shared_ptr<node::LatestTipWakeQueue<int>>{}; },
+        state, submission_mutex, tip_b, 104, 7, std::chrono::milliseconds{1}, true)};
+    check("successful internal submission is reported without reading tip or queueing retry",
+          submission_calls == 2 && success_result.processed && !success_result.retry_queued);
     check("invalid tip is ignored", !state.ShouldAttempt(uint256{}, 103));
     state.Reset();
     check("reset permits current tip again", state.ShouldAttempt(tip_b, 102));

@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Enumerate bounded P0-17 monetary-range acceptance groups."""
+from dataclasses import dataclass
+import argparse
+import hashlib
+from pathlib import Path
+
+@dataclass(frozen=True)
+class Group:
+    name: str
+    boundary: str
+    cumulative: bool
+    required: tuple[str, ...]
+    test_sources: tuple[tuple[str, str, str], ...]
+
+GROUPS = (
+    Group("transaction outputs and fees", "each output/transaction <= Maza max; aggregate invalid over cap", False,
+          ("accept input/output totals at exact max", "reject aggregate or single-output one unit over", "fee-inclusive reward ceiling may exceed output cap, coinbase output may not"),
+          (("src/test/rpc_tests.cpp", "rpc_tx_to_univ_rejects_input_total_above_maza_range", "g1_input.log"),
+           ("src/test/rpc_tests.cpp", "rpc_tx_to_univ_rejects_output_total_above_maza_range", "g1.log"),
+           ("src/test/txvalidation_tests.cpp", "maza_check_transaction_uses_network_amount_limit", "g1_consensus.log"),
+           ("src/test/maza_amount_tests.cpp", "CheckArchivedInputAmounts", "g1_amount.log"),
+           ("src/test/validation_tests.cpp", "maza_hive_reward_limit_may_exceed_money_range_due_to_fees", "g1_reward.log"))),
+    Group("cumulative transaction volume", "lifetime totals may exceed Maza max", True,
+          ("checked wide accumulation", "persistent reopen", "reject overflow/negative"),
+          (("src/test/coinstatsindex_tests.cpp", "coinstatsindex_lifetime_subsidy_range", "g2.log"),
+           ("src/test/coinstatsindex_tests.cpp", "coinstatsindex_persisted_amount_state", "g2_corruption.log"),
+           ("src/test/coinstatsindex_tests.cpp", "coinstatsindex_base_commit_resumes_locator_and_muhash", "g2_commit.log"))),
+    Group("lifetime receipts and flow", "cumulative prevout/new-output/coinbase totals may exceed max", True,
+          ("balanced flow identity", "persistent reopen", "reject unbacked flow"),
+          (("src/test/coinstatsindex_tests.cpp", "coinstatsindex_initial_sync", "g3_lifecycle.log"),
+           ("src/test/coinstatsindex_tests.cpp", "coinstatsindex_base_commit_resumes_locator_and_muhash", "g2_commit.log"),
+           ("src/test/coinstatsindex_tests.cpp", "coinstatsindex_persisted_amount_state", "g2_corruption.log"),
+           ("src/test/coinstatsindex_tests.cpp", "coinstatsindex_historical_hive_custom_append_reorg_replacement", "g3.log"))),
+    Group("total subsidy", "lifetime subsidy may exceed max", True,
+          ("ordinary and Hive subsidy", "reorg disconnect", "restart persistence"),
+          (("src/test/coinstatsindex_tests.cpp", "coinstatsindex_hive_subsidy_accounting", "g4.log"),
+           ("src/test/coinstatsindex_tests.cpp", "coinstatsindex_initial_sync", "g3_lifecycle.log"),
+           ("src/test/coinstatsindex_tests.cpp", "coinstatsindex_historical_hive_custom_append_reorg_replacement", "g3.log"))),
+    Group("UTXO statistics", "current UTXO sum is bounded by Maza max", False,
+          ("exact-cap acceptance", "over-cap rejection", "MuHash and structure consistency"),
+          (("src/test/coinstatsindex_tests.cpp", "coinstatsindex_production_stats_from_persistent_coinsdb", "g5.log"),
+           ("src/test/coinstatsindex_tests.cpp", "coinstatsindex_persisted_amount_state", "g2_corruption.log"),
+           ("src/test/coinstatsindex_tests.cpp", "coinstatsindex_historical_parent_replay_coinsdb", "g5_replay.log"),
+           ("src/test/rpc_tests.cpp", "rpc_gettxout_preserves_exact_maza_max_amount", "g5_rpc_gettxout.log"),
+           ("src/test/rpc_tests.cpp", "rpc_gettxoutsetinfo_preserves_exact_maza_max_amount", "g5_rpc_set_single.log"),
+           ("src/test/rpc_tests.cpp", "rpc_gettxoutsetinfo_accumulates_maza_outputs_at_money_limit", "g5_rpc_exact.log"),
+           ("src/test/rpc_tests.cpp", "rpc_gettxoutsetinfo_rejects_total_above_maza_money_range", "g5_rpc_over.log"))),
+    Group("wallet/RPC conversion and selection", "per transaction remains bounded; safe cumulative arithmetic", False,
+          ("wallet change exact/over cap", "creation rejects aggregate one unit over", "RPC reports full Maza amount"),
+          (("src/wallet/test/wallet_tests.cpp", "MazaWalletBalanceAggregatesAboveBitcoinMoneyLimit", "g6_wallet.log"),
+           ("src/wallet/test/wallet_tests.cpp", "MazaBalanceRPCsReturnWalletErrorsForOutOfRangeBalances", "g6_balance_over.log"),
+           ("src/wallet/test/wallet_tests.cpp", "MazaBalanceRPCsPreserveExactMazaMoneyLimit", "g6_balance_exact.log"),
+           ("src/wallet/test/wallet_tests.cpp", "MazaUnconfirmedBalanceRPCsPreserveExactMazaMoneyLimit", "g6_unconfirmed.log"),
+           ("src/wallet/test/wallet_tests.cpp", "MazaAddressBalanceRejectsAggregateAboveActiveMoneyRange", "g6_address_over.log"),
+           ("src/wallet/test/wallet_tests.cpp", "MazaWalletBalanceRejectsBucketAboveActiveMoneyRange", "g6_bucket_over.log"),
+           ("src/wallet/test/wallet_tests.cpp", "MazaWalletBalancesRejectOutOfRangeIndividualOutputs", "g6_output_over.log"),
+           ("src/wallet/test/wallet_tests.cpp", "MazaListTransactionsReturnsWalletErrorForOutOfRangeOutput", "g6_txlist_over.log"),
+           ("src/wallet/test/wallet_tests.cpp", "MazaAvailableCoinsRejectsOutputAboveActiveMoneyRange", "g6_available_over.log"),
+           ("src/wallet/test/wallet_tests.cpp", "MazaListUnspentPreservesAboveBitcoinLimitMazaOutput", "g6_list.log"),
+           ("src/wallet/test/wallet_tests.cpp", "MazaTransactionChangeUsesActiveMoneyRange", "g6_change_active.log"),
+           ("src/wallet/test/wallet_tests.cpp", "MazaTransactionChangePreservesFullMazaRange", "g6_change.log"),
+           ("src/wallet/test/wallet_tests.cpp", "MazaCreateTransactionRejectsAggregateOneUnitOverCap", "g6_create.log"),
+           ("src/wallet/test/feebumper_tests.cpp", "amount_aggregation_obeys_active_money_range", "g6_fee_aggregate.log"),
+           ("src/wallet/test/feebumper_tests.cpp", "fee_calculation_rejects_outputs_above_inputs", "g6_fee_invalid.log"),
+           ("src/wallet/test/feebumper_tests.cpp", "maza_fee_calculation_preserves_high_value_change", "g6_fee_maza.log"),
+           ("src/wallet/test/spend_tests.cpp", "maza_fee_subtraction_preserves_high_value_amounts", "g6_fee_subtract_maza.log"),
+           ("src/wallet/test/spend_tests.cpp", "fee_subtracted_multioutput_exact_cap_preserves_remainder", "g6_fee_multioutput.log"),
+           ("src/wallet/test/spend_tests.cpp", "transaction_target_stays_in_active_money_range", "g6_fee_target.log"),
+           ("src/wallet/test/wallet_rpc_tests.cpp", "wallet_output_credit_uses_active_money_range", "g6_credit.log"),
+           ("src/wallet/test/wallet_rpc_tests.cpp", "gettransaction_amount_and_fee_use_checked_balance_deltas", "g6_gettransaction_deltas.log"),
+           ("src/wallet/test/wallet_rpc_tests.cpp", "simulated_transaction_output_total_uses_active_money_range", "g6_sim_output.log"),
+           ("src/wallet/test/wallet_rpc_tests.cpp", "simulated_transaction_input_total_uses_active_money_range", "g6_sim_input.log"),
+           ("src/wallet/test/wallet_rpc_tests.cpp", "simulated_transaction_input_tracks_raw_value_separately_from_wallet_debit", "g6_sim_raw_input.log"),
+           ("src/wallet/test/wallet_rpc_tests.cpp", "sendall_fee_boundary_uses_active_money_range", "g6_sendall_fee.log"),
+           ("src/test/rpc_tests.cpp", "rpc_tx_to_univ_accepts_maza_fee_range", "g6_txuniv_fee.log"),
+           ("src/test/rpc_tests.cpp", "rpc_tx_to_univ_rejects_input_total_above_maza_range", "g6_txuniv_input.log"),
+           ("src/test/rpc_tests.cpp", "rpc_tx_to_univ_rejects_output_total_above_maza_range", "g6_txuniv_output.log"),
+           ("src/wallet/test/wallet_tests.cpp", "MazaListUnspentAmountFiltersUseActiveMoneyRange", "g6_filters.log"),
+           ("src/test/rpc_tests.cpp", "rpc_createrawbct_preserves_high_maza_money_range", "g6_rpc.log"))),
+)
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--evidence-dir", type=Path)
+    parser.add_argument("--binary", type=Path)
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[2]
+    missing = []
+    failed_logs = []
+    for index, group in enumerate(GROUPS, 1):
+        print(f"P0-17.{index} {group.name} | {'cumulative-wide' if group.cumulative else 'per-value'} | {group.boundary}")
+        print("  exit: " + "; ".join(group.required))
+        for source, case, log_name in group.test_sources:
+            if case not in (root / source).read_text():
+                missing.append(f"{source}: {case}")
+            else:
+                print(f"  source reference present (not execution evidence): {source}::{case}")
+            if args.evidence_dir:
+                log_path = args.evidence_dir / log_name
+                if not log_path.is_file() or not any(marker in log_path.read_text(errors="replace")
+                                                     for marker in ("*** No errors detected", "exit_code=0")):
+                    failed_logs.append(str(log_path))
+                else:
+                    print(f"  {case} execution passed: {log_path}")
+    if missing:
+        raise SystemExit("Missing acceptance references:\n" + "\n".join(missing))
+    if failed_logs:
+        raise SystemExit("Missing or failed execution logs:\n" + "\n".join(failed_logs))
+    if args.binary:
+        digest = hashlib.sha256(args.binary.read_bytes()).hexdigest()
+        print(f"current binary SHA256: {digest}")

@@ -6,6 +6,7 @@
 #define BITCOIN_TEST_UTIL_RANDOM_H
 
 #include <consensus/amount.h>
+#include <consensus/maza_amount.h>
 #include <random.h>
 #include <uint256.h>
 
@@ -34,7 +35,8 @@ extern std::atomic<bool> g_used_g_prng;
 template <RandomNumberGenerator Rng>
 inline CAmount RandMoney(Rng&& rng)
 {
-    return CAmount{rng.randrange(MAX_MONEY + 1)};
+    // Test outputs must span Maza's active range, not Bitcoin's lower cap.
+    return CAmount{rng.randrange(maza::MAX_OUTPUT_TOTAL + 1)};
 }
 
 #endif // BITCOIN_TEST_UTIL_RANDOM_H

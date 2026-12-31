@@ -9,11 +9,14 @@
 #include <consensus/amount.h>
 #include <uint256.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 
 class CCoinsViewDB;
+class CCoinsViewCursor;
 class Coin;
 class COutPoint;
 class CScript;
@@ -48,7 +51,8 @@ struct CCoinsStats {
 
     // Following values are only available from coinstats index
 
-    //! Total cumulative amount of block subsidies up to and including this block
+    //! Total cumulative amount of block subsidies up to and including this block. Unlike a
+    //! transaction amount, this lifetime aggregate may exceed the active Maza money range.
     CAmount total_subsidy{0};
     //! The unspendable coinbase amount from the genesis block
     CAmount total_unspendables_genesis_block{0};
@@ -77,6 +81,9 @@ uint64_t GetBogoSize(const CScript& script_pub_key);
 void ApplyCoinHash(MuHash3072& muhash, const COutPoint& outpoint, const Coin& coin);
 void RemoveCoinHash(MuHash3072& muhash, const COutPoint& outpoint, const Coin& coin);
 
+//! Calculate statistics from a best-block-tagged cursor ordered by COutPoint.
+//! view_size is recorded as nDiskSize; pass 0 for non-database cursors.
+std::optional<CCoinsStats> ComputeUTXOStatsFromCursor(CoinStatsHashType hash_type, std::unique_ptr<CCoinsViewCursor> cursor, int block_height, const uint256& block_hash, size_t view_size, const std::function<void()>& interruption_point = {});
 std::optional<CCoinsStats> ComputeUTXOStats(CoinStatsHashType hash_type, const CCoinsViewDB& view, node::BlockManager& blockman, const std::function<void()>& interruption_point = {});
 } // namespace kernel
 

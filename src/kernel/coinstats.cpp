@@ -6,6 +6,7 @@
 
 #include <chain.h>
 #include <coins.h>
+#include <consensus/maza_amount.h>
 #include <crypto/muhash.h>
 #include <hash.h>
 #include <node/blockstorage.h>
@@ -94,32 +95,26 @@ static void ApplyHash(T& hash_obj, const Txid& hash, const std::map<uint32_t, Co
     }
 }
 
-static void ApplyStats(CCoinsStats& stats, const std::map<uint32_t, Coin>& outputs)
+static bool ApplyStats(CCoinsStats& stats, const std::map<uint32_t, Coin>& outputs)
 {
     assert(!outputs.empty());
     stats.nTransactions++;
     for (auto it = outputs.begin(); it != outputs.end(); ++it) {
         stats.nTransactionOutputs++;
         if (stats.total_amount.has_value()) {
-            stats.total_amount = CheckedAdd(*stats.total_amount, it->second.out.nValue);
+            const auto updated_total_amount{maza::MazaAmountAdd(*stats.total_amount, it->second.out.nValue)};
+            if (!updated_total_amount) return false;
+            stats.total_amount = *updated_total_amount;
         }
         stats.nBogoSize += GetBogoSize(it->second.out.scriptPubKey);
     }
+    return true;
 }
 
 //! Calculate statistics about the unspent transaction output set
 template <typename T>
-static std::optional<CCoinsStats> ComputeUTXOStats(T hash_obj, const CCoinsViewDB& view, node::BlockManager& blockman, const std::function<void()>& interruption_point)
+static std::optional<CCoinsStats> ComputeUTXOStats(T hash_obj, std::unique_ptr<CCoinsViewCursor> pcursor, CCoinsStats stats, size_t view_size, const std::function<void()>& interruption_point)
 {
-    std::unique_ptr<CCoinsViewCursor> pcursor;
-    CBlockIndex* pindex;
-    {
-        LOCK(::cs_main);
-        pcursor = view.Cursor();
-        pindex = blockman.LookupBlockIndex(pcursor->GetBestBlock());
-    }
-    CCoinsStats stats{Assert(pindex)->nHeight, pindex->GetBlockHash()};
-
     Txid prevkey;
     std::map<uint32_t, Coin> outputs;
     while (pcursor->Valid()) {
@@ -128,7 +123,7 @@ static std::optional<CCoinsStats> ComputeUTXOStats(T hash_obj, const CCoinsViewD
         Coin coin;
         if (pcursor->GetKey(key) && pcursor->GetValue(coin)) {
             if (!outputs.empty() && key.hash != prevkey) {
-                ApplyStats(stats, outputs);
+                if (!ApplyStats(stats, outputs)) return std::nullopt;
                 ApplyHash(hash_obj, prevkey, outputs);
                 outputs.clear();
             }
@@ -142,34 +137,70 @@ static std::optional<CCoinsStats> ComputeUTXOStats(T hash_obj, const CCoinsViewD
         pcursor->Next();
     }
     if (!outputs.empty()) {
-        ApplyStats(stats, outputs);
+        if (!ApplyStats(stats, outputs)) return std::nullopt;
         ApplyHash(hash_obj, prevkey, outputs);
     }
 
     FinalizeHash(hash_obj, stats);
 
-    stats.nDiskSize = view.EstimateSize();
+    stats.nDiskSize = view_size;
     return stats;
 }
 
-std::optional<CCoinsStats> ComputeUTXOStats(CoinStatsHashType hash_type, const CCoinsViewDB& view, node::BlockManager& blockman, const std::function<void()>& interruption_point)
+std::optional<CCoinsStats> ComputeUTXOStatsFromCursor(CoinStatsHashType hash_type, std::unique_ptr<CCoinsViewCursor> cursor, int block_height, const uint256& block_hash, size_t view_size, const std::function<void()>& interruption_point)
 {
+    if (!cursor || cursor->GetBestBlock() != block_hash) {
+        LogError("%s: cursor best block does not match requested CoinStats block", __func__);
+        return std::nullopt;
+    }
+    CCoinsStats stats{block_height, block_hash};
     return [&]() -> std::optional<CCoinsStats> {
         switch (hash_type) {
         case(CoinStatsHashType::HASH_SERIALIZED): {
             HashWriter ss{};
-            return ComputeUTXOStats(ss, view, blockman, interruption_point);
+            return ComputeUTXOStats(ss, std::move(cursor), std::move(stats), view_size, interruption_point);
         }
         case(CoinStatsHashType::MUHASH): {
             MuHash3072 muhash;
-            return ComputeUTXOStats(muhash, view, blockman, interruption_point);
+            return ComputeUTXOStats(muhash, std::move(cursor), std::move(stats), view_size, interruption_point);
         }
         case(CoinStatsHashType::NONE): {
-            return ComputeUTXOStats(nullptr, view, blockman, interruption_point);
+            return ComputeUTXOStats(nullptr, std::move(cursor), std::move(stats), view_size, interruption_point);
         }
         } // no default case, so the compiler can warn about missing cases
         assert(false);
     }();
+}
+
+std::optional<CCoinsStats> ComputeUTXOStats(CoinStatsHashType hash_type, const CCoinsViewDB& view, node::BlockManager& blockman, const std::function<void()>& interruption_point)
+{
+    std::unique_ptr<CCoinsViewCursor> pcursor;
+    CBlockIndex* pindex;
+    uint256 best_block;
+    int best_height{-1};
+    {
+        LOCK(::cs_main);
+        pcursor = view.Cursor();
+        best_block = pcursor->GetBestBlock();
+        pindex = blockman.LookupBlockIndex(best_block);
+        if (pindex) {
+            best_height = pindex->nHeight;
+        }
+    }
+    if (!pindex) {
+        LogError("Cannot compute UTXO stats: coin database best block %s is not in the block index",
+                 pcursor->GetBestBlock().ToString());
+        return std::nullopt;
+    }
+    if (best_height < 0 || pindex->GetBlockHash() != best_block) {
+        LogError("Cannot compute UTXO stats: coin database best block %s has invalid block index metadata",
+                 best_block.ToString());
+        return std::nullopt;
+    }
+    auto stats{ComputeUTXOStatsFromCursor(hash_type, std::move(pcursor), best_height,
+                                          best_block, 0, interruption_point)};
+    if (stats) stats->nDiskSize = view.EstimateSize();
+    return stats;
 }
 
 static void FinalizeHash(HashWriter& ss, CCoinsStats& stats)

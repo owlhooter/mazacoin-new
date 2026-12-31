@@ -5,6 +5,7 @@
 #include <bitcoin-build-config.h> // IWYU pragma: keep
 
 #include <core_io.h>
+#include <consensus/maza_amount.h>
 #include <key_io.h>
 #include <rpc/util.h>
 #include <script/script.h>
@@ -204,8 +205,12 @@ RPCMethod listaddressgroupings()
         for (const CTxDestination& address : grouping)
         {
             UniValue addressInfo(UniValue::VARR);
+            const CAmount balance{balances[address]};
+            if (!maza::MazaMoneyRange(balance)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Address grouping balance exceeds the active Maza money range");
+            }
             addressInfo.push_back(EncodeDestination(address));
-            addressInfo.push_back(ValueFromAmount(balances[address]));
+            addressInfo.push_back(ValueFromAmount(balance));
             {
                 const auto* address_book_entry = pwallet->FindAddressBookEntry(address);
                 if (address_book_entry) {

@@ -276,6 +276,7 @@ BASE_SCRIPTS = [
     'maza_mempool_txversion.py',
     'maza_mempool_ephemeral_dust.py',
     'wallet_createbees.py',
+    'wallet_hive_relay.py',
     'tool_utxo_to_sqlite.py',
     'feature_versionbits_warning.py',
     'feature_blocksxor.py',

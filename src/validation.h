@@ -77,6 +77,10 @@ class SignalInterrupt;
 inline constexpr unsigned int MIN_BLOCKS_TO_KEEP = 288;
 /** Minimum block history required for pruning; Maza adds the full BCT age window. */
 int GetMinimumBlocksToKeep(const Consensus::Params& consensus);
+/** Highest block height eligible for pruning while preserving required history. */
+int GetMaxPruneHeight(int active_height, const Consensus::Params& consensus);
+/** Clamp an already validated manual prune request to the history-retention boundary. */
+int ClampManualPruneHeight(int requested_height, int active_height, const Consensus::Params& consensus);
 inline constexpr signed int DEFAULT_CHECKBLOCKS = 6;
 inline constexpr int DEFAULT_CHECKLEVEL{3};
 // Require that user allocate at least 550 MiB for block & undo files (blk???.dat and rev???.dat)

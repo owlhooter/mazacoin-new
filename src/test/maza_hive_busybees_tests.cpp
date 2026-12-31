@@ -198,6 +198,16 @@ int main()
             return true;
         })};
     check("threaded early-out cancels the scan", !cancelled.has_value() && abort_checks.load() > 0);
+    std::atomic<int> reorg_checks{0};
+    const int attempt_tip{1};
+    const int active_tip_after_reorg{2};
+    const auto reorg_cancelled{SolveHiveBeesThreaded(
+        challenge, race_bins, 0, 2, [&] {
+            reorg_checks.fetch_add(1, std::memory_order_relaxed);
+            return active_tip_after_reorg != attempt_tip;
+        })};
+    check("active solver callback cancels after a tip reorg",
+          !reorg_cancelled.has_value() && reorg_checks.load() > 0);
     check("threaded empty bins", !SolveHiveBeesThreaded(challenge, {}, BITS, 2).has_value());
     check("threaded clamp", SolveHiveBeesThreaded(challenge, binned, BITS, 0).has_value());
 

@@ -4,8 +4,10 @@
 
 #include <core_io.h>
 #include <addresstype.h>
+#include <consensus/maza_amount.h>
 #include <consensus/maza_hive_bct_lookup.h>
 #include <interfaces/chain.h>
+#include <index/coinstatsindex.h>
 #include <key_io.h>
 #include <node/context.h>
 #include <policy/feerate.h>
@@ -93,6 +95,48 @@ UniValue RPCTestingSetup::CallRPC(std::string args)
 
 
 BOOST_FIXTURE_TEST_SUITE(rpc_tests, RPCTestingSetup)
+
+BOOST_AUTO_TEST_CASE(rpc_gettxoutsetinfo_reports_indexed_genesis_block_info)
+{
+    struct ScopedCoinStatsIndex {
+        node::NodeContext& node;
+        explicit ScopedCoinStatsIndex(node::NodeContext& node_in) : node{node_in} {}
+        ~ScopedCoinStatsIndex()
+        {
+            if (g_coin_stats_index) {
+                g_coin_stats_index->Stop();
+                node.chain->context()->validation_signals->SyncWithValidationInterfaceQueue();
+                g_coin_stats_index.reset();
+            }
+        }
+    } scoped_index{m_node};
+
+    BOOST_REQUIRE(!g_coin_stats_index);
+    g_coin_stats_index = std::make_unique<CoinStatsIndex>(interfaces::MakeChain(m_node), 1_MiB,
+                                                          /*f_memory=*/true, /*f_wipe=*/true);
+    BOOST_REQUIRE(g_coin_stats_index->Init());
+    g_coin_stats_index->Sync();
+    BOOST_REQUIRE(g_coin_stats_index->BlockUntilSyncedToCurrentChain());
+
+    const CBlockIndex* genesis{WITH_LOCK(cs_main, return m_node.chainman->ActiveChain().Genesis())};
+    BOOST_REQUIRE(genesis);
+    const auto indexed_stats{g_coin_stats_index->LookUpStats(*genesis)};
+    BOOST_REQUIRE(indexed_stats);
+    const auto indexed_coinbase{maza::CheckedArithToMazaAmount(indexed_stats->total_coinbase_amount)};
+    BOOST_REQUIRE(indexed_coinbase);
+
+    const UniValue result{CallRPC("gettxoutsetinfo none 0 true")};
+    BOOST_REQUIRE(result["block_info"].isObject());
+    const UniValue& block_info{result["block_info"]};
+    BOOST_CHECK_EQUAL(block_info["coinbase"].write(), ValueFromAmount(*indexed_coinbase).write());
+    BOOST_CHECK_EQUAL(block_info["prevout_spent"].write(), "0.00000000");
+    BOOST_CHECK_EQUAL(block_info["new_outputs_ex_coinbase"].write(), "0.00000000");
+    BOOST_CHECK_EQUAL(block_info["unspendables"]["genesis_block"].write(),
+                      ValueFromAmount(indexed_stats->total_unspendables_genesis_block).write());
+    BOOST_CHECK_EQUAL(block_info["unspendables"]["bip30"].write(), "0.00000000");
+    BOOST_CHECK_EQUAL(block_info["unspendables"]["scripts"].write(), "0.00000000");
+    BOOST_CHECK_EQUAL(block_info["unspendables"]["unclaimed_rewards"].write(), "0.00000000");
+}
 
 BOOST_AUTO_TEST_CASE(rpc_namedparams)
 {
@@ -505,33 +549,78 @@ BOOST_AUTO_TEST_CASE(rpc_tx_to_univ_accepts_maza_fee_range)
 
 BOOST_AUTO_TEST_CASE(rpc_tx_to_univ_rejects_input_total_above_maza_range)
 {
-    CMutableTransaction mutable_tx;
-    mutable_tx.vin.emplace_back();
-    mutable_tx.vin.emplace_back();
-    mutable_tx.vout.emplace_back(COIN, CScript{});
-    const CTransaction tx{mutable_tx};
+    const CAmount half_max{maza::MAX_OUTPUT_TOTAL / 2};
+    CMutableTransaction exact_mutable_tx;
+    exact_mutable_tx.vin.emplace_back();
+    exact_mutable_tx.vin.emplace_back();
+    exact_mutable_tx.vout.emplace_back(0, CScript{});
+    const CTransaction exact_tx{exact_mutable_tx};
 
-    CTxUndo undo;
-    undo.vprevout.emplace_back(CTxOut{1'300'000'000 * COIN, CScript{}}, 1, false);
-    undo.vprevout.emplace_back(CTxOut{1'300'000'000 * COIN, CScript{}}, 1, false);
-    UniValue result(UniValue::VOBJ);
-    BOOST_CHECK_THROW(TxToUniv(tx, uint256{}, result, /*include_hex=*/false, &undo,
-                               TxVerbosity::SHOW_DETAILS_AND_PREVOUT), std::runtime_error);
+    CTxUndo exact_undo;
+    exact_undo.vprevout.emplace_back(CTxOut{half_max, CScript{}}, 1, false);
+    exact_undo.vprevout.emplace_back(CTxOut{maza::MAX_OUTPUT_TOTAL - half_max, CScript{}}, 1, false);
+    UniValue exact_result(UniValue::VOBJ);
+    TxToUniv(exact_tx, uint256{}, exact_result, /*include_hex=*/false, &exact_undo,
+             TxVerbosity::SHOW_DETAILS_AND_PREVOUT);
+    BOOST_CHECK_EQUAL(exact_result["fee"].write(), "2400000000.00000000");
+    BOOST_CHECK_EQUAL(exact_result["vin"].size(), 2U);
+
+    CTxUndo over_limit_undo;
+    over_limit_undo.vprevout.emplace_back(CTxOut{half_max, CScript{}}, 1, false);
+    over_limit_undo.vprevout.emplace_back(CTxOut{maza::MAX_OUTPUT_TOTAL - half_max + 1, CScript{}}, 1, false);
+    UniValue over_limit_result(UniValue::VOBJ);
+    BOOST_CHECK_EXCEPTION(TxToUniv(exact_tx, uint256{}, over_limit_result,
+                                   /*include_hex=*/false, &over_limit_undo,
+                                   TxVerbosity::SHOW_DETAILS_AND_PREVOUT),
+        std::runtime_error, [](const std::runtime_error& error) {
+            return std::string{error.what()} ==
+                "Transaction input total exceeds the active network money range";
+        });
 }
 
 BOOST_AUTO_TEST_CASE(rpc_tx_to_univ_rejects_output_total_above_maza_range)
 {
-    CMutableTransaction mutable_tx;
-    mutable_tx.vin.emplace_back();
-    mutable_tx.vout.emplace_back(1'300'000'000 * COIN, CScript{});
-    mutable_tx.vout.emplace_back(1'300'000'000 * COIN, CScript{});
-    const CTransaction tx{mutable_tx};
+    const CAmount half_max{maza::MAX_OUTPUT_TOTAL / 2};
+    CMutableTransaction exact_mutable_tx;
+    exact_mutable_tx.vin.emplace_back();
+    exact_mutable_tx.vout.emplace_back(half_max, CScript{});
+    exact_mutable_tx.vout.emplace_back(maza::MAX_OUTPUT_TOTAL - half_max, CScript{});
+    const CTransaction exact_tx{exact_mutable_tx};
 
     CTxUndo undo;
     undo.vprevout.emplace_back(CTxOut{maza::MAX_OUTPUT_TOTAL, CScript{}}, 1, false);
-    UniValue result(UniValue::VOBJ);
-    BOOST_CHECK_THROW(TxToUniv(tx, uint256{}, result, /*include_hex=*/false, &undo,
-                               TxVerbosity::SHOW_DETAILS_AND_PREVOUT), std::runtime_error);
+    UniValue exact_result(UniValue::VOBJ);
+    TxToUniv(exact_tx, uint256{}, exact_result, /*include_hex=*/false, &undo,
+             TxVerbosity::SHOW_DETAILS_AND_PREVOUT);
+    BOOST_CHECK_EQUAL(exact_result["fee"].write(), "0.00000000");
+    BOOST_CHECK_EQUAL(exact_result["vout"].size(), 2U);
+
+    CMutableTransaction over_limit_mutable_tx;
+    over_limit_mutable_tx.vin.emplace_back();
+    over_limit_mutable_tx.vout.emplace_back(half_max, CScript{});
+    over_limit_mutable_tx.vout.emplace_back(maza::MAX_OUTPUT_TOTAL - half_max + 1, CScript{});
+    const CTransaction over_limit_tx{over_limit_mutable_tx};
+    UniValue over_limit_result(UniValue::VOBJ);
+    BOOST_CHECK_EXCEPTION(TxToUniv(over_limit_tx, uint256{}, over_limit_result,
+                                   /*include_hex=*/false, &undo,
+                                   TxVerbosity::SHOW_DETAILS_AND_PREVOUT),
+        std::runtime_error, [](const std::runtime_error& error) {
+            return std::string{error.what()} ==
+                "Transaction output total exceeds the active network money range";
+        });
+
+    CMutableTransaction single_output_over_limit_mutable_tx;
+    single_output_over_limit_mutable_tx.vin.emplace_back();
+    single_output_over_limit_mutable_tx.vout.emplace_back(maza::MAX_OUTPUT_TOTAL + 1, CScript{});
+    const CTransaction single_output_over_limit_tx{single_output_over_limit_mutable_tx};
+    UniValue single_output_over_limit_result(UniValue::VOBJ);
+    BOOST_CHECK_EXCEPTION(TxToUniv(single_output_over_limit_tx, uint256{},
+                                   single_output_over_limit_result, /*include_hex=*/false,
+                                   &undo, TxVerbosity::SHOW_DETAILS_AND_PREVOUT),
+        std::runtime_error, [](const std::runtime_error& error) {
+            return std::string{error.what()} ==
+                "Transaction output total exceeds the active network money range";
+        });
 }
 
 BOOST_AUTO_TEST_CASE(rpc_gettxout_preserves_exact_maza_max_amount)
@@ -582,11 +671,11 @@ BOOST_AUTO_TEST_CASE(rpc_gettxoutsetinfo_accumulates_maza_outputs_at_money_limit
     Chainstate& chainstate{Assert(m_node.chainman)->ActiveChainstate()};
     const CAmount max_money{m_node.chainman->GetConsensus().max_money};
     const CAmount half_max{max_money / 2};
-    const auto get_total_amount = [this] {
-        const UniValue result{CallRPC("gettxoutsetinfo none")};
+    const auto get_total_amount = [this](const std::string& request) {
+        const UniValue result{CallRPC(request)};
         return AmountFromValue(result["total_amount"]);
     };
-    const CAmount total_before{get_total_amount()};
+    const CAmount total_before{get_total_amount("gettxoutsetinfo")};
 
     CMutableTransaction mutable_tx;
     mutable_tx.vout.emplace_back(half_max, CScript{} << OP_TRUE);
@@ -601,7 +690,118 @@ BOOST_AUTO_TEST_CASE(rpc_gettxoutsetinfo_accumulates_maza_outputs_at_money_limit
         chainstate.CoinsTip().Flush(/*reallocate_cache=*/false);
     }
 
-    BOOST_CHECK_EQUAL(get_total_amount() - total_before, max_money);
+    for (const std::string request : {"gettxoutsetinfo", "gettxoutsetinfo muhash", "gettxoutsetinfo none"}) {
+        BOOST_CHECK_EQUAL(get_total_amount(request) - total_before, max_money);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(rpc_gettxoutsetinfo_rejects_total_above_maza_money_range)
+{
+    Chainstate& chainstate{Assert(m_node.chainman)->ActiveChainstate()};
+    const CAmount max_money{m_node.chainman->GetConsensus().max_money};
+    const UniValue before_result{CallRPC("gettxoutsetinfo none")};
+    const CAmount total_before{AmountFromValue(before_result["total_amount"])};
+    BOOST_REQUIRE_LE(total_before, max_money);
+
+    const CAmount added_total{max_money - total_before + 1};
+    const CAmount first_output{added_total / 2};
+    CMutableTransaction mutable_tx;
+    mutable_tx.vout.emplace_back(first_output, CScript{} << OP_TRUE);
+    mutable_tx.vout.emplace_back(added_total - first_output, CScript{} << OP_TRUE);
+    const CTransactionRef tx{MakeTransactionRef(mutable_tx)};
+    {
+        LOCK(cs_main);
+        for (uint32_t n = 0; n < tx->vout.size(); ++n) {
+            Coin coin{tx->vout[n], /*nHeight=*/1, /*fCoinBase=*/false};
+            chainstate.CoinsTip().AddCoin(COutPoint{tx->GetHash(), n}, std::move(coin),
+                                          /*possible_overwrite=*/true);
+        }
+        chainstate.CoinsTip().Flush(/*reallocate_cache=*/false);
+    }
+
+    const auto expect_over_cap_rejected = [this](const std::string& request) {
+        BOOST_CHECK_EXCEPTION(CallRPC(request), std::runtime_error,
+            [](const std::runtime_error& error) {
+                return std::string{error.what()} == "Unable to read UTXO set";
+            });
+    };
+    expect_over_cap_rejected("gettxoutsetinfo");
+    expect_over_cap_rejected("gettxoutsetinfo muhash");
+    expect_over_cap_rejected("gettxoutsetinfo none");
+}
+
+BOOST_AUTO_TEST_CASE(rpc_gettxoutsetinfo_muhash_tracks_exact_cap_utxo_change)
+{
+    Chainstate& chainstate{Assert(m_node.chainman)->ActiveChainstate()};
+    const CAmount max_money{m_node.chainman->GetConsensus().max_money};
+    const auto get_stats = [this] {
+        return CallRPC("gettxoutsetinfo muhash");
+    };
+    const UniValue baseline{get_stats()};
+    const CAmount before{AmountFromValue(baseline["total_amount"])};
+    BOOST_REQUIRE_LE(before, max_money);
+
+    CMutableTransaction mutable_tx;
+    mutable_tx.vout.emplace_back(max_money - before, CScript{} << OP_TRUE);
+    const CTransactionRef tx{MakeTransactionRef(mutable_tx)};
+    const COutPoint outpoint{tx->GetHash(), 0};
+    {
+        LOCK(cs_main);
+        chainstate.CoinsTip().AddCoin(outpoint,
+            Coin{tx->vout.front(), /*nHeight=*/1, /*fCoinBase=*/false}, /*possible_overwrite=*/true);
+        chainstate.CoinsTip().Flush(/*reallocate_cache=*/false);
+    }
+
+    const UniValue at_cap{get_stats()};
+    BOOST_CHECK_EQUAL(AmountFromValue(at_cap["total_amount"]), max_money);
+    BOOST_CHECK(at_cap["muhash"].get_str() != baseline["muhash"].get_str());
+
+    {
+        LOCK(cs_main);
+        chainstate.CoinsTip().SpendCoin(outpoint);
+        chainstate.CoinsTip().Flush(/*reallocate_cache=*/false);
+    }
+    const UniValue after_spend{get_stats()};
+    BOOST_CHECK_EQUAL(AmountFromValue(after_spend["total_amount"]), before);
+    BOOST_CHECK_EQUAL(after_spend["muhash"].get_str(), baseline["muhash"].get_str());
+}
+
+BOOST_AUTO_TEST_CASE(rpc_gettxoutsetinfo_limits_lifetime_coinbase_total_only_per_value)
+{
+    const CAmount max_money{m_node.chainman->GetConsensus().max_money};
+    CAmount lifetime_coinbase{0};
+    for (int i = 0; i < 4; ++i) {
+        const CAmount block_coinbase{max_money};
+        BOOST_REQUIRE_LE(block_coinbase, max_money);
+        BOOST_REQUIRE(lifetime_coinbase <= std::numeric_limits<CAmount>::max() - block_coinbase);
+        lifetime_coinbase += block_coinbase;
+    }
+    BOOST_CHECK_GT(lifetime_coinbase, max_money);
+}
+
+BOOST_AUTO_TEST_CASE(rpc_gettxoutsetinfo_rejects_negative_utxo_amount)
+{
+    Chainstate& chainstate{Assert(m_node.chainman)->ActiveChainstate()};
+    CMutableTransaction mutable_tx;
+    mutable_tx.vout.emplace_back(-2, CScript{} << OP_TRUE);
+    const CTransactionRef tx{MakeTransactionRef(mutable_tx)};
+    {
+        LOCK(cs_main);
+        Coin coin{tx->vout[0], /*nHeight=*/1, /*fCoinBase=*/false};
+        chainstate.CoinsTip().AddCoin(COutPoint{tx->GetHash(), 0}, std::move(coin),
+                                      /*possible_overwrite=*/true);
+        chainstate.CoinsTip().Flush(/*reallocate_cache=*/false);
+    }
+
+    const auto expect_negative_rejected = [this](const std::string& request) {
+        BOOST_CHECK_EXCEPTION(CallRPC(request), std::runtime_error,
+            [](const std::runtime_error& error) {
+                return std::string{error.what()} == "Unable to read UTXO set";
+            });
+    };
+    expect_negative_rejected("gettxoutsetinfo");
+    expect_negative_rejected("gettxoutsetinfo muhash");
+    expect_negative_rejected("gettxoutsetinfo none");
 }
 
 static UniValue ValueFromString(const std::string& str) noexcept
@@ -984,6 +1184,116 @@ BOOST_AUTO_TEST_CASE(rpc_arg_helper)
         };
     CheckRpc(params, UniValue{JSON(R"([5, "hello", null, null, null, null, null])")}, check_positional);
     CheckRpc(params, UniValue{JSON(R"([5, "hello", 4, "test", true, 1.23, "world"])")}, check_positional);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+class RPCIndexChainTestingSetup : public TestChain100Setup
+{
+public:
+    UniValue CallRPC(std::string args)
+    {
+        std::vector<std::string> vArgs{SplitString(args, ' ')};
+        const std::string method{vArgs.front()};
+        vArgs.erase(vArgs.begin());
+        JSONRPCRequest request;
+        request.context = &m_node;
+        request.strMethod = method;
+        request.params = RPCConvertValues(method, vArgs);
+        if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
+        return tableRPC.execute(request);
+    }
+};
+
+BOOST_FIXTURE_TEST_SUITE(rpc_coinstatsindex_tests, RPCIndexChainTestingSetup)
+
+BOOST_AUTO_TEST_CASE(rpc_gettxoutsetinfo_reports_non_genesis_indexed_block_flows)
+{
+    // Force a nonzero script-unspendable delta in the final block so the RPC
+    // path exercises the checked per-block category sum, not just zero rows.
+    CreateAndProcessBlock({}, CScript{} << OP_RETURN);
+
+    struct ScopedCoinStatsIndex {
+        node::NodeContext& node;
+        explicit ScopedCoinStatsIndex(node::NodeContext& node_in) : node{node_in} {}
+        ~ScopedCoinStatsIndex()
+        {
+            if (g_coin_stats_index) {
+                g_coin_stats_index->Stop();
+                node.chain->context()->validation_signals->SyncWithValidationInterfaceQueue();
+                g_coin_stats_index.reset();
+            }
+        }
+    } scoped_index{m_node};
+
+    BOOST_REQUIRE(!g_coin_stats_index);
+    g_coin_stats_index = std::make_unique<CoinStatsIndex>(interfaces::MakeChain(m_node), 1_MiB,
+                                                          /*f_memory=*/true, /*f_wipe=*/true);
+    BOOST_REQUIRE(g_coin_stats_index->Init());
+    g_coin_stats_index->Sync();
+    BOOST_REQUIRE(g_coin_stats_index->BlockUntilSyncedToCurrentChain());
+
+    const CBlockIndex* tip{WITH_LOCK(cs_main, return m_node.chainman->ActiveChain().Tip())};
+    BOOST_REQUIRE(tip);
+    BOOST_REQUIRE(tip->pprev);
+    const auto stats{g_coin_stats_index->LookUpStats(*tip)};
+    const auto prev_stats{g_coin_stats_index->LookUpStats(*tip->pprev)};
+    BOOST_REQUIRE(stats);
+    BOOST_REQUIRE(prev_stats);
+
+    const auto prevout{maza::CheckedArithDifferenceToCAmount(
+        stats->total_prevout_spent_amount, prev_stats->total_prevout_spent_amount)};
+    const auto coinbase{maza::CheckedArithDifferenceToCAmount(
+        stats->total_coinbase_amount, prev_stats->total_coinbase_amount)};
+    const auto outputs{maza::CheckedArithDifferenceToCAmount(
+        stats->total_new_outputs_ex_coinbase_amount, prev_stats->total_new_outputs_ex_coinbase_amount)};
+    const auto genesis_unspendable{maza::CheckedCAmountDifference(
+        stats->total_unspendables_genesis_block, prev_stats->total_unspendables_genesis_block)};
+    const auto bip30_unspendable{maza::CheckedCAmountDifference(
+        stats->total_unspendables_bip30, prev_stats->total_unspendables_bip30)};
+    const auto scripts_unspendable{maza::CheckedCAmountDifference(
+        stats->total_unspendables_scripts, prev_stats->total_unspendables_scripts)};
+    const auto rewards_unspendable{maza::CheckedCAmountDifference(
+        stats->total_unspendables_unclaimed_rewards, prev_stats->total_unspendables_unclaimed_rewards)};
+    BOOST_REQUIRE(prevout);
+    BOOST_REQUIRE(coinbase);
+    BOOST_REQUIRE(outputs);
+    BOOST_REQUIRE(genesis_unspendable);
+    BOOST_REQUIRE(bip30_unspendable);
+    BOOST_REQUIRE(scripts_unspendable);
+    BOOST_REQUIRE(rewards_unspendable);
+    BOOST_CHECK_GT(*scripts_unspendable, 0);
+    auto unspendable_total{maza::CheckedCAmountAdd(*genesis_unspendable, *bip30_unspendable)};
+    BOOST_REQUIRE(unspendable_total);
+    unspendable_total = maza::CheckedCAmountAdd(*unspendable_total, *scripts_unspendable);
+    BOOST_REQUIRE(unspendable_total);
+    unspendable_total = maza::CheckedCAmountAdd(*unspendable_total, *rewards_unspendable);
+    BOOST_REQUIRE(unspendable_total);
+    auto cumulative_unspendable{maza::CheckedCAmountAdd(stats->total_unspendables_genesis_block,
+                                                          stats->total_unspendables_bip30)};
+    BOOST_REQUIRE(cumulative_unspendable);
+    cumulative_unspendable = maza::CheckedCAmountAdd(*cumulative_unspendable,
+                                                      stats->total_unspendables_scripts);
+    BOOST_REQUIRE(cumulative_unspendable);
+    cumulative_unspendable = maza::CheckedCAmountAdd(*cumulative_unspendable,
+                                                      stats->total_unspendables_unclaimed_rewards);
+    BOOST_REQUIRE(cumulative_unspendable);
+
+    const UniValue result{CallRPC("gettxoutsetinfo none " + std::to_string(tip->nHeight) + " true")};
+    BOOST_REQUIRE(result["block_info"].isObject());
+    const UniValue& block_info{result["block_info"]};
+    BOOST_CHECK_EQUAL(result["total_unspendable_amount"].write(),
+                      ValueFromAmount(*cumulative_unspendable).write());
+    BOOST_CHECK_EQUAL(block_info["prevout_spent"].write(), ValueFromAmount(*prevout).write());
+    BOOST_CHECK_EQUAL(block_info["coinbase"].write(), ValueFromAmount(*coinbase).write());
+    BOOST_CHECK_EQUAL(block_info["new_outputs_ex_coinbase"].write(), ValueFromAmount(*outputs).write());
+    BOOST_CHECK_EQUAL(block_info["unspendables"]["genesis_block"].write(),
+                      ValueFromAmount(*genesis_unspendable).write());
+    BOOST_CHECK_EQUAL(block_info["unspendables"]["bip30"].write(), ValueFromAmount(*bip30_unspendable).write());
+    BOOST_CHECK_EQUAL(block_info["unspendables"]["scripts"].write(), ValueFromAmount(*scripts_unspendable).write());
+    BOOST_CHECK_EQUAL(block_info["unspendables"]["unclaimed_rewards"].write(),
+                      ValueFromAmount(*rewards_unspendable).write());
+    BOOST_CHECK_EQUAL(block_info["unspendable"].write(), ValueFromAmount(*unspendable_total).write());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

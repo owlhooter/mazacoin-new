@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <consensus/amount.h>
+#include <consensus/maza_amount.h>
 #include <key.h>
 #include <script/solver.h>
 #include <validation.h>
@@ -11,6 +12,10 @@
 #include <wallet/spend.h>
 #include <wallet/test/util.h>
 #include <wallet/test/wallet_test_fixture.h>
+
+#include <array>
+#include <limits>
+#include <numeric>
 
 #include <boost/test/unit_test.hpp>
 
@@ -81,9 +86,16 @@ BOOST_FIXTURE_TEST_CASE(SubtractFee, TestChain100Setup)
 
 BOOST_FIXTURE_TEST_CASE(GetDebitRejectsOutOfRangeWalletInputsWithoutOverflow, TestChain100Setup)
 {
+    auto& consensus{const_cast<Consensus::Params&>(Params().GetConsensus())};
+    struct RestoreMaxMoney {
+        Consensus::Params& params;
+        CAmount original;
+        ~RestoreMaxMoney() { params.max_money = original; }
+    } restore{consensus, consensus.max_money};
     CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
     auto wallet = CreateSyncedWallet(*m_node.chain, WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain()), coinbaseKey);
-    const CAmount max_money{Params().GetConsensus().max_money};
+    consensus.max_money = COIN + COIN / 2;
+    const CAmount max_money{consensus.max_money};
     const CScript owned_script{GetScriptForRawPubKey(coinbaseKey.GetPubKey())};
     CMutableTransaction funding;
     funding.nLockTime = 9471;
@@ -108,8 +120,15 @@ BOOST_FIXTURE_TEST_CASE(GetDebitRejectsOutOfRangeWalletInputsWithoutOverflow, Te
 
 BOOST_FIXTURE_TEST_CASE(TxGetCreditRejectsOutOfRangeOwnedOutputsWithoutOverflow, TestChain100Setup)
 {
+    auto& consensus{const_cast<Consensus::Params&>(Params().GetConsensus())};
+    struct RestoreMaxMoney {
+        Consensus::Params& params;
+        CAmount original;
+        ~RestoreMaxMoney() { params.max_money = original; }
+    } restore{consensus, consensus.max_money};
     CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
     auto wallet = CreateSyncedWallet(*m_node.chain, WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain()), coinbaseKey);
+    consensus.max_money = COIN + COIN / 2;
     const CAmount max_money{Params().GetConsensus().max_money};
     const CScript owned_script{GetScriptForRawPubKey(coinbaseKey.GetPubKey())};
     CMutableTransaction transaction;
@@ -121,13 +140,24 @@ BOOST_FIXTURE_TEST_CASE(TxGetCreditRejectsOutOfRangeOwnedOutputsWithoutOverflow,
 
     transaction.vout.emplace_back(max_money / 2 + 1, owned_script);
     BOOST_CHECK_THROW(TxGetCredit(*wallet, CTransaction{transaction}), std::runtime_error);
+
+    CMutableTransaction individually_over_limit;
+    individually_over_limit.vout.emplace_back(max_money + 1, CScript{} << OP_TRUE);
+    BOOST_CHECK_THROW(TxGetCredit(*wallet, CTransaction{individually_over_limit}), std::runtime_error);
 }
 
 BOOST_FIXTURE_TEST_CASE(CachedWalletFeeUsesActiveMoneyRange, TestChain100Setup)
 {
+    auto& consensus{const_cast<Consensus::Params&>(Params().GetConsensus())};
+    struct RestoreMaxMoney {
+        Consensus::Params& params;
+        CAmount original;
+        ~RestoreMaxMoney() { params.max_money = original; }
+    } restore{consensus, consensus.max_money};
     CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
     auto wallet = CreateSyncedWallet(*m_node.chain, WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain()), coinbaseKey);
-    const CAmount max_money{Params().GetConsensus().max_money};
+    consensus.max_money = COIN + COIN / 2;
+    const CAmount max_money{consensus.max_money};
     const CScript owned_script{GetScriptForRawPubKey(coinbaseKey.GetPubKey())};
     CMutableTransaction funding;
     funding.nLockTime = 9474;
@@ -161,7 +191,14 @@ BOOST_FIXTURE_TEST_CASE(CachedWalletAmountsRejectOutOfRangeOwnedOutputs, TestCha
 
 BOOST_FIXTURE_TEST_CASE(fee_subtracted_amount_stays_in_active_money_range, TestChain100Setup)
 {
-    const CAmount max_money{Params().GetConsensus().max_money};
+    auto& consensus{const_cast<Consensus::Params&>(Params().GetConsensus())};
+    struct RestoreMaxMoney {
+        Consensus::Params& params;
+        CAmount original;
+        ~RestoreMaxMoney() { params.max_money = original; }
+    } restore{consensus, consensus.max_money};
+    consensus.max_money = 1'000;
+    const CAmount max_money{consensus.max_money};
     CAmount adjusted{0};
     BOOST_CHECK(CalculateFeeSubtractedAmount(100, 10, 3, true, adjusted));
     BOOST_CHECK_EQUAL(adjusted, 96);
@@ -181,10 +218,35 @@ BOOST_FIXTURE_TEST_CASE(fee_subtracted_amount_stays_in_active_money_range, TestC
     BOOST_CHECK_EQUAL(adjusted, 17);
 }
 
-BOOST_FIXTURE_TEST_CASE(recipient_total_stays_in_active_money_range, TestChain100Setup)
+BOOST_FIXTURE_TEST_CASE(maza_fee_subtraction_preserves_high_value_amounts, TestChain100Setup)
 {
     const CAmount max_money{Params().GetConsensus().max_money};
+    constexpr CAmount high_value{30'000'000 * COIN};
+    BOOST_REQUIRE_EQUAL(max_money, maza::MAX_OUTPUT_TOTAL);
+    BOOST_REQUIRE_GT(high_value, MAX_MONEY);
+
+    CAmount adjusted{0};
+    BOOST_CHECK(CalculateFeeSubtractedAmount(high_value, 1'000, 1, true, adjusted));
+    BOOST_CHECK_EQUAL(adjusted, high_value - 1'000);
+    BOOST_CHECK_GT(adjusted, MAX_MONEY);
+
+    BOOST_CHECK(CalculateFeeSubtractedAmount(max_money, 0, 1, true, adjusted));
+    BOOST_CHECK_EQUAL(adjusted, max_money);
+    BOOST_CHECK(!CalculateFeeSubtractedAmount(max_money, -1, 1, true, adjusted));
+    BOOST_CHECK_EQUAL(adjusted, max_money);
+}
+
+BOOST_FIXTURE_TEST_CASE(recipient_total_stays_in_active_money_range, TestChain100Setup)
+{
+    auto& consensus{const_cast<Consensus::Params&>(Params().GetConsensus())};
+    struct RestoreMaxMoney {
+        Consensus::Params& params;
+        CAmount original;
+        ~RestoreMaxMoney() { params.max_money = original; }
+    } restore{consensus, consensus.max_money};
     auto wallet = CreateSyncedWallet(*m_node.chain, WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain()), coinbaseKey);
+    consensus.max_money = 1'000;
+    const CAmount max_money{consensus.max_money};
     const CTxDestination destination{PubKeyDestination({})};
     const std::vector<CRecipient> recipients{
         {destination, max_money, false, std::nullopt},
@@ -194,12 +256,53 @@ BOOST_FIXTURE_TEST_CASE(recipient_total_stays_in_active_money_range, TestChain10
     const auto result{CreateTransaction(*wallet, recipients, /*change_pos=*/std::nullopt, CCoinControl{})};
     BOOST_REQUIRE(!result);
     BOOST_CHECK(util::ErrorString(result).original.find("Total transaction amount exceeds the active network money range") != std::string::npos);
+
+    const std::vector<CRecipient> overflowing_recipients{
+        {destination, max_money, false, std::nullopt},
+        {destination, std::numeric_limits<CAmount>::max(), false, std::nullopt},
+    };
+    const auto overflow_result{CreateTransaction(*wallet, overflowing_recipients,
+                                                  /*change_pos=*/std::nullopt, CCoinControl{})};
+    BOOST_REQUIRE(!overflow_result);
+    BOOST_CHECK(util::ErrorString(overflow_result).original.find("Transaction amount exceeds the active network money range") != std::string::npos);
+}
+
+BOOST_FIXTURE_TEST_CASE(fee_subtracted_multioutput_exact_cap_preserves_remainder, TestChain100Setup)
+{
+    auto& consensus{const_cast<Consensus::Params&>(Params().GetConsensus())};
+    struct RestoreMaxMoney {
+        Consensus::Params& params;
+        CAmount original;
+        ~RestoreMaxMoney() { params.max_money = original; }
+    } restore{consensus, consensus.max_money};
+    consensus.max_money = 1'000;
+
+    const std::array<CAmount, 3> requested{400, 300, 300};
+    std::array<CAmount, 3> adjusted{};
+    for (size_t i{0}; i < requested.size(); ++i) {
+        BOOST_REQUIRE(CalculateFeeSubtractedAmount(requested[i], 5, requested.size(), i == 0, adjusted[i]));
+    }
+    BOOST_CHECK_EQUAL(adjusted[0], 397);
+    BOOST_CHECK_EQUAL(adjusted[1], 299);
+    BOOST_CHECK_EQUAL(adjusted[2], 299);
+    BOOST_CHECK_EQUAL(std::accumulate(adjusted.begin(), adjusted.end(), CAmount{0}), 995);
+
+    CAmount unchanged{77};
+    BOOST_CHECK(!CalculateFeeSubtractedAmount(1'000, -1, 3, true, unchanged));
+    BOOST_CHECK_EQUAL(unchanged, 77);
 }
 
 BOOST_FIXTURE_TEST_CASE(transaction_target_stays_in_active_money_range, TestChain100Setup)
 {
-    const CAmount max_money{Params().GetConsensus().max_money};
+    auto& consensus{const_cast<Consensus::Params&>(Params().GetConsensus())};
+    struct RestoreMaxMoney {
+        Consensus::Params& params;
+        CAmount original;
+        ~RestoreMaxMoney() { params.max_money = original; }
+    } restore{consensus, consensus.max_money};
     auto wallet = CreateSyncedWallet(*m_node.chain, WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain()), coinbaseKey);
+    consensus.max_money = 1'000'000;
+    const CAmount max_money{consensus.max_money};
     const std::vector<CRecipient> recipients{{PubKeyDestination({}), max_money, false, std::nullopt}};
     CCoinControl coin_control;
     coin_control.m_feerate.emplace(1000);
@@ -208,6 +311,12 @@ BOOST_FIXTURE_TEST_CASE(transaction_target_stays_in_active_money_range, TestChai
     const auto result{CreateTransaction(*wallet, recipients, /*change_pos=*/std::nullopt, coin_control)};
     BOOST_REQUIRE(!result);
     BOOST_CHECK(util::ErrorString(result).original.find("Transaction target exceeds the active network money range") != std::string::npos);
+
+    const std::vector<CRecipient> fee_safe_recipients{{PubKeyDestination({}), max_money - 10'000, false, std::nullopt}};
+    const auto fee_safe_result{CreateTransaction(*wallet, fee_safe_recipients,
+                                                 /*change_pos=*/std::nullopt, coin_control)};
+    BOOST_REQUIRE(!fee_safe_result);
+    BOOST_CHECK(util::ErrorString(fee_safe_result).original.find("Transaction target exceeds the active network money range") == std::string::npos);
 }
 
 BOOST_FIXTURE_TEST_CASE(fee_insufficiency_diagnostic_uses_checked_balances, TestChain100Setup)
