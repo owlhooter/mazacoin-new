@@ -2266,10 +2266,13 @@ BOOST_FIXTURE_TEST_CASE(coinstatsindex_historical_parent_replay_coinsdb, TestCha
                 break;
             }
             const CScript script{script_bytes.begin(), script_bytes.end()};
+            const auto next_total_amount{maza::CheckedCAmountSum({total_amount, amount})};
+            BOOST_REQUIRE_MESSAGE(next_total_amount && maza::MazaMoneyRange(*next_total_amount),
+                                  "replay UTXO aggregate exceeds the Maza money range at row " << coin_count + 1);
             coins_cache.AddCoin(COutPoint{txid, output_index},
                                 Coin{CTxOut{amount, script}, static_cast<int>(height), coinbase}, false);
             ++coin_count;
-            total_amount += amount;
+            total_amount = *next_total_amount;
             bogo_size += kernel::GetBogoSize(script);
             if (!have_previous_txid || txid != previous_txid) {
                 ++transaction_count;
