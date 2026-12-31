@@ -19,8 +19,8 @@ GROUPS = (
           (("src/test/rpc_tests.cpp", "rpc_tx_to_univ_rejects_input_total_above_maza_range", "g1_input.log"),
            ("src/test/rpc_tests.cpp", "rpc_tx_to_univ_rejects_output_total_above_maza_range", "g1.log"),
            ("src/test/txvalidation_tests.cpp", "maza_check_transaction_uses_network_amount_limit", "g1_consensus.log"),
-           ("src/test/maza_amount_tests.cpp", "CheckArchivedInputAmounts", "g1_amount.log"),
-           ("src/test/validation_tests.cpp", "maza_hive_reward_limit_may_exceed_money_range_due_to_fees", "g1_reward.log"))),
+           ("src/test/maza_amount_tests.cpp", "CheckArchivedInputAmounts", "g1_amount_current.log"),
+           ("src/test/validation_tests.cpp", "maza_hive_reward_limit_may_exceed_money_range_due_to_fees", "g1_hive_reward_limit_current.log"))),
     Group("cumulative transaction volume", "lifetime totals may exceed Maza max", True,
           ("checked wide accumulation", "persistent reopen", "reject overflow/negative"),
           (("src/test/coinstatsindex_tests.cpp", "coinstatsindex_lifetime_subsidy_range", "g2.log"),
@@ -115,10 +115,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", type=Path)
     parser.add_argument("--binary", type=Path)
+    parser.add_argument("--fresh-matrix-log", type=Path,
+                        help="A single current run of the Boost suites containing the mapped cases")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     missing = []
     failed_logs = []
+    matrix_text = args.fresh_matrix_log.read_text(errors="replace") if args.fresh_matrix_log else ""
     for index, group in enumerate(GROUPS, 1):
         print(f"P0-17.{index} {group.name} | {'cumulative-wide' if group.cumulative else 'per-value'} | {group.boundary}")
         print("  exit: " + "; ".join(group.required))
@@ -128,10 +131,23 @@ if __name__ == "__main__":
             else:
                 print(f"  source reference present (not execution evidence): {source}::{case}")
             if args.evidence_dir:
-                log_path = args.evidence_dir / log_name
-                if not log_path.is_file() or not any(marker in log_path.read_text(errors="replace")
-                                                     for marker in ("*** No errors detected", "exit_code=0")):
-                    failed_logs.append(str(log_path))
+                suite = ("coinstatsindex_tests" if source.endswith("coinstatsindex_tests.cpp") else
+                         "amount_tests" if source.endswith("amount_tests.cpp") else
+                         "wallet_tests" if source.endswith("wallet_tests.cpp") else
+                         "wallet_rpc_tests" if source.endswith("wallet_rpc_tests.cpp") else
+                         "feebumper_tests" if source.endswith("feebumper_tests.cpp") else
+                         "spend_tests" if source.endswith("spend_tests.cpp") else
+                         "rpc_tests" if source.endswith("rpc_tests.cpp") else None)
+                use_matrix = bool(args.fresh_matrix_log and suite == "coinstatsindex_tests" and
+                                  case != "coinstatsindex_historical_parent_replay_coinsdb")
+                log_path = args.fresh_matrix_log if use_matrix else args.evidence_dir / log_name
+                log_text = matrix_text if use_matrix else (
+                    log_path.read_text(errors="replace") if log_path.is_file() else "")
+                passed = any(marker in log_text for marker in ("*** No errors detected", "exit_code=0"))
+                executed = not use_matrix or (suite == "coinstatsindex_tests" and case in log_text and
+                                              "did not check any assertions" not in log_text.split(case, 1)[-1][:300])
+                if not passed or not executed:
+                    failed_logs.append(f"{log_path} (case execution marker missing or run failed): {case}")
                 else:
                     print(f"  {case} execution passed: {log_path}")
     if missing:

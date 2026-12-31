@@ -14,6 +14,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <semaphore>
 #include <thread>
 #include <utility>
 
@@ -30,8 +31,8 @@ inline std::chrono::milliseconds NormalizeHiveCheckDelay(std::chrono::millisecon
  * replaces older pending tips and restarts the configured delay. A running job
  * can be cancelled when its early-out setting is enabled. Shutdown requests
  * cancellation and joins the worker, except when the final owner is released
- * by the worker itself; in that case the shared worker state survives until
- * the worker observes the stop request and exits.
+ * by the worker itself; in that case ownership of the worker state is
+ * transferred to the worker, which deletes it after observing the stop request.
  */
 template <typename Attempt>
 class LatestTipWakeQueue
@@ -41,9 +42,11 @@ public:
     using Callback = std::function<void(const Attempt&, const CancelFlag&, bool)>;
 
     explicit LatestTipWakeQueue(Callback callback)
-        : m_state{std::make_shared<State>(std::move(callback))},
-          m_worker{[state = m_state] { Run(state); }}
+        : m_state{std::unique_ptr<State>(new State(std::move(callback)))}
     {
+        State* const state{m_state.get()};
+        m_worker = std::thread([state] { Run(state); });
+        state->worker_ready.acquire();
     }
 
     LatestTipWakeQueue(const LatestTipWakeQueue&) = delete;
@@ -51,7 +54,8 @@ public:
 
     ~LatestTipWakeQueue()
     {
-        const auto state{m_state};
+        State* const state{m_state.release()};
+        bool self_destruct{false};
         {
             std::lock_guard lock{state->mutex};
             state->stopping = true;
@@ -59,15 +63,19 @@ public:
             if (state->running_cancel) {
                 state->running_cancel->store(true, std::memory_order_relaxed);
             }
+            if (state->worker_id == std::this_thread::get_id()) {
+                state->self_destruct = true;
+                self_destruct = true;
+                m_worker.detach();
+            }
         }
         state->changed.notify_all();
         if (m_worker.joinable()) {
-            if (m_worker.get_id() == std::this_thread::get_id()) {
-                m_worker.detach();
-            } else {
-                m_worker.join();
-            }
+            // Worker-thread destruction detached above while holding state->mutex;
+            // every remaining joinable worker is external and can be joined here.
+            m_worker.join();
         }
+        if (!self_destruct) delete state;
     }
 
     void Enqueue(Attempt attempt, std::chrono::milliseconds delay, bool early_out)
@@ -76,16 +84,14 @@ public:
         const auto max_delay{std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::time_point::max() - now).count()};
         const auto delay_count{std::clamp<int64_t>(delay.count(), 0, max_delay)};
-        const auto state{m_state};
-        {
-            std::lock_guard lock{state->mutex};
-            if (state->stopping) return;
-            if (state->running_cancel && state->running_early_out) {
-                state->running_cancel->store(true, std::memory_order_relaxed);
-            }
-            state->pending = Job{std::move(attempt), now + std::chrono::milliseconds{delay_count},
-                                 early_out, ++state->generation};
+        State* const state{m_state.get()};
+        std::lock_guard lock{state->mutex};
+        if (state->stopping) return;
+        if (state->running_cancel && state->running_early_out) {
+            state->running_cancel->store(true, std::memory_order_relaxed);
         }
+        state->pending = Job{std::move(attempt), now + std::chrono::milliseconds{delay_count},
+                             early_out, ++state->generation};
         state->changed.notify_all();
     }
 
@@ -106,12 +112,17 @@ private:
         CancelFlag running_cancel;
         bool running_early_out{false};
         bool stopping{false};
+        bool self_destruct{false};
+        std::thread::id worker_id{};
+        std::binary_semaphore worker_ready{0};
         uint64_t generation{0};
     };
 
-    static void Run(const std::shared_ptr<State>& state)
+    static void Run(State* const state)
     {
         std::unique_lock lock{state->mutex};
+        state->worker_id = std::this_thread::get_id();
+        state->worker_ready.release();
         while (!state->stopping) {
             state->changed.wait(lock, [&] { return state->stopping || state->pending.has_value(); });
             if (state->stopping) break;
@@ -138,10 +149,14 @@ private:
                 state->running_cancel.reset();
                 state->running_early_out = false;
             }
+            if (state->self_destruct) break;
         }
+        const bool self_destruct{state->self_destruct};
+        lock.unlock();
+        if (self_destruct) delete state;
     }
 
-    std::shared_ptr<State> m_state;
+    std::unique_ptr<State> m_state;
     std::thread m_worker;
 };
 

@@ -512,6 +512,8 @@ public:
     /** Install the node-owned continuation for a ready BeeKeeper wake. */
     void SetBeeKeeperWakeCallback(std::function<void(const BeeKeeperAttempt&)> callback);
     bool SetBeeKeeperWakeCallbackIfUnset(std::function<void(const BeeKeeperAttempt&)> callback);
+    /** Permanently stop installing BeeKeeper continuations for an unloading wallet. */
+    void CloseBeeKeeperWakeCallbacks();
     /** Copy the installed continuation under cs_wallet and invoke it unlocked. */
     void DispatchBeeKeeperWakeCallback(const BeeKeeperAttempt& attempt);
 
@@ -588,6 +590,8 @@ public:
 
     //! Node-owned continuation invoked after wallet binding and gate checks.
     std::function<void(const BeeKeeperAttempt&)> m_beekeeper_wake_callback;
+    //! Set before unload drains the continuation; prevents a racing installer from reopening it.
+    bool m_beekeeper_wake_callbacks_closed GUARDED_BY(cs_wallet){false};
 
     /** Interface for accessing chain state. */
     interfaces::Chain& chain() const { assert(m_chain); return *m_chain; }

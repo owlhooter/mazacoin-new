@@ -203,7 +203,7 @@ bool RemoveWallet(WalletContext& context, const std::shared_ptr<CWallet>& wallet
     wallet->DisconnectChainNotifications();
     // Stop accepting BeeKeeper wakes before removing the wallet. Replacing the
     // callback outside cs_wallet lets its queue cancel/join without lock inversion.
-    wallet->SetBeeKeeperWakeCallback({});
+    wallet->CloseBeeKeeperWakeCallbacks();
     {
         LOCK(context.wallets_mutex);
         std::vector<std::shared_ptr<CWallet>>::iterator i = std::find(context.wallets.begin(), context.wallets.end(), wallet);
@@ -1775,14 +1775,15 @@ void CWallet::updatedBlockTip()
 void CWallet::SetBeeKeeperWakeCallback(std::function<void(const BeeKeeperAttempt&)> callback)
 {
     std::function<void(const BeeKeeperAttempt&)> previous;
-    bool should_wake{false};
+    bool installed{false};
     {
         LOCK(cs_wallet);
-        should_wake = static_cast<bool>(callback);
+        if (callback && m_beekeeper_wake_callbacks_closed) return;
+        installed = static_cast<bool>(callback) && !m_beekeeper_wake_callback;
         previous = std::move(m_beekeeper_wake_callback);
         m_beekeeper_wake_callback = std::move(callback);
     }
-    if (should_wake && IsBeeKeeperEnabled()) {
+    if (installed && IsBeeKeeperEnabled()) {
         // Wallet notifications may have advanced the tip while no continuation
         // was installed, or an existing queue owner may have been replaced.
         // Re-open the current-tip wake for the active callback in either case.
@@ -1799,7 +1800,7 @@ bool CWallet::SetBeeKeeperWakeCallbackIfUnset(std::function<void(const BeeKeeper
     if (!callback) return false;
     {
         LOCK(cs_wallet);
-        if (m_beekeeper_wake_callback) return false;
+        if (m_beekeeper_wake_callbacks_closed || m_beekeeper_wake_callback) return false;
         m_beekeeper_wake_callback = std::move(callback);
     }
     if (IsBeeKeeperEnabled()) {
@@ -1810,6 +1811,16 @@ bool CWallet::SetBeeKeeperWakeCallbackIfUnset(std::function<void(const BeeKeeper
         WakeBeeKeeperForTip();
     }
     return true;
+}
+
+void CWallet::CloseBeeKeeperWakeCallbacks()
+{
+    std::function<void(const BeeKeeperAttempt&)> previous;
+    {
+        LOCK(cs_wallet);
+        m_beekeeper_wake_callbacks_closed = true;
+        previous = std::move(m_beekeeper_wake_callback);
+    }
 }
 
 void CWallet::DispatchBeeKeeperWakeCallback(const BeeKeeperAttempt& attempt)

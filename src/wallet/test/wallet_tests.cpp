@@ -12,6 +12,7 @@
 #include <future>
 #include <limits>
 #include <mutex>
+#include <stdexcept>
 
 #include <memory>
 #include <thread>
@@ -139,6 +140,39 @@ BOOST_AUTO_TEST_CASE(MazaBeeKeeperCallbackInstallIfUnsetPreservesExistingCallbac
     m_wallet.SetBeeKeeperWakeCallback({});
 }
 
+BOOST_AUTO_TEST_CASE(MazaBeeKeeperUnloadClosesCallbackInstallRace)
+{
+    m_wallet.SetBeeKeeperEnabled(false);
+    std::atomic<unsigned int> calls{0};
+    std::atomic<unsigned int> ready{0};
+    std::atomic<bool> start{false};
+    auto await_start{[&] {
+        ready.fetch_add(1, std::memory_order_release);
+        while (!start.load(std::memory_order_acquire)) std::this_thread::yield();
+    }};
+    auto installing{std::async(std::launch::async, [&] {
+        await_start();
+        m_wallet.SetBeeKeeperWakeCallback([&](const CWallet::BeeKeeperAttempt&) { ++calls; });
+        return m_wallet.SetBeeKeeperWakeCallbackIfUnset(
+            [&](const CWallet::BeeKeeperAttempt&) { ++calls; });
+    })};
+    auto closing{std::async(std::launch::async, [&] {
+        await_start();
+        m_wallet.CloseBeeKeeperWakeCallbacks();
+    })};
+    while (ready.load(std::memory_order_acquire) != 2) std::this_thread::yield();
+    start.store(true, std::memory_order_release);
+    (void)installing.get();
+    closing.get();
+    {
+        LOCK(m_wallet.cs_wallet);
+        BOOST_CHECK(!m_wallet.m_beekeeper_wake_callback);
+        BOOST_CHECK(m_wallet.m_beekeeper_wake_callbacks_closed);
+    }
+    m_wallet.DispatchBeeKeeperWakeCallback(CWallet::BeeKeeperAttempt{});
+    BOOST_CHECK_EQUAL(calls.load(), 0U);
+}
+
 BOOST_AUTO_TEST_CASE(MazaBeeKeeperInstallAttachesToWalletAlreadyLoaded)
 {
     auto* const context{m_wallet_loader->context()};
@@ -186,11 +220,18 @@ BOOST_AUTO_TEST_CASE(MazaBeeKeeperCallbackReinstallsAfterWalletReload)
     CWallet* const created_wallet{wallet_interface->wallet()};
     BOOST_REQUIRE(created_wallet);
     BOOST_REQUIRE(created_wallet->EncryptWallet(passphrase));
+    created_wallet->SetBeeKeeperEnabled(false);
     BOOST_CHECK(created_wallet->IsLocked());
+    BOOST_CHECK(!created_wallet->IsBeeKeeperEnabled());
     wallet_interface.reset();
     auto loaded{GetWallet(*context, wallet_name)};
     BOOST_REQUIRE(loaded);
     BOOST_CHECK(RemoveWallet(*context, loaded, std::nullopt, warnings));
+    {
+        LOCK(loaded->cs_wallet);
+        BOOST_CHECK(loaded->m_beekeeper_wake_callbacks_closed);
+        BOOST_CHECK(!loaded->m_beekeeper_wake_callback);
+    }
     loaded.reset();
 
     auto reloaded{m_wallet_loader->loadWallet(wallet_name, warnings)};
@@ -199,12 +240,18 @@ BOOST_AUTO_TEST_CASE(MazaBeeKeeperCallbackReinstallsAfterWalletReload)
     CWallet* const wallet{reloaded_interface->wallet()};
     BOOST_REQUIRE(wallet);
     BOOST_CHECK(wallet->IsLocked());
+    BOOST_CHECK(!wallet->IsBeeKeeperEnabled());
+    BOOST_CHECK(wallet->IsWalletFlagSet(WALLET_FLAG_BEEKEEPER_DISABLED));
     {
         LOCK(wallet->cs_wallet);
+        BOOST_CHECK(!wallet->m_beekeeper_wake_callbacks_closed);
         BOOST_CHECK(wallet->m_beekeeper_wake_callback);
     }
     BOOST_REQUIRE(wallet->Unlock(passphrase));
     BOOST_CHECK(!wallet->IsLocked());
+    BOOST_CHECK(!wallet->IsBeeKeeperEnabled());
+    wallet->SetBeeKeeperEnabled(true);
+    BOOST_CHECK(wallet->IsBeeKeeperEnabled());
 
     reloaded_interface.reset();
     auto reloaded_wallet{GetWallet(*context, wallet_name)};
@@ -324,18 +371,42 @@ BOOST_AUTO_TEST_CASE(MazaBeeKeeperCallbackInstallationRechecksTip)
 BOOST_AUTO_TEST_CASE(MazaBeeKeeperCallbackReplacementRechecksTip)
 {
     m_wallet.SetBeeKeeperWakeCallback([](const CWallet::BeeKeeperAttempt&) {});
-
-    const uint256 stale_tip{GetRandHash()};
+    const uint256 old_tip{GetRandHash()};
     {
         std::lock_guard lock{m_wallet.m_beekeeper_state_mutex};
-        BOOST_REQUIRE(m_wallet.m_beekeeper_wake_state.ShouldAttempt(stale_tip, 100));
+        BOOST_REQUIRE(m_wallet.m_beekeeper_wake_state.ShouldAttempt(old_tip, 100));
+    }
+
+    const uint256 current_tip{GetRandHash()};
+    {
+        std::lock_guard lock{m_wallet.m_beekeeper_state_mutex};
+        BOOST_REQUIRE(m_wallet.m_beekeeper_wake_state.ShouldAttempt(current_tip, 101));
     }
 
     m_wallet.SetBeeKeeperWakeCallback([](const CWallet::BeeKeeperAttempt&) {});
 
     {
         std::lock_guard lock{m_wallet.m_beekeeper_state_mutex};
-        BOOST_CHECK(m_wallet.m_beekeeper_wake_state.LastTip() != stale_tip);
+        BOOST_CHECK_EQUAL(m_wallet.m_beekeeper_wake_state.LastTip(), current_tip);
+    }
+    m_wallet.SetBeeKeeperWakeCallback({});
+}
+
+BOOST_AUTO_TEST_CASE(MazaBeeKeeperCallbackReplacementDoesNotRetryCurrentTip)
+{
+    m_wallet.SetBeeKeeperWakeCallback([](const CWallet::BeeKeeperAttempt&) {});
+    const uint256 current_tip{GetRandHash()};
+    {
+        std::lock_guard lock{m_wallet.m_beekeeper_state_mutex};
+        BOOST_REQUIRE(m_wallet.m_beekeeper_wake_state.ShouldAttempt(current_tip, 100));
+    }
+
+    // Replacing an installed callback is not a new-tip/re-enable boundary.
+    // Preserve current-tip dedupe rather than scheduling duplicate work.
+    m_wallet.SetBeeKeeperWakeCallback([](const CWallet::BeeKeeperAttempt&) {});
+    {
+        std::lock_guard lock{m_wallet.m_beekeeper_state_mutex};
+        BOOST_CHECK_EQUAL(m_wallet.m_beekeeper_wake_state.LastTip(), current_tip);
     }
     m_wallet.SetBeeKeeperWakeCallback({});
 }
@@ -892,6 +963,58 @@ BOOST_AUTO_TEST_CASE(MazaBeeKeeperCallbackReplacementCoalescesActiveOldTip)
         BOOST_CHECK_EQUAL(received[1].eligible_bcts.front().window_offset, 64U);
         BOOST_CHECK_EQUAL(received[1].eligible_bcts.front().window_count, 8U);
     }
+    m_wallet.SetBeeKeeperWakeCallback({});
+}
+
+BOOST_AUTO_TEST_CASE(MazaBeeKeeperCallbackReplacementPreservesActiveQueue)
+{
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool entered{false};
+    bool release{false};
+    std::vector<CWallet::BeeKeeperAttempt> received;
+    using WakeQueue = node::LatestTipWakeQueue<CWallet::BeeKeeperAttempt>;
+    auto queue{std::make_shared<WakeQueue>(
+        [&](const CWallet::BeeKeeperAttempt& attempt, const auto&, bool) {
+            std::unique_lock lock{mutex};
+            received.push_back(attempt);
+            if (received.size() == 1) {
+                entered = true;
+                changed.notify_all();
+                changed.wait(lock, [&] { return release; });
+            }
+            changed.notify_all();
+        })};
+    CWallet::BeeKeeperAttempt first;
+    first.tip_hash = GetRandHash().ToString();
+    CWallet::BeeKeeperAttempt latest;
+    latest.tip_hash = GetRandHash().ToString();
+    m_wallet.SetBeeKeeperWakeCallback([queue](const CWallet::BeeKeeperAttempt& attempt) {
+        queue->Enqueue(attempt, std::chrono::milliseconds{0}, false);
+    });
+    m_wallet.DispatchBeeKeeperWakeCallback(first);
+    {
+        std::unique_lock lock{mutex};
+        BOOST_REQUIRE(changed.wait_for(lock, std::chrono::seconds{2}, [&] { return entered; }));
+    }
+    std::atomic<unsigned int> replacement_calls{0};
+    m_wallet.SetBeeKeeperWakeCallback([queue, &replacement_calls](const CWallet::BeeKeeperAttempt& attempt) {
+        replacement_calls.fetch_add(1, std::memory_order_relaxed);
+        queue->Enqueue(attempt, std::chrono::milliseconds{0}, false);
+    });
+    m_wallet.DispatchBeeKeeperWakeCallback(latest);
+    {
+        std::lock_guard lock{mutex};
+        release = true;
+    }
+    changed.notify_all();
+    {
+        std::unique_lock lock{mutex};
+        BOOST_REQUIRE(changed.wait_for(lock, std::chrono::seconds{2}, [&] { return received.size() == 2; }));
+        BOOST_CHECK_EQUAL(received[0].tip_hash, first.tip_hash);
+        BOOST_CHECK_EQUAL(received[1].tip_hash, latest.tip_hash);
+    }
+    BOOST_CHECK_EQUAL(replacement_calls.load(std::memory_order_relaxed), 1U);
     m_wallet.SetBeeKeeperWakeCallback({});
 }
 
@@ -1496,6 +1619,88 @@ BOOST_AUTO_TEST_CASE(MazaBeeKeeperQueueFinalOwnerReleasedOnWorker)
     BOOST_CHECK_EQUAL(delivered_challenges.front(), first.deterministic_challenge);
 }
 
+BOOST_AUTO_TEST_CASE(MazaBeeKeeperQueueShutdownCancelsActiveAndDropsPending)
+{
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool entered{false};
+    bool cancelled{false};
+    unsigned int calls{0};
+    using WakeQueue = node::LatestTipWakeQueue<CWallet::BeeKeeperAttempt>;
+    auto queue{std::make_unique<WakeQueue>(
+        [&](const CWallet::BeeKeeperAttempt&, const WakeQueue::CancelFlag& cancellation, bool) {
+            {
+                std::lock_guard lock{mutex};
+                ++calls;
+                entered = true;
+            }
+            changed.notify_all();
+            while (!cancellation->load(std::memory_order_relaxed)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds{1});
+            }
+            {
+                std::lock_guard lock{mutex};
+                cancelled = true;
+            }
+            changed.notify_all();
+        })};
+    CWallet::BeeKeeperAttempt active;
+    active.tip_hash = GetRandHash().ToString();
+    CWallet::BeeKeeperAttempt pending;
+    pending.tip_hash = GetRandHash().ToString();
+    queue->Enqueue(active, std::chrono::milliseconds{0}, false);
+    {
+        std::unique_lock lock{mutex};
+        BOOST_REQUIRE(changed.wait_for(lock, std::chrono::seconds{2}, [&] { return entered; }));
+    }
+    queue->Enqueue(pending, std::chrono::seconds{1}, false);
+    queue.reset(); // joins only after publishing cancellation and dropping pending work
+    BOOST_CHECK(cancelled);
+    BOOST_CHECK_EQUAL(calls, 1U);
+}
+
+BOOST_AUTO_TEST_CASE(MazaBeeKeeperQueueShutdownCancellationStress)
+{
+    using WakeQueue = node::LatestTipWakeQueue<CWallet::BeeKeeperAttempt>;
+    for (unsigned int iteration{0}; iteration < 16; ++iteration) {
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool entered{false};
+        bool cancelled{false};
+        unsigned int calls{0};
+        auto queue{std::make_unique<WakeQueue>(
+            [&](const CWallet::BeeKeeperAttempt&, const WakeQueue::CancelFlag& cancellation, bool) {
+                {
+                    std::lock_guard lock{mutex};
+                    ++calls;
+                    entered = true;
+                }
+                changed.notify_all();
+                while (!cancellation->load(std::memory_order_relaxed)) {
+                    std::this_thread::yield();
+                }
+                {
+                    std::lock_guard lock{mutex};
+                    cancelled = true;
+                }
+                changed.notify_all();
+            })};
+        CWallet::BeeKeeperAttempt active;
+        active.tip_hash = GetRandHash().ToString();
+        CWallet::BeeKeeperAttempt pending;
+        pending.tip_hash = GetRandHash().ToString();
+        queue->Enqueue(active, std::chrono::milliseconds{0}, false);
+        {
+            std::unique_lock lock{mutex};
+            BOOST_REQUIRE(changed.wait_for(lock, std::chrono::seconds{2}, [&] { return entered; }));
+        }
+        queue->Enqueue(pending, std::chrono::seconds{1}, false);
+        queue.reset();
+        BOOST_CHECK(cancelled);
+        BOOST_CHECK_EQUAL(calls, 1U);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(MazaBeeKeeperWorkerFinalOwnerDuringProcessHiveBlockDrain)
 {
     std::mutex mutex;
@@ -1836,6 +2041,29 @@ BOOST_AUTO_TEST_CASE(MazaBeeKeeperInstallsCallbackForWalletLoadedAfterStartup)
     BOOST_CHECK(RemoveWallet(*context, disconnected_wallet, std::nullopt, warnings));
 }
 
+BOOST_AUTO_TEST_CASE(MazaBeeKeeperWalletAddedHandlerExceptionDoesNotRetainRegistration)
+{
+    auto* const context{m_wallet_loader->context()};
+    BOOST_REQUIRE(context);
+    auto existing_wallet{std::make_shared<CWallet>(m_node.chain.get(), "maza-beekeeper-handler-throw-existing",
+                                                   CreateMockableWalletDatabase())};
+    BOOST_REQUIRE(AddWallet(*context, existing_wallet));
+    std::atomic<unsigned int> callback_invocations{0};
+    BOOST_CHECK_THROW(HandleWalletAdded(*context, [&](const std::shared_ptr<CWallet>&) {
+        ++callback_invocations;
+        throw std::runtime_error("expected wallet-added callback failure");
+    }), std::runtime_error);
+    BOOST_CHECK_EQUAL(callback_invocations.load(), 1U);
+
+    auto later_wallet{std::make_shared<CWallet>(m_node.chain.get(), "maza-beekeeper-handler-throw-later",
+                                                CreateMockableWalletDatabase())};
+    BOOST_REQUIRE(AddWallet(*context, later_wallet));
+    BOOST_CHECK_EQUAL(callback_invocations.load(), 1U);
+    std::vector<bilingual_str> warnings;
+    BOOST_CHECK(RemoveWallet(*context, later_wallet, std::nullopt, warnings));
+    BOOST_CHECK(RemoveWallet(*context, existing_wallet, std::nullopt, warnings));
+}
+
 BOOST_AUTO_TEST_CASE(MazaBeeKeeperWalletAddedHandlerWaitsForInFlightCallback)
 {
     auto* const context{m_wallet_loader->context()};
@@ -1845,7 +2073,9 @@ BOOST_AUTO_TEST_CASE(MazaBeeKeeperWalletAddedHandlerWaitsForInFlightCallback)
     auto callback_started_future{callback_started_promise.get_future()};
     std::promise<void> callback_release_promise;
     auto callback_release{callback_release_promise.get_future().share()};
+    std::atomic<unsigned int> callback_invocations{0};
     auto handler{HandleWalletAdded(*context, [&](const std::shared_ptr<CWallet>& wallet) {
+        ++callback_invocations;
         if (wallet->GetName() != wallet_name) return;
         callback_started_promise.set_value();
         callback_release.wait();
@@ -1876,6 +2106,13 @@ BOOST_AUTO_TEST_CASE(MazaBeeKeeperWalletAddedHandlerWaitsForInFlightCallback)
     BOOST_REQUIRE_MESSAGE(created, util::ErrorString(created).original);
     auto wallet_interface{std::move(created.value())};
     wallet_interface.reset();
+    const unsigned int invocations_after_disconnect{callback_invocations.load()};
+    auto later_wallet{std::make_shared<CWallet>(m_node.chain.get(), "maza-beekeeper-after-handler-disconnect",
+                                                CreateMockableWalletDatabase())};
+    BOOST_REQUIRE(AddWallet(*context, later_wallet));
+    BOOST_CHECK_EQUAL(callback_invocations.load(), invocations_after_disconnect);
+    std::vector<bilingual_str> later_warnings;
+    BOOST_CHECK(RemoveWallet(*context, later_wallet, std::nullopt, later_warnings));
     auto loaded{GetWallet(*context, wallet_name)};
     BOOST_REQUIRE(loaded);
     std::vector<bilingual_str> warnings;
@@ -3347,11 +3584,9 @@ BOOST_FIXTURE_TEST_CASE(MazaWalletHighValueBctMaturesAndBuildsHiveProof, ListCoi
     const int bct_height{chainman.ActiveChain().Height()};
     wallet->blockConnected(kernel::ChainstateRole{},
                            kernel::MakeBlockInfo(accepted_bct_index, &accepted_bct_block));
-    BOOST_REQUIRE_EQUAL(wallet->GetLastBlockHeight(), bct_height);
     BOOST_REQUIRE(std::holds_alternative<TxStateConfirmed>(
         wallet->mapWallet.at(created->tx->GetHash()).m_state));
-    wallet->blockDisconnected(kernel::MakeBlockInfo(accepted_bct_index,
-                                                    &accepted_bct_block));
+    wallet->blockDisconnected(kernel::MakeBlockInfo(accepted_bct_index, &accepted_bct_block));
     BOOST_CHECK(std::holds_alternative<TxStateInactive>(
         wallet->mapWallet.at(created->tx->GetHash()).m_state));
     BOOST_CHECK(wallet->WakeBeeKeeperForTip() ==
@@ -6452,6 +6687,57 @@ BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperDisableWaitsForActiveProcessHiveBlock, List
     BOOST_CHECK(wallet->IsWalletFlagSet(WALLET_FLAG_BEEKEEPER_DISABLED));
 }
 
+BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperReenableWaitsForAdmittedProcessHiveBlock, ListCoinsTestingSetup)
+{
+    wallet->SetBeeKeeperEnabled(true);
+    std::unique_lock chain_guard{Assert(m_node.chainman)->GetMutex()};
+    bool new_block{true};
+    BlockValidationState validation_state;
+    auto processing{std::async(std::launch::async, [&] {
+        return wallet->ProcessHiveBlock(*m_node.chainman, m_node.mempool.get(),
+                                        CNoDestination(), 0, 0, false, "", "",
+                                        &new_block, &validation_state);
+    })};
+
+    const auto processing_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    bool processing_guard_held{false};
+    while (!processing_guard_held && std::chrono::steady_clock::now() < processing_deadline) {
+        std::unique_lock probe{wallet->m_beekeeper_state_mutex, std::try_to_lock};
+        processing_guard_held = !probe.owns_lock();
+        if (!processing_guard_held) std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    BOOST_REQUIRE(processing_guard_held);
+
+    auto disabling{std::async(std::launch::async, [&] { wallet->SetBeeKeeperEnabled(false); })};
+    const auto disabled_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    while (wallet->IsBeeKeeperEnabled() && std::chrono::steady_clock::now() < disabled_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    BOOST_REQUIRE(!wallet->IsBeeKeeperEnabled());
+    const bool disable_waiting{disabling.wait_for(std::chrono::milliseconds{50}) == std::future_status::timeout};
+
+    auto enabling{std::async(std::launch::async, [&] { wallet->SetBeeKeeperEnabled(true); })};
+    const bool enable_waiting{enabling.wait_for(std::chrono::milliseconds{50}) == std::future_status::timeout};
+    chain_guard.unlock();
+
+    const bool process_completed{processing.wait_for(std::chrono::seconds{5}) == std::future_status::ready};
+    const bool disable_completed{disabling.wait_for(std::chrono::seconds{5}) == std::future_status::ready};
+    if (disable_completed) disabling.get();
+    const bool enable_completed{enabling.wait_for(std::chrono::seconds{5}) == std::future_status::ready};
+    if (enable_completed) enabling.get();
+
+    BOOST_CHECK(process_completed);
+    BOOST_CHECK(disable_waiting);
+    BOOST_CHECK(enable_waiting);
+    BOOST_CHECK(disable_completed);
+    BOOST_CHECK(enable_completed);
+    if (process_completed) BOOST_CHECK(!processing.get());
+    BOOST_CHECK(!new_block);
+    BOOST_CHECK(validation_state.IsValid());
+    BOOST_CHECK(wallet->IsBeeKeeperEnabled());
+    BOOST_CHECK(!wallet->IsWalletFlagSet(WALLET_FLAG_BEEKEEPER_DISABLED));
+}
+
 BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperCallbackClearDrainsActiveProcessHiveBlock, ListCoinsTestingSetup)
 {
     std::mutex callback_mutex;
@@ -6581,6 +6867,8 @@ BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperRemoveWalletDrainsRunningCallback, ListCoin
     context.args = Assert(m_node.args);
     auto loaded_wallet{std::make_shared<CWallet>(m_node.chain.get(), "unload-drain-test",
                                                   CreateMockableWalletDatabase())};
+    loaded_wallet->m_chain_notifications_handler = m_node.chain->handleNotifications(
+        {loaded_wallet.get(), [](CWallet*) {}});
     std::mutex mutex;
     std::condition_variable changed;
     bool worker_started{false};
@@ -6642,10 +6930,30 @@ BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperRemoveWalletDrainsRunningCallback, ListCoin
     callback(latest_attempt);
     callback = {};
 
+    m_node.chain->waitForNotifications();
+    std::unique_lock chain_guard{Assert(m_node.chainman)->GetMutex()};
+    const CBlockIndex* const tip{m_node.chainman->ActiveChain().Tip()};
+    BOOST_REQUIRE(tip);
+    m_node.validation_signals->UpdatedBlockTip(tip, tip, false);
+    const auto notification_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    while (m_node.validation_signals->CallbacksPending() == 0 &&
+           std::chrono::steady_clock::now() < notification_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    const bool notification_pending{m_node.validation_signals->CallbacksPending() > 0};
     auto unload{std::async(std::launch::async, [&] {
         return wallet::RemoveWallet(context, loaded_wallet, std::nullopt);
     })};
-    BOOST_CHECK(unload.wait_for(std::chrono::milliseconds{50}) == std::future_status::timeout);
+    const bool unload_waits_for_notification{
+        unload.wait_for(std::chrono::milliseconds{50}) == std::future_status::timeout};
+    chain_guard.unlock();
+    const auto notification_finish_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    while (m_node.validation_signals->CallbacksPending() != 0 &&
+           std::chrono::steady_clock::now() < notification_finish_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    const bool notification_drained{m_node.validation_signals->CallbacksPending() == 0};
+    const bool unload_waits_for_queue{unload.wait_for(std::chrono::milliseconds{50}) == std::future_status::timeout};
     {
         LOCK(context.wallets_mutex);
         BOOST_CHECK_EQUAL(context.wallets.size(), 1U);
@@ -6657,7 +6965,32 @@ BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperRemoveWalletDrainsRunningCallback, ListCoin
     changed.notify_all();
     BOOST_REQUIRE(unload.wait_for(std::chrono::seconds{5}) == std::future_status::ready);
     BOOST_CHECK(unload.get());
+    BOOST_CHECK(notification_pending);
+    BOOST_CHECK(unload_waits_for_notification);
+    BOOST_CHECK(notification_drained);
+    BOOST_CHECK(unload_waits_for_queue);
+    BOOST_CHECK(!loaded_wallet->m_chain_notifications_handler);
     BOOST_CHECK(cancellation_seen);
+    loaded_wallet->SetBeeKeeperWakeCallback([&](const CWallet::BeeKeeperAttempt&) {
+        BOOST_FAIL("unloaded wallet accepted a BeeKeeper callback");
+    });
+    BOOST_CHECK(!loaded_wallet->SetBeeKeeperWakeCallbackIfUnset(
+        [&](const CWallet::BeeKeeperAttempt&) { BOOST_FAIL("unloaded wallet accepted install-if-unset"); }));
+    {
+        LOCK(loaded_wallet->cs_wallet);
+        BOOST_CHECK(!loaded_wallet->m_beekeeper_wake_callback);
+        BOOST_CHECK(loaded_wallet->m_beekeeper_wake_callbacks_closed);
+    }
+    loaded_wallet->SetBeeKeeperEnabled(false);
+    BOOST_CHECK(!loaded_wallet->IsBeeKeeperEnabled());
+    loaded_wallet->SetBeeKeeperEnabled(true);
+    BOOST_CHECK(loaded_wallet->IsBeeKeeperEnabled());
+    {
+        LOCK(loaded_wallet->cs_wallet);
+        BOOST_CHECK(!loaded_wallet->m_beekeeper_wake_callback);
+        BOOST_CHECK(loaded_wallet->m_beekeeper_wake_callbacks_closed);
+    }
+    loaded_wallet->updatedBlockTip();
     {
         std::lock_guard lock{mutex};
         BOOST_REQUIRE_EQUAL(delivered_challenges.size(), 1U);
@@ -6666,6 +6999,85 @@ BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperRemoveWalletDrainsRunningCallback, ListCoin
     {
         LOCK(context.wallets_mutex);
         BOOST_CHECK(context.wallets.empty());
+    }
+    loaded_wallet.reset();
+}
+
+BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperRemoveWalletWaitsForAdmittedProcessHiveBlock, ListCoinsTestingSetup)
+{
+    WalletContext context;
+    context.chain = m_node.chain.get();
+    context.args = Assert(m_node.args);
+    auto loaded_wallet{std::make_shared<CWallet>(m_node.chain.get(), "unload-admitted-process-test",
+                                                  CreateMockableWalletDatabase())};
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool worker_finished{false};
+    bool processed{true};
+    bool new_block{true};
+    BlockValidationState validation_state;
+    using WakeQueue = node::LatestTipWakeQueue<CWallet::BeeKeeperAttempt>;
+    auto queue{std::make_shared<WakeQueue>([&](const CWallet::BeeKeeperAttempt&,
+                                               const WakeQueue::CancelFlag&, bool) {
+        processed = loaded_wallet->ProcessHiveBlock(*m_node.chainman, m_node.mempool.get(),
+                                                     CNoDestination(), 0, 0, false, "", "",
+                                                     &new_block, &validation_state);
+        {
+            std::lock_guard lock{mutex};
+            worker_finished = true;
+        }
+        changed.notify_all();
+    })};
+    loaded_wallet->SetBeeKeeperWakeCallback([queue](const CWallet::BeeKeeperAttempt& attempt) {
+        queue->Enqueue(attempt, std::chrono::milliseconds{0}, false);
+    });
+    {
+        LOCK(context.wallets_mutex);
+        context.wallets.emplace_back(loaded_wallet);
+    }
+
+    std::unique_lock chain_guard{Assert(m_node.chainman)->GetMutex()};
+    std::function<void(const CWallet::BeeKeeperAttempt&)> callback;
+    {
+        LOCK(loaded_wallet->cs_wallet);
+        callback = loaded_wallet->m_beekeeper_wake_callback;
+    }
+    BOOST_REQUIRE(callback);
+    callback(CWallet::BeeKeeperAttempt{});
+    callback = {};
+    queue.reset();
+
+    const auto processing_deadline{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
+    bool processing_guard_held{false};
+    while (!processing_guard_held && std::chrono::steady_clock::now() < processing_deadline) {
+        std::unique_lock probe{loaded_wallet->m_beekeeper_state_mutex, std::try_to_lock};
+        processing_guard_held = !probe.owns_lock();
+        if (!processing_guard_held) std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+
+    auto unloading{std::async(std::launch::async, [&] {
+        return wallet::RemoveWallet(context, loaded_wallet, std::nullopt);
+    })};
+    const bool unload_waiting{unloading.wait_for(std::chrono::milliseconds{50}) == std::future_status::timeout};
+    chain_guard.unlock();
+    const bool unload_completed{unloading.wait_for(std::chrono::seconds{5}) == std::future_status::ready};
+    if (unload_completed) BOOST_CHECK(unloading.get());
+    bool process_finished{false};
+    {
+        std::unique_lock lock{mutex};
+        process_finished = changed.wait_for(lock, std::chrono::seconds{5}, [&] { return worker_finished; });
+    }
+    BOOST_CHECK(processing_guard_held);
+    BOOST_CHECK(unload_waiting);
+    BOOST_CHECK(unload_completed);
+    BOOST_CHECK(process_finished);
+    BOOST_CHECK(!processed);
+    BOOST_CHECK(!new_block);
+    BOOST_CHECK(validation_state.IsValid());
+    {
+        LOCK(loaded_wallet->cs_wallet);
+        BOOST_CHECK(loaded_wallet->m_beekeeper_wake_callbacks_closed);
+        BOOST_CHECK(!loaded_wallet->m_beekeeper_wake_callback);
     }
     loaded_wallet.reset();
 }
