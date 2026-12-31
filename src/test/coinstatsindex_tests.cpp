@@ -2233,6 +2233,7 @@ BOOST_FIXTURE_TEST_CASE(coinstatsindex_historical_parent_replay_coinsdb, TestCha
     uint64_t bogo_size{0};
     CAmount total_amount{0};
     Txid previous_txid;
+    uint32_t previous_output_index{0};
     bool have_previous_txid{false};
     uint256 persisted_muhash;
     {
@@ -2257,6 +2258,13 @@ BOOST_FIXTURE_TEST_CASE(coinstatsindex_historical_parent_replay_coinsdb, TestCha
             BOOST_REQUIRE_MESSAGE(txid_hash && amount >= 0 && amount <= maza::MAX_OUTPUT_TOTAL,
                                   "invalid replay UTXO at row " << coin_count + 1);
             const Txid txid{Txid::FromUint256(*txid_hash)};
+            if (height > PARENT_HEIGHT ||
+                (have_previous_txid &&
+                 (txid < previous_txid || (txid == previous_txid && output_index <= previous_output_index)))) {
+                BOOST_ERROR("replay UTXO export is not strictly ordered or has an invalid height at row "
+                            << coin_count + 1);
+                break;
+            }
             const CScript script{script_bytes.begin(), script_bytes.end()};
             coins_cache.AddCoin(COutPoint{txid, output_index},
                                 Coin{CTxOut{amount, script}, static_cast<int>(height), coinbase}, false);
@@ -2268,6 +2276,7 @@ BOOST_FIXTURE_TEST_CASE(coinstatsindex_historical_parent_replay_coinsdb, TestCha
                 previous_txid = txid;
                 have_previous_txid = true;
             }
+            previous_output_index = output_index;
         }
         BOOST_REQUIRE(input.eof());
         BOOST_CHECK_EQUAL(coin_count, EXPECTED_COINS);

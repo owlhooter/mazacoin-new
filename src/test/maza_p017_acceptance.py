@@ -45,7 +45,7 @@ GROUPS = (
           ("exact-cap acceptance", "over-cap rejection", "MuHash and structure consistency"),
           (("src/test/coinstatsindex_tests.cpp", "coinstatsindex_production_stats_from_persistent_coinsdb", "g5.log"),
            ("src/test/coinstatsindex_tests.cpp", "coinstatsindex_persisted_amount_state", "g2_corruption.log"),
-           ("src/test/coinstatsindex_tests.cpp", "coinstatsindex_historical_parent_replay_coinsdb", "g5_replay.log"),
+           ("src/test/coinstatsindex_tests.cpp", "coinstatsindex_historical_parent_replay_coinsdb", "g5_parent_replay_coinsdb.log"),
            ("src/test/coinstatsindex_tests.cpp", "coinstatsindex_unspendable_total_range", "g3_unspendable_range.log"),
            ("src/test/coinstatsindex_tests.cpp", "coinstatsindex_cumulative_unspendables_may_exceed_maza_range", "g3_cumulative_unspendables.log"),
            ("src/test/coinstatsindex_tests.cpp", "coinstatsindex_script_unspendables_camount_overflow_rolls_back", "g3_script_unspendables_camount_overflow.log"),
