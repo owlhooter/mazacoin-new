@@ -1837,6 +1837,9 @@ void CWallet::SetBeeKeeperEnabled(bool enabled)
 {
     std::lock_guard toggle_lock{m_beekeeper_toggle_mutex};
     if (!enabled) {
+        // Persist first so a database failure cannot leave the live worker
+        // disabled while the wallet will reload with BeeKeeper enabled.
+        SetWalletFlag(WALLET_FLAG_BEEKEEPER_DISABLED);
         // Publish cancellation before waiting for a block already admitted by
         // ProcessHiveBlock. Returning from this call means no BeeKeeper block
         // processing remains in flight.
@@ -1845,7 +1848,6 @@ void CWallet::SetBeeKeeperEnabled(bool enabled)
             std::lock_guard lock{m_beekeeper_state_mutex};
             m_beekeeper_wake_state.Reset();
         }
-        SetWalletFlag(WALLET_FLAG_BEEKEEPER_DISABLED);
         return;
     }
 
@@ -2222,9 +2224,11 @@ void CWallet::SetWalletFlag(uint64_t flags)
 void CWallet::SetWalletFlagWithDB(WalletBatch& batch, uint64_t flags)
 {
     LOCK(cs_wallet);
-    m_wallet_flags |= flags;
-    if (!batch.WriteWalletFlags(m_wallet_flags))
+    const uint64_t updated_flags{m_wallet_flags | flags};
+    if (!batch.WriteWalletFlags(updated_flags)) {
         throw std::runtime_error(std::string(__func__) + ": writing wallet flags failed");
+    }
+    m_wallet_flags = updated_flags;
 }
 
 void CWallet::UnsetWalletFlag(uint64_t flag)
@@ -2236,9 +2240,11 @@ void CWallet::UnsetWalletFlag(uint64_t flag)
 void CWallet::UnsetWalletFlagWithDB(WalletBatch& batch, uint64_t flag)
 {
     LOCK(cs_wallet);
-    m_wallet_flags &= ~flag;
-    if (!batch.WriteWalletFlags(m_wallet_flags))
+    const uint64_t updated_flags{m_wallet_flags & ~flag};
+    if (!batch.WriteWalletFlags(updated_flags)) {
         throw std::runtime_error(std::string(__func__) + ": writing wallet flags failed");
+    }
+    m_wallet_flags = updated_flags;
 }
 
 void CWallet::UnsetBlankWalletFlag(WalletBatch& batch)

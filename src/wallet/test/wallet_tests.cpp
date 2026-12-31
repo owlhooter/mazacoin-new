@@ -6834,6 +6834,28 @@ BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperConcurrentTogglePreservesPersistedState, Li
     BOOST_CHECK(!wallet->IsWalletFlagSet(WALLET_FLAG_BEEKEEPER_DISABLED));
 }
 
+BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperToggleDatabaseFailurePreservesRuntimeState, ListCoinsTestingSetup)
+{
+    BOOST_REQUIRE(wallet->IsBeeKeeperEnabled());
+    BOOST_CHECK(!wallet->IsWalletFlagSet(WALLET_FLAG_BEEKEEPER_DISABLED));
+
+    MockableSQLiteBatch::fail_next_write = true;
+    BOOST_CHECK_THROW(wallet->SetBeeKeeperEnabled(false), std::runtime_error);
+    BOOST_CHECK(!MockableSQLiteBatch::fail_next_write.load());
+    BOOST_CHECK(wallet->IsBeeKeeperEnabled());
+    BOOST_CHECK(!wallet->IsWalletFlagSet(WALLET_FLAG_BEEKEEPER_DISABLED));
+
+    wallet->SetBeeKeeperEnabled(false);
+    BOOST_CHECK(!wallet->IsBeeKeeperEnabled());
+    BOOST_CHECK(wallet->IsWalletFlagSet(WALLET_FLAG_BEEKEEPER_DISABLED));
+
+    MockableSQLiteBatch::fail_next_write = true;
+    BOOST_CHECK_THROW(wallet->SetBeeKeeperEnabled(true), std::runtime_error);
+    BOOST_CHECK(!MockableSQLiteBatch::fail_next_write.load());
+    BOOST_CHECK(!wallet->IsBeeKeeperEnabled());
+    BOOST_CHECK(wallet->IsWalletFlagSet(WALLET_FLAG_BEEKEEPER_DISABLED));
+}
+
 BOOST_FIXTURE_TEST_CASE(MazaBeeKeeperRemoveWalletClearsCallback, ListCoinsTestingSetup)
 {
     WalletContext context;
